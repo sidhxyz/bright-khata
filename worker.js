@@ -8,9 +8,19 @@ const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 // bump revision of the users matching `where`, then ping each of their open devices
 async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await Promise.all(r.results.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)))}
 
+// ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
+const MIG=[
+"CREATE TABLE IF NOT EXISTS cuts(uid INTEGER NOT NULL,ph TEXT NOT NULL,cut INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(uid,ph))",   // hides a deleted party's old entries from ONE user
+"CREATE TABLE IF NOT EXISTS resets(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0)", // forgot-password requests
+"ALTER TABLE users ADD COLUMN upi TEXT"];
+let ready=0;const init=async q=>{if(ready)return;for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}ready=1};
+const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
+const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
+
 export default{async fetch(req,env){
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
+await init(q);
 if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=?').bind(url.searchParams.get('t')||'').first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
 const b=await req.json().catch(()=>({}));
@@ -23,14 +33,40 @@ if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,
  return J({token:tok,name,phone:ph})}
 if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
  if(!u||u.pw!==await hash(String(b.password||''),u.salt))return er('Wrong mobile or password.',401);return J({token:u.tok,name:u.name,phone:u.ph})}
+if(p==='/forgot'){const ph=ph10(b.phone);
+ if(ph.length===10){const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
+  if(x){await q.prepare('DELETE FROM resets WHERE ph=? AND done=0').bind(ph).run();await q.prepare('INSERT INTO resets(ph,name,at) VALUES(?,?,?)').bind(ph,x.name,Date.now()).run()}}
+ return J({ok:1})} // always ok: never reveals whether the number is registered
+if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY))return er('Wrong admin key.',403);
+ if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
+  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
+  await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),tok,r.ph).run();
+  await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();return J({ok:1})}
+ if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();return J({ok:1})}
+ return er('Unknown action.')}
 const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SELECT * FROM users WHERE tok=?').bind(t).first();
 if(!u)return er('Please sign in again.',401);
 
+if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
+ if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
+ await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
+ await bump(env,'id=? OR id IN (SELECT uid FROM parties WHERE ph=?)',u.id,u.ph);return J({ok:1})}
+
+if(p==='/password'){const nw=String(b.new||'');if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);
+ if(nw.length<6)return er('New password must be at least 6 characters.');
+ const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();return J({ok:1})}
+
+if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
+ const m=await q.prepare('SELECT MAX(id) m FROM entries WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).first();
+ await q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut').bind(u.id,l.ph,m&&m.m||0).run();
+ await q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
+
 if(p==='/sync'){if(b.rev===u.rev)return J({same:1,rev:u.rev});
- await q.prepare('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,CASE WHEN a=?2 THEN b ELSE a END FROM entries WHERE a=?2 OR b=?2').bind(u.id,u.ph).run();
- const L=(await q.prepare('SELECT p.id,p.ph,p.n,x.name rn FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id).all()).results;
- const E=(await q.prepare('SELECT * FROM entries WHERE a=?1 OR b=?1 ORDER BY id').bind(u.ph).all()).results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ await q.prepare('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph).run();
+ const L=(await q.prepare('SELECT p.id,p.ph,p.n,x.name rn,x.upi u FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id).all()).results;
+ const E=(await q.prepare('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id).all()).results,m={};L.forEach(l=>m[l.ph]=l.id);
+ return J({rev:u.rev,me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
