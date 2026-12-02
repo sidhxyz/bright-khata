@@ -48,6 +48,9 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY))return er('
 const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SELECT * FROM users WHERE tok=?').bind(t).first();
 if(!u)return er('Please sign in again.',401);
 
+if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
+ const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return J(x?{found:1,name:x.name}:{found:0})} // signed-in users only; returns the name, nothing else
+
 if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
  if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();

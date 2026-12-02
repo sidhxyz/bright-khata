@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#3347ff"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><title>Bright Khata · Sidharth Bright Networks</title>
+<meta name="theme-color" content="#3347ff"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><script>addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__bip=e})</script><title>Bright Khata · Sidharth Bright Networks</title>
 <style>:root{--bg:#f4f6ff;--card:#fff;--ink:#14173b;--mute:#5a5f86;--line:#e1e4f7;--pri:#3347ff;--tint:#e9ecff;--sun:#ffc933;--ok:#0b7a53;--okbg:#e0f6ec;--bad:#bf3326;--badbg:#ffe8e4;--w:480px;--pad:16px;box-sizing:border-box}
 @media(min-width:700px){:root{--w:640px;--pad:24px}}@media(min-width:1100px){:root{--w:760px}}
 *{box-sizing:border-box}html{background:var(--bg)}body{margin:0;color:var(--ink);font:500 14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding-top:env(safe-area-inset-top,0px)}body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:6}
@@ -36,6 +36,21 @@ h3{font-size:12.5px;color:var(--mute);margin:18px 2px 8px}.q{background:#fff4cc;
 
 body.pm{overflow:hidden}body.pm #app{height:calc(100vh - env(safe-area-inset-top,0px));height:calc(100dvh - env(safe-area-inset-top,0px));padding-bottom:0}.pv{display:flex;flex-direction:column;height:100%}.ptop{flex:none}.ptop .sum{padding:10px 14px}.ptop .sum>b{font-size:22px}.plist{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 0 calc(92px + env(safe-area-inset-bottom,0px))}.plist .list{margin-bottom:0}
 .dock{gap:12px}.dock button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;border-radius:14px;font-size:15px;letter-spacing:.2px;text-align:center;box-shadow:0 4px 12px rgba(20,23,59,.18)}.dock button svg{width:20px;height:20px;flex:none}.dock button:active{transform:scale(.98)}
+
+
+.au{max-width:400px;margin:clamp(24px,9vh,80px) auto 0;position:relative}.au::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(420px 320px at 100% 0,rgba(255,201,51,.22),transparent 70%),radial-gradient(520px 380px at 0 0,rgba(51,71,255,.13),transparent 70%)}
+.au .logo{width:58px;height:58px;border-radius:17px;font-size:27px;box-shadow:0 12px 26px rgba(51,71,255,.35)}.au .logo:after{width:13px;height:13px}
+.au h1{font-size:29px;letter-spacing:-.6px;margin:20px 0 4px}.au>small{font-size:14px}
+.au .tabs{background:#e6e9fd;padding:4px;border-radius:15px;margin-top:26px}.au .tabs button{border-radius:12px;min-height:42px;transition:background .15s,color .15s}.au .tabs .on{box-shadow:0 2px 8px rgba(20,23,59,.12)}
+.au label{margin-top:18px;letter-spacing:.2px}
+.au input{min-height:52px;border-radius:14px;border-color:#dfe3f8;box-shadow:0 1px 2px rgba(20,23,59,.04);transition:border-color .15s,box-shadow .15s}.au input:focus{outline:0;border-color:var(--pri);box-shadow:0 0 0 4px rgba(51,71,255,.14)}
+.au .pri.w{min-height:54px;border-radius:15px;margin-top:20px;font-size:15.5px;letter-spacing:.2px;background:linear-gradient(135deg,#4a5dff,#2a3bd9);box-shadow:0 10px 22px rgba(51,71,255,.32);transition:transform .1s}.au .pri.w:active{transform:scale(.985)}
+.au .lnk{text-decoration:none;font-weight:700}
+
+html,body{overscroll-behavior-y:none}.sh,#ov{overscroll-behavior:contain}
+.pr{display:flex;align-items:center;gap:10px;background:var(--okbg);border-radius:12px;padding:10px 12px;margin-top:14px}.pr b{display:block}.pr small{color:var(--ok);font-weight:600}
+
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 </style></head>
 <body><div id="app"></div><div id="ov" hidden></div>
 <script>
@@ -103,7 +118,15 @@ function sheet(h){const o=$('#ov');o.innerHTML='<div class="sh" role="dialog" ar
 function shut(){$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;render()}
 const hd=t=>'<div class="top"><h2>'+t+'</h2><button class="x" data-k="x" aria-label="Close">×</button></div>';
 const msg=(id,t,good)=>{const e=$('#'+id);if(e){e.textContent=t;e.className='err'+(good?' good':'')}};
-function partySheet(){V.sh={t:'p'};sheet(hd('Add party')+'<label for="pn">Name</label><input id="pn" maxlength="40"><label for="pm">Mobile number</label><input id="pm" type="tel" inputmode="numeric" maxlength="10"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ps">Save party</button>')}
+function partySheet(){V.sh={t:'p',found:null};sheet(hd('Add party')+'<label for="pm">Mobile number</label><input id="pm" type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit number" autocomplete="off"><div id="pr"></div><div class="err" id="se" role="alert"></div><button class="pri w" id="psb" data-k="ps" disabled>Save party</button>')}
+async function plook(m){const S=V.sh,pr=$('#pr'),btn=$('#psb');S.found=null;btn.disabled=true;btn.textContent='Save party';msg('se','');
+ if(m===A.phone){pr.innerHTML='';return msg('se','That is your own number.')}
+ const ex=D.links.find(l=>l.ph===m);if(ex){S.found=2;pr.innerHTML='<div class="pr"><span class="av">'+esc(nm(ex).slice(0,2).toUpperCase())+'</span><div><b>'+esc(nm(ex))+'</b><small>Already in your khata</small></div></div>';btn.textContent='Open party';btn.disabled=false;return}
+ pr.innerHTML='<small style="display:block;margin-top:12px">Checking...</small>';let r;try{r=await api('/lookup',{phone:m})}catch(e){r={found:0}}
+ if(V.sh!==S||($('#pm')||{value:''}).value.replace(/\D/g,'')!==m)return;
+ if(r.found){S.found=1;pr.innerHTML='<div class="pr"><span class="av">'+esc(String(r.name).slice(0,2).toUpperCase())+'</span><div><b>'+esc(r.name)+'</b><small>On Bright Khata</small></div></div>';btn.textContent='Add party'}
+ else{S.found=0;pr.innerHTML='<label for="pn">Name</label><input id="pn" maxlength="40" placeholder="Enter their name" autocomplete="off"><div class="note">Not on Bright Khata yet. They will see your entries when they sign up with this number.</div>';btn.textContent='Save party';setTimeout(()=>{const n=$('#pn');if(n)n.focus()},50)}
+ btn.disabled=false}
 function entrySheet(d,x){V.sh={t:'e',dir:d};const l=lk(V.pid);sheet(hd('New entry')+'<div class="seg"><button class="g '+(d==='g'?'on':'')+'" data-k="dg">You gave</button><button class="r '+(d==='r'?'on':'')+'" data-k="dr">You got</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0"><label for="en">Note (optional)</label><input id="en" maxlength="60"><label for="ed">Date</label><input id="ed" type="date" value="'+tod()+'"><div class="note">'+(l.rn?esc(nm(l))+' gets this to accept. It counts in both ledgers once they accept.':'They have not joined yet. They will see this when they sign up with +91 '+esc(l.ph)+'.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="es">Send for approval</button>')}
 function entryView(e){const can=[];if(e.st==='p'&&e.mine)can.push(['del','Delete entry']);if(e.st==='x'&&e.mine)can.push(['del','Delete entry']);if(e.st==='a'&&!e.del)can.push(['del','Ask to delete']);if(e.st==='a'&&e.del==='me')can.push(['keep','Cancel delete request']);if(e.st==='a'&&e.del==='them')can.push(['del','Agree and delete'],['keep','Keep entry']);if(e.st==='p'&&!e.mine)can.push(['acc','Accept'],['rej','Reject']);
  V.sh={t:'v',id:e.id};sheet(hd(fmt(e.amt))+'<p><b>'+(e.dir==='g'?'You gave':'You got')+'</b> · '+dt(e.d)+(e.note?'<br>'+esc(e.note):'')+'</p>'+can.map(c=>'<button class="'+(c[0]==='del'?'ghost':'pri')+' w" data-k="'+c[0]+'" data-id="'+e.id+'">'+c[1]+'</button>').join('')+(can.length?'':'<small>No actions available.</small>')+xfer(e))}
@@ -177,7 +200,9 @@ const K={mode(b){V.mode=b.dataset.v;V.err='';render()},out(){A=null;localStorage
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;b.disabled=true;try{A=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:''});localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
  open(b){V.pid=+b.dataset.id;V.f={k:'all',a:'',b:''};render();scrollTo(0,0)},back(){V.pid=0;render()},np:partySheet,x:shut,eg(){entrySheet('g')},er(){entrySheet('r')},
  dg(){V.sh.dir='g';document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k==='dg'))},dr(){V.sh.dir='r';document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k==='dr'))},
- async ps(b){const n=$('#pn').value.trim(),m=$('#pm').value.replace(/\D/g,'');if(!n||m.length!==10)return $('#se').textContent='Enter a name and a 10-digit mobile.';b.disabled=true;try{const r=await api('/party',{phone:m,name:n});await sync();V.pid=r.id;shut()}catch(e){$('#se').textContent=e.message;b.disabled=false}},
+ async ps(b){const m=$('#pm').value.replace(/\D/g,''),f=V.sh.found,n=f===0&&$('#pn')?$('#pn').value.trim():'';if(m.length!==10||f==null)return msg('se','Enter a 10-digit mobile number.');
+  if(f===2){const x=D.links.find(l=>l.ph===m);if(x){V.pid=x.id;return shut()}}if(f===0&&!n)return msg('se','Enter their name.');
+  b.disabled=true;try{const r=await api('/party',{phone:m,name:n});await sync();V.pid=r.id;shut()}catch(e){msg('se',e.message);b.disabled=false}},
  async es(b){const l=lk(V.pid),a=Math.round(parseFloat($('#ea').value.replace(/,/g,''))*100);if(!(a>0))return $('#se').textContent='Enter an amount above 0.';b.disabled=true;try{await api('/entry',{phone:l.ph,name:l.n,amt:a,dir:V.sh.dir,note:$('#en').value.trim(),date:$('#ed').value||tod()});shut();await sync()}catch(e){$('#se').textContent=e.message;b.disabled=false}},
  eo(b){const e=D.entries.find(x=>x.id===+b.dataset.id);if(e)entryView(e)},acc:b=>act(b.dataset.id,'accept'),rej:b=>act(b.dataset.id,'reject'),del:b=>act(b.dataset.id,'delete'),keep:b=>act(b.dataset.id,'keep'),
  wa(){const l=lk(V.pid),b=bal(l.id),u=myU();open('https://wa.me/91'+l.ph+'?text='+encodeURIComponent('Hi '+nm(l)+', a gentle reminder: '+(b>0?fmt(b)+' is pending in our khata. Please pay when convenient.'+(u?' UPI ID: '+u:''):'our khata is settled.')+' Thank you!'),'_blank')},
@@ -202,8 +227,9 @@ lfs:lfSheet,lff(b){V.sh.f=b.dataset.v;document.querySelectorAll('[data-k=lff]').
   try{const p=await mkPdf(l),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){alert(e.message||'Could not create the PDF.')}b.disabled=false;b.innerHTML=t},
  async pdfs(){if(V.pdf&&!(await shareP(V.pdf)))alert('Sharing is not available here. Use Download instead.')},pdfd(){if(V.pdf)dl(V.pdf)},pdfo(){if(V.pdf){const u=URL.createObjectURL(V.pdf.blob);open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),6e4)}}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&K[b.dataset.k])K[b.dataset.k](b);else if(e.target.id==='ov')shut()});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
-document.addEventListener('input',e=>{if(e.target.id==='q'){V.q=e.target.value;const p=e.target.selectionStart;render();const q=$('#q');q.focus();q.setSelectionRange(p,p)}});
+const inp=e=>e.target.closest&&e.target.closest('input,textarea');document.addEventListener('contextmenu',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('copy',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('cut',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('dragstart',e=>e.preventDefault());
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.closest&&e.target.closest('.au')&&e.target.tagName==='INPUT'){const g=$('[data-k=auth]');if(g&&!g.disabled)K.auth(g)}if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
+document.addEventListener('input',e=>{if(e.target.id==='pm'&&V.sh&&V.sh.t==='p'){const m=e.target.value.replace(/\D/g,'').slice(0,10);if(e.target.value!==m)e.target.value=m;if(m.length===10)plook(m);else{V.sh.found=null;$('#pr').innerHTML='';msg('se','');const b=$('#psb');b.disabled=true;b.textContent='Save party'}return}if(e.target.id==='q'){V.q=e.target.value;const p=e.target.selectionStart;render();const q=$('#q');q.focus();q.setSelectionRange(p,p)}});
 setInterval(()=>{if(WS&&WS.readyState===1)Date.now()-WA>7e4?WS.close():WS.send('ping')},25000);
 const lp=()=>{if(!document.hidden)sync();setTimeout(lp,WS&&WS.readyState===1?2e4:4e3)};setTimeout(lp,4e3);
 const wk=()=>{ws();sync()};document.addEventListener('visibilitychange',()=>{if(!document.hidden)wk()});addEventListener('focus',wk);addEventListener('online',wk);
@@ -211,18 +237,18 @@ document.addEventListener('focusout',()=>setTimeout(()=>{if(V.d&&!busy()){V.d=0;
 render();ws();sync();
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 (function(){
- let P=null,M=null;const KEY='bk_inst',st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
- const ios=/iphone|ipad|ipod/i.test(navigator.userAgent),skip=()=>false;
+ let P=window.__bip||null,M=null,W=0,DIS=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
  if(st())return;
  const css=document.createElement('style');css.textContent='#inst{position:fixed;inset:0;z-index:30;background:rgba(20,23,59,.5);display:flex;align-items:center;justify-content:center;padding:20px}#inst .c{background:#fff;width:100%;max-width:380px;border-radius:26px;padding:26px 22px 22px;text-align:center;box-shadow:0 20px 50px rgba(20,23,59,.35)}#inst .ic{width:64px;height:64px;margin:0 auto 12px;border-radius:18px;background:linear-gradient(145deg,#5468ff,#2a3bd9);color:#fff;display:grid;place-items:center;font:800 30px system-ui}#inst h2{margin:0 0 6px;font-size:21px}#inst p{margin:0;color:var(--mute);font-size:14.5px;line-height:1.5}#inst button{width:100%;min-height:50px;border-radius:14px;margin-top:12px;font-size:15.5px}#inst .go{background:var(--ok);color:#fff;margin-top:20px}#inst .no{background:#fff;border:1.5px solid var(--line);color:var(--ink)}#inst .how{background:var(--tint);border-radius:12px;padding:10px 12px;margin-top:14px;font-weight:600;font-size:13.5px;color:var(--ink);text-align:left}';document.head.appendChild(css);
- const close=()=>{if(M){M.remove();M=null}};
- const show=()=>{if(M||skip()||st())return;M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
+ const close=()=>{if(M){M.remove();M=null}W=0},idle=()=>{const g=$('#ig');if(g){g.disabled=false;g.textContent='Install app'}};
+ const how=()=>{idle();const h=$('#ih');if(h)h.innerHTML='<div class="how">'+(ios?'Tap the Share button, then choose <b>Add to Home Screen</b>.':'Open your browser menu (⋮), then tap <b>Install app</b> or <b>Add to Home screen</b>.')+'</div>'};
+ const go=async()=>{if(!P)return;const e=P;P=null;window.__bip=null;W=0;try{e.prompt();const r=await e.userChoice;if(r&&r.outcome==='accepted')close();else idle()}catch(x){idle()}};
+ const show=()=>{if(M||DIS||st())return;M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
   M.innerHTML='<div class="c"><div class="ic">₹</div><h2>Install Bright Khata</h2><p>Add it to your home screen to open it like an app, even without internet.</p><div id="ih"></div><button class="go" id="ig">Install app</button><button class="no" id="in">Not now</button></div>';document.body.appendChild(M);
-  $('#in').onclick=()=>close();M.onclick=e=>{if(e.target===M)close()};
-  $('#ig').onclick=async()=>{if(P){P.prompt();const r=await P.userChoice.catch(()=>({}));P=null;if(r.outcome==='accepted')close()}
-   else $('#ih').innerHTML='<div class="how">'+(ios?'Tap the Share button, then choose <b>Add to Home Screen</b>.':'Open your browser menu (⋮), then tap <b>Install app</b> or <b>Add to Home screen</b>.')+'</div>'}};
- addEventListener('beforeinstallprompt',e=>{e.preventDefault();P=e;show()});
- addEventListener('appinstalled',()=>{P=null;close(0)});
- if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show);else show();
+  $('#in').onclick=()=>{DIS=1;close()};M.onclick=e=>{if(e.target===M){DIS=1;close()}};
+  $('#ig').onclick=()=>{if(P)return go();if(ios)return how();const g=$('#ig');g.disabled=true;g.textContent='Getting ready...';W=1;setTimeout(()=>{if(W&&!P){W=0;how()}},3000)}};
+ addEventListener('beforeinstallprompt',e=>{e.preventDefault();P=e;if(M){if(W)go()}else show()});
+ addEventListener('appinstalled',()=>{P=null;close()});
+ show();
 })();
 </script></body></html>
