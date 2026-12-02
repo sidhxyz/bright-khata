@@ -1,0 +1,16 @@
+name = "bright-khata"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bright-khata"
+database_id = "e2463ea4-baa6-4d23-9107-39ea8b729f0a"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
