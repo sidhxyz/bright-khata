@@ -110,7 +110,6 @@ if(p==='/password'){const nw=String(b.new||'');if(u.pw!==await hash(String(b.old
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password',u.ph);return J({ok:1})}
 
 if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
- const bl=(await q.prepare(BALQ).bind(u.ph,l.ph).first()).b;if(bl)return er('Balance is not settled ('+(bl>0?'you will get ':'you will give ')+'Rs '+(Math.abs(bl)/100).toFixed(2)+'). Settle it first to delete this party.');
  const m=await q.prepare('SELECT MAX(id) m FROM entries WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).first();
  await q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut').bind(u.id,l.ph,m&&m.m||0).run();
  await q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).run();
