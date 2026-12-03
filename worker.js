@@ -37,8 +37,9 @@ const MIG=[
 "ALTER TABLE lentries ADD COLUMN acc INTEGER NOT NULL DEFAULT 0",
 "ALTER TABLE resets ADD COLUMN tp TEXT",            // temporary password (shown to the user, matched by admin against their SMS)
 "ALTER TABLE resets ADD COLUMN acc INTEGER NOT NULL DEFAULT 0",   // 1 = admin accepted after checking the SMS
-"ALTER TABLE users ADD COLUMN tmp INTEGER NOT NULL DEFAULT 0"];   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='3';   // bump this whenever you add a line to MIG
+"ALTER TABLE users ADD COLUMN tmp INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE resets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0"];   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='4';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -74,6 +75,13 @@ if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(
   if(!(r.meta&&r.meta.changes))return er('Wrong mobile or password.',401);
   await q.prepare('UPDATE users SET lastin=?,tmp=1 WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:u.tok,name:u.name,phone:u.ph,tmp:1})}
  await q.prepare('UPDATE users SET lastin=? WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login',u.ph);return J({token:u.tok,name:u.name,phone:u.ph})}
+if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, from, text}
+ if(!env.SMS_KEY||!safeEq(b.key||'',env.SMS_KEY)){await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
+ const from=ph10(b.from),text=String(b.text||'').toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
+ const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
+ const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
+ if(!m){await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
+ await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
 if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
  const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
  if(x){await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
@@ -81,7 +89,7 @@ if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your
   await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph)}
  return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})} // a code is returned even for unknown numbers, so this never reveals who is registered
 if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
- if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
   if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
    if(r0.done)return er('This temporary password was already used.');if(Date.now()-r0.at>TMPMS)return er('This request expired. Ask the user to send a new one.');
