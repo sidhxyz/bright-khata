@@ -15,35 +15,71 @@ small{color:var(--mute);font-size:12px}.hd{display:flex;align-items:center;gap:1
 .chip{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px;background:#fff4cc;color:#7a5b00}.chip.d{background:var(--okbg);color:var(--ok)}
 .err{color:var(--bad);font-weight:600;min-height:18px;margin-top:8px}.err.good{color:var(--ok)}.pw{font:800 20px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.06em;background:var(--tint);border-radius:10px;padding:10px 12px;margin:10px 0;word-break:break-all}
 .au{max-width:380px;margin:8vh auto 0}.au h1{margin:14px 0 2px;font-size:22px}.empty{border:1.5px dashed #c5cbf0;border-radius:16px;padding:18px;text-align:center;margin-top:12px;color:var(--mute)}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px;margin-top:4px}.tabs button{flex:none;min-height:38px;background:#fff;border:1.5px solid var(--line);color:var(--ink)}.tabs button.on{background:var(--pri);border-color:var(--pri);color:#fff}
+textarea{width:100%;min-height:110px;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit;background:#fff;color:var(--ink);resize:vertical;margin-top:10px}textarea:focus{outline:2px solid var(--pri);outline-offset:1px}
+.chip.x{background:var(--badbg);color:var(--bad)}button.dng{background:var(--bad);color:#fff}.lg{padding:9px 0;border-bottom:1px solid var(--line)}.lg:last-child{border:0}.lg b{display:block}
 </style></head><body><div id="app"></div>
 <script>
-/* Admin panel for Bright Khata password resets.
-   Worker contract:  POST /admin  {key, act}
-     act:'list'                    -> {reqs:[{id, phone, name, at, done}]}   (at = ms timestamp)
-     act:'reset',  id, phone, pw   -> {ok:true}   sets user's password to pw, marks request done
-     act:'dismiss', id             -> {ok:true}   removes the request
-   The Worker must compare `key` with a secret (env.ADMIN_KEY) and return 401/403 when wrong. */
+/* Admin panel for Bright Khata.   Worker contract:  POST /admin  {key, act, ...}   (wrong key -> 401/403)
+     Resets : act:'list' -> {reqs:[{id,phone,name,at,done}]} · 'reset' {id,phone,pw} · 'dismiss' {id}
+     Users  : act:'users' {q,off} -> {users:[{ph,name,dis,created,lastin,pc,ec}],total} · 'disable' {phone,on} · 'deluser' {phone,entries}
+     Notice : act:'notice' {text} -> {ok,sent}   (shows in every user's bell)
+     Backup : act:'export' {what:'users'|'parties'|'entries'} -> {rows}
+     Logs   : act:'logs' {who:'admin'|'user',phone?,off?} -> {rows:[{id,at,kind,ph,info}]} */
 const API='https://bright-khata.emailtosidh.workers.dev';
-const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let K=sessionStorage.getItem('bk_adm')||'',L=[],ERR='',NEW=null,LOAD=0;
+const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
+let K=sessionStorage.getItem('bk_adm')||'',L=[],ERR='',GOOD=0,NEW=null,LOAD=0,T='resets',U=[],UT=0,UQ='',NT='',G=[],GM=0,LW='admin',LP='';
 async function call(b){const r=await fetch(API+'/admin',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({key:K},b))}),j=await r.json().catch(()=>({error:'Bad response.'}));if(!r.ok){const e=new Error(j.error||'Something went wrong.');e.status=r.status;throw e}return j}
 const tm=t=>t?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+const dd=t=>t?new Date(t).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'-';
 const gen=()=>{const c='abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789',a=new Uint32Array(8);crypto.getRandomValues(a);return Array.from(a,x=>c[x%c.length]).join('')};
-function login(){return '<div class="au"><div class="logo">₹</div><h1>Admin</h1><small>Bright Khata password resets</small><label for="k">Admin key</label><input id="k" type="password" autocomplete="current-password"><div class="err" id="er" role="alert">'+esc(ERR)+'</div><button class="pri w" data-k="in">Open panel</button></div>'}
-function panel(){const open=L.filter(r=>!r.done),done=L.filter(r=>r.done);
- return '<div class="hd"><span class="logo">₹</span><div class="g"><b>Reset requests</b><small>'+open.length+' waiting</small></div><button data-k="rf">'+(LOAD?'Loading...':'Refresh')+'</button><button class="ghost" data-k="out">Lock</button></div><div class="err" id="er" role="alert">'+esc(ERR)+'</div>'+
- (NEW?'<div class="card"><b>Temporary password for +91 '+esc(NEW.phone)+'</b><div class="pw">'+esc(NEW.pw)+'</div><small>Share it with the user. They sign in with it, then change it from Profile. This is shown only once.</small><div class="row" style="margin-top:10px"><button class="pri" data-k="cp">Copy password</button><button data-k="wa">Send on WhatsApp</button><button class="ghost" data-k="nx">Done</button></div></div>':'')+
+const bad=m=>{ERR=m;GOOD=0},ok=m=>{ERR=m;GOOD=1};
+function fail(e){const kc=e.status===401||e.status===403;bad(kc?'Wrong admin key.':e.status===404||e.message==='Unknown action.'||e.message==='Unknown export.'?'Server needs the admin update first.':e.message);if(kc){K='';sessionStorage.removeItem('bk_adm')}}
+const LBL={signup:'Signed up',login:'Logged in',login_fail:'Wrong password tried',login_blocked:'Login refused (disabled)',password:'Changed password',profile:'Edited profile',forgot:'Asked for password reset',party_add:'Added a party',party_delete:'Deleted a party',block:'Blocked a party',unblock:'Unblocked a party',entry:'Sent an entry',entry_accept:'Accepted an entry',entry_reject:'Rejected an entry',entry_delete:'Deleted an entry',entry_keep:'Kept an entry',pay_request:'Requested a payment',reset:'Set temporary password',dismiss:'Removed a reset request',disable:'Disabled account',enable:'Enabled account',delete_user:'Deleted account',notice:'Sent notice to all',export:'Exported CSV',bad_key:'Wrong admin key tried'};
+function login(){return '<div class="au"><div class="logo">₹</div><h1>Admin</h1><small>Bright Khata admin panel</small><label for="k">Admin key</label><input id="k" type="password" autocomplete="current-password"><div class="err" id="er" role="alert">'+esc(ERR)+'</div><button class="pri w" data-k="in">Open panel</button></div>'}
+function vReset(){const open=L.filter(r=>!r.done),done=L.filter(r=>r.done);
+ return (NEW?'<div class="card"><b>Temporary password for +91 '+esc(NEW.phone)+'</b><div class="pw">'+esc(NEW.pw)+'</div><small>Share it with the user. They sign in with it, then change it from Profile. This is shown only once.</small><div class="row" style="margin-top:10px"><button class="pri" data-k="cp">Copy password</button><button data-k="wa">Send on WhatsApp</button><button class="ghost" data-k="nx">Done</button></div></div>':'')+
  (open.length?open.map(r=>'<div class="card"><div class="row"><div class="g"><b>+91 '+esc(r.phone)+'</b><small>'+esc(r.name||'')+(r.name?' · ':'')+tm(r.at)+'</small></div><button class="pri" data-k="rs" data-id="'+esc(r.id)+'" data-ph="'+esc(r.phone)+'">Set temp password</button><button class="ghost" data-k="dm" data-id="'+esc(r.id)+'">Dismiss</button></div></div>').join(''):'<div class="empty"><b>No pending requests</b></div>')+
  (done.length?'<h3 style="font-size:12.5px;color:var(--mute);margin:20px 2px 0">Done</h3>'+done.map(r=>'<div class="card"><div class="row"><div class="g"><b>+91 '+esc(r.phone)+'</b><small>'+tm(r.at)+'</small></div><span class="chip d">Reset</span><button class="ghost" data-k="dm" data-id="'+esc(r.id)+'">Remove</button></div></div>').join(''):'')}
+function vUsers(){return '<div class="row" style="margin-top:12px"><input id="uq" placeholder="Search name or mobile" value="'+esc(UQ)+'" style="flex:1;min-width:0"><button class="pri" data-k="us">Search</button></div><small style="display:block;margin:8px 2px 0">'+UT+(UT===1?' user':' users')+(UQ?' found':'')+'</small>'+
+ (U.length?U.map(u=>'<div class="card"><div class="g"><b>'+esc(u.name)+(u.dis?' <span class="chip x">Disabled</span>':'')+'</b><small>+91 '+esc(u.ph)+'</small><small style="display:block">Joined '+dd(u.created)+' · Last login '+(u.lastin?tm(u.lastin):'-')+'</small><small style="display:block">'+u.pc+(u.pc===1?' party · ':' parties · ')+u.ec+(u.ec===1?' entry':' entries')+'</small></div><div class="row" style="margin-top:10px"><button data-k="ua" data-ph="'+esc(u.ph)+'">Activity</button><button class="ghost" data-k="ud" data-ph="'+esc(u.ph)+'" data-on="'+(u.dis?0:1)+'">'+(u.dis?'Enable':'Disable')+'</button><button class="dng" data-k="ux" data-ph="'+esc(u.ph)+'">Delete</button></div></div>').join(''):'<div class="empty"><b>No users found</b></div>')+(U.length<UT?'<button class="ghost w" data-k="um">Load more</button>':'')}
+function vNotice(){return '<div class="card"><b>Notice to all users</b><small style="display:block">It shows in every user\'s bell (disabled accounts are skipped). Up to 300 characters.</small><textarea id="nt" maxlength="300" placeholder="Write the notice">'+esc(NT)+'</textarea><button class="pri w" data-k="ns">Send to all users</button></div>'}
+function vBackup(){return '<div class="card"><b>Download backup (CSV)</b><small style="display:block">Passwords are never included. These files hold everyone\'s data, so keep them private.</small><div class="row" style="margin-top:10px"><button class="pri" data-k="ex" data-v="users">Users</button><button class="pri" data-k="ex" data-v="parties">Parties</button><button class="pri" data-k="ex" data-v="entries">Entries</button></div></div>'}
+function vLogs(){return '<div class="row" style="margin-top:12px"><button class="'+(LW==='admin'?'pri':'ghost')+'" data-k="lw" data-v="admin">Admin log</button><button class="'+(LW==='user'?'pri':'ghost')+'" data-k="lw" data-v="user">User log</button></div><div class="row" style="margin-top:10px"><input id="lp" inputmode="numeric" maxlength="10" placeholder="Filter by mobile (optional)" value="'+esc(LP)+'" style="flex:1;min-width:0"><button data-k="lf">Show</button></div>'+
+ (G.length?'<div class="card" style="padding:4px 14px">'+G.map(r=>'<div class="lg"><b>'+esc(LBL[r.kind]||r.kind)+'</b><small>'+(r.ph?'+91 '+esc(r.ph)+' · ':'')+(r.info?esc(r.info)+' · ':'')+tm(r.at)+'</small></div>').join('')+'</div>':'<div class="empty"><b>No activity yet</b></div>')+(GM?'<button class="ghost w" data-k="lm">Load more</button>':'')}
+function panel(){const open=L.filter(r=>!r.done),TB=[['resets','Resets'+(open.length?' ('+open.length+')':'')],['users','Users'],['notice','Notice'],['backup','Backup'],['logs','Logs']];
+ return '<div class="hd"><span class="logo">₹</span><div class="g"><b>Admin</b><small>Bright Khata</small></div><button data-k="rf">'+(LOAD?'Loading...':'Refresh')+'</button><button class="ghost" data-k="out">Lock</button></div>'+
+ '<div class="tabs">'+TB.map(t=>'<button class="'+(T===t[0]?'on':'')+'" data-k="tab" data-v="'+t[0]+'">'+t[1]+'</button>').join('')+'</div><div class="err'+(GOOD?' good':'')+'" id="er" role="alert">'+esc(ERR)+'</div>'+
+ (T==='users'?vUsers():T==='notice'?vNotice():T==='backup'?vBackup():T==='logs'?vLogs():vReset())}
 function render(){$('#app').innerHTML=K?panel():login()}
-async function load(){LOAD=1;render();try{const j=await call({act:'list'});L=(j.reqs||[]).sort((a,b)=>(b.at||0)-(a.at||0));ERR=''}catch(e){ERR=e.status===401||e.status===403?'Wrong admin key.':e.status===404?'Server needs the admin update first.':e.message;if(e.status===401||e.status===403){K='';sessionStorage.removeItem('bk_adm')}}LOAD=0;render()}
+async function loadU(off){try{const j=await call({act:'users',q:UQ,off:off||0});U=off?U.concat(j.users):j.users;UT=j.total;ERR=''}catch(e){fail(e)}}
+async function loadL(off){try{const j=await call({act:'logs',who:LW,phone:LP,off:off||0});G=off?G.concat(j.rows):j.rows;GM=j.rows.length===100?1:0;ERR=''}catch(e){fail(e)}}
+async function load(){LOAD=1;render();try{const j=await call({act:'list'});L=(j.reqs||[]).sort((a,b)=>(b.at||0)-(a.at||0));ERR=''}catch(e){fail(e)}
+ if(K){if(T==='users')await loadU(0);else if(T==='logs')await loadL(0)}LOAD=0;render()}
+const csv=rows=>{const cols=[...new Set(rows.flatMap(r=>Object.keys(r)))],c=v=>{v=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};return '\ufeff'+cols.join(',')+'\n'+rows.map(r=>cols.map(k=>c(r[k])).join(',')).join('\n')};
 const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='Enter the admin key.';return}K=k;sessionStorage.setItem('bk_adm',k);ERR='';await load()},
- out(){K='';L=[];NEW=null;sessionStorage.removeItem('bk_adm');render()},rf:load,nx(){NEW=null;render()},
- async rs(b){const pw=gen(),ph=b.dataset.ph;b.disabled=true;try{await call({act:'reset',id:b.dataset.id,phone:ph,pw});NEW={phone:ph,pw};ERR='';await load()}catch(e){ERR=e.message;render()}},
- async dm(b){if(!confirm('Remove this request?'))return;try{await call({act:'dismiss',id:b.dataset.id});await load()}catch(e){ERR=e.message;render()}},
- async cp(){try{await navigator.clipboard.writeText(NEW.pw);ERR='Copied.'}catch(e){prompt('Copy password',NEW.pw)}render()},
- wa(){open('https://wa.me/91'+NEW.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+NEW.pw+'\nSign in with it, then change it from Profile.'),'_blank')}};
+ out(){K='';L=[];U=[];G=[];NEW=null;sessionStorage.removeItem('bk_adm');render()},rf:load,nx(){NEW=null;render()},
+ async tab(b){T=b.dataset.v;ERR='';await load()},
+ async rs(b){const pw=gen(),ph=b.dataset.ph;b.disabled=true;try{await call({act:'reset',id:b.dataset.id,phone:ph,pw});NEW={phone:ph,pw};ERR='';await load()}catch(e){fail(e);render()}},
+ async dm(b){if(!confirm('Remove this request?'))return;try{await call({act:'dismiss',id:b.dataset.id});await load()}catch(e){fail(e);render()}},
+ async cp(){try{await navigator.clipboard.writeText(NEW.pw);ok('Copied.')}catch(e){prompt('Copy password',NEW.pw)}render()},
+ wa(){open('https://wa.me/91'+NEW.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+NEW.pw+'\nSign in with it, then change it from Profile.'),'_blank')},
+ async us(){UQ=($('#uq').value||'').trim();await loadU(0);render()},
+ async um(){await loadU(U.length);render()},
+ async ud(b){const ph=b.dataset.ph,on=b.dataset.on==='1';if(!confirm((on?'Disable':'Enable')+' +91 '+ph+'?'+(on?' They will be signed out and cannot sign in until you enable the account.':'')))return;
+  try{await call({act:'disable',phone:ph,on:on?1:0});const u=U.find(x=>x.ph===ph);if(u)u.dis=on?1:0;ok((on?'Disabled ':'Enabled ')+'+91 '+ph+'.')}catch(e){fail(e)}render()},
+ async ux(b){const ph=b.dataset.ph;if((prompt('To delete this account permanently, type the mobile number: '+ph)||'').trim()!==ph)return;
+  const en=confirm('Also delete all entries with this number?\n\nOK = delete them (other people lose those entries too)\nCancel = keep the entries');
+  try{await call({act:'deluser',phone:ph,entries:en?1:0});U=U.filter(x=>x.ph!==ph);UT=Math.max(0,UT-1);ok('Deleted +91 '+ph+'.')}catch(e){fail(e)}render()},
+ async ua(b){T='logs';LW='user';LP=b.dataset.ph;ERR='';await load()},
+ async ns(){const t=($('#nt').value||'').trim();NT=t;if(!t){bad('Write the notice first.');render();return}if(!confirm('Send this notice to all users?'))return;
+  try{const j=await call({act:'notice',text:t});NT='';ok('Sent to '+j.sent+(j.sent===1?' user.':' users.'))}catch(e){fail(e)}render()},
+ async ex(b){const w=b.dataset.v;b.disabled=true;try{const j=await call({act:'export',what:w});if(!j.rows.length)bad('Nothing to export yet.');else{const bl=new Blob([csv(j.rows)],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(bl);a.download='bright-khata-'+w+'-'+new Date().toISOString().slice(0,10)+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);ok(w+' CSV downloaded ('+j.rows.length+' rows).')}}catch(e){fail(e)}render()},
+ async lw(b){LW=b.dataset.v;await loadL(0);render()},
+ async lf(){LP=($('#lp').value||'').replace(/\D/g,'').slice(-10);await loadL(0);render()},
+ async lm(){await loadL(G.length);render()}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&H[b.dataset.k])H[b.dataset.k](b)});
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='k')H.in()});
+document.addEventListener('input',e=>{if(e.target.id==='nt')NT=e.target.value;else if(e.target.id==='uq')UQ=e.target.value;else if(e.target.id==='lp')LP=e.target.value});
+document.addEventListener('keydown',e=>{if(e.key!=='Enter')return;if(e.target.id==='k')H.in();else if(e.target.id==='uq')H.us();else if(e.target.id==='lp')H.lf()});
 render();if(K)load();
 </script></body></html>

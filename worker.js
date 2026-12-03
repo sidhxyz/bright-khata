@@ -14,13 +14,21 @@ const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt EN
 const note=async(env,uid,kind,ph,name,amt)=>{const q=env.DB;await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now()).run();
  await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid)};
 
+// activity log: who='user' (ph = that user) or who='admin'. No amounts or notes are ever logged.
+const lg=async(q,who,kind,ph,info)=>{try{await q.prepare('INSERT INTO logs(at,who,kind,ph,info) VALUES(?,?,?,?,?)').bind(Date.now(),who,kind,ph||null,info||null).run();
+ if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}};
+
 // ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
 const MIG=[
 "CREATE TABLE IF NOT EXISTS cuts(uid INTEGER NOT NULL,ph TEXT NOT NULL,cut INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(uid,ph))",   // hides a deleted party's old entries from ONE user
 "CREATE TABLE IF NOT EXISTS resets(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0)", // forgot-password requests
 "ALTER TABLE users ADD COLUMN upi TEXT",
 "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,kind TEXT NOT NULL,ph TEXT,name TEXT,amt INTEGER,at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0)",   // bell notifications: kind del / pay
-"CREATE TABLE IF NOT EXISTS blocks(uid INTEGER NOT NULL,ph TEXT NOT NULL,PRIMARY KEY(uid,ph))"];   // uid has blocked ph
+"CREATE TABLE IF NOT EXISTS blocks(uid INTEGER NOT NULL,ph TEXT NOT NULL,PRIMARY KEY(uid,ph))",   // uid has blocked ph
+"ALTER TABLE users ADD COLUMN dis INTEGER NOT NULL DEFAULT 0",   // 1 = disabled by admin
+"ALTER TABLE users ADD COLUMN created INTEGER",
+"ALTER TABLE users ADD COLUMN lastin INTEGER",
+"CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,who TEXT NOT NULL,kind TEXT NOT NULL,ph TEXT,info TEXT)"];   // uid has blocked ph
 let ready=0;const init=async q=>{if(ready)return;for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}ready=1};
 const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
@@ -29,32 +37,55 @@ export default{async fetch(req,env){
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
 await init(q);
-if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=?').bind(url.searchParams.get('t')||'').first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
+if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=? AND dis=0').bind(url.searchParams.get('t')||'').first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
 const b=await req.json().catch(()=>({}));
 if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(ph.length!==10)return er('Enter a 10-digit mobile number.');if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
  if(await q.prepare('SELECT 1 FROM users WHERE ph=?').bind(ph).first())return er('This mobile is already registered. Sign in.',409);
  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
- await q.prepare('INSERT INTO users(ph,name,salt,pw,tok) VALUES(?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),tok).run();
+ await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin) VALUES(?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),tok,Date.now(),Date.now()).run();await lg(q,'user','signup',ph);
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
 if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
- if(!u||u.pw!==await hash(String(b.password||''),u.salt))return er('Wrong mobile or password.',401);return J({token:u.tok,name:u.name,phone:u.ph})}
+ if(!u||u.pw!==await hash(String(b.password||''),u.salt)){if(u)await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}
+ if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
+ await q.prepare('UPDATE users SET lastin=? WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login',u.ph);return J({token:u.tok,name:u.name,phone:u.ph})}
 if(p==='/forgot'){const ph=ph10(b.phone);
  if(ph.length===10){const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
-  if(x){await q.prepare('DELETE FROM resets WHERE ph=? AND done=0').bind(ph).run();await q.prepare('INSERT INTO resets(ph,name,at) VALUES(?,?,?)').bind(ph,x.name,Date.now()).run()}}
+  if(x){await q.prepare('DELETE FROM resets WHERE ph=? AND done=0').bind(ph).run();await q.prepare('INSERT INTO resets(ph,name,at) VALUES(?,?,?)').bind(ph,x.name,Date.now()).run();await lg(q,'user','forgot',ph)}}
  return J({ok:1})} // always ok: never reveals whether the number is registered
-if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY))return er('Wrong admin key.',403);
+if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
  if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
   const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
   await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),tok,r.ph).run();
-  await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();return J({ok:1})}
- if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();return J({ok:1})}
+  await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
+ if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
+ if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
+  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
+  const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
+ if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+  if(on)await q.prepare('UPDATE users SET dis=1,tok=? WHERE id=?').bind(crypto.randomUUID()+crypto.randomUUID(),x.id).run();   // new token signs them out everywhere
+  else await q.prepare('UPDATE users SET dis=0 WHERE id=?').bind(x.id).run();
+  await lg(q,'admin',on?'disable':'enable',ph);return J({ok:1})}
+ if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+  const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
+  if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
+  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM users WHERE id=?',x.id);
+  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
+ if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
+  const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();
+  await q.prepare('DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) r FROM notes) WHERE r>100)').run();
+  await bump(env,'dis=0');await lg(q,'admin','notice',null,t.slice(0,80));return J({ok:1,sent:r.meta&&r.meta.changes||0})}
+ if(b.act==='export'){const m={users:'SELECT id,ph,name,upi,dis,created,lastin FROM users ORDER BY id',parties:'SELECT p.id,p.uid,u.ph owner,p.ph,p.n FROM parties p LEFT JOIN users u ON u.id=p.uid ORDER BY p.id',entries:'SELECT * FROM entries ORDER BY id'}[b.what];if(!m)return er('Unknown export.');
+  const r=await q.prepare(m+' LIMIT 100000').all();await lg(q,'admin','export',null,b.what);return J({rows:r.results})}
+ if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
+  const r=await q.prepare("SELECT id,at,kind,ph,info FROM logs WHERE who=?1 AND (?2='' OR ph=?2) ORDER BY id DESC LIMIT 100 OFFSET ?3").bind(w,ph,off).all();return J({rows:r.results})}
  return er('Unknown action.')}
 const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SELECT * FROM users WHERE tok=?').bind(t).first();
 if(!u)return er('Please sign in again.',401);
+if(u.dis)return er('This account is disabled. Contact the admin.',401);
 
 if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
  const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return J(x?{found:1,name:x.name}:{found:0})} // signed-in users only; returns the name, nothing else
@@ -62,11 +93,11 @@ if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10
 if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
  if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
- await bump(env,'id=? OR id IN (SELECT uid FROM parties WHERE ph=?)',u.id,u.ph);return J({ok:1})}
+ await bump(env,'id=? OR id IN (SELECT uid FROM parties WHERE ph=?)',u.id,u.ph);await lg(q,'user','profile',u.ph);return J({ok:1})}
 
 if(p==='/password'){const nw=String(b.new||'');if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);
  if(nw.length<6)return er('New password must be at least 6 characters.');
- const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();return J({ok:1})}
+ const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password',u.ph);return J({ok:1})}
 
 if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  const bl=(await q.prepare(BALQ).bind(u.ph,l.ph).first()).b;if(bl)return er('Balance is not settled ('+(bl>0?'you will get ':'you will give ')+'Rs '+(Math.abs(bl)/100).toFixed(2)+'). Settle it first to delete this party.');
@@ -74,11 +105,11 @@ if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id
  await q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut').bind(u.id,l.ph,m&&m.m||0).run();
  await q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).run();
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(o)await note(env,o.id,'del',u.ph,u.name,0);   // tell the other person
- await bump(env,'id=?',u.id);return J({ok:1})}
+ await lg(q,'user','party_delete',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
- await bump(env,'id=?',u.id);return J({ok:1})}
+ await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/pay/request'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
@@ -86,7 +117,7 @@ if(p==='/pay/request'){const l=await q.prepare('SELECT ph FROM parties WHERE id=
  const bl=(await q.prepare(BALQ).bind(u.ph,l.ph).first()).b;if(bl<=0)return er('Nothing to collect. This party does not owe you.');
  const last=await q.prepare("SELECT at FROM notes WHERE uid=? AND kind='pay' AND ph=? ORDER BY id DESC LIMIT 1").bind(o.id,u.ph).first();
  if(last&&Date.now()-last.at<36e5)return er('Request already sent. You can send it again after 1 hour.');
- await note(env,o.id,'pay',u.ph,u.name,bl);return J({ok:1})}
+ await note(env,o.id,'pay',u.ph,u.name,bl);await lg(q,'user','pay_request',u.ph,l.ph);return J({ok:1})}
 
 if(p==='/note'){if(b.act==='read')await q.prepare(b.id?'UPDATE notes SET seen=1 WHERE uid=? AND id=?':'UPDATE notes SET seen=1 WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();
  else if(b.act==='clear')await q.prepare(b.id?'DELETE FROM notes WHERE uid=? AND id=?':'DELETE FROM notes WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();else return er('Unknown action.');
@@ -103,7 +134,7 @@ if(p==='/sync'){if(b.rev===u.rev)return J({same:1,rev:u.rev});
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
- const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await bump(env,'id=?',u.id);return J({id:r.id})}
+ const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await lg(q,'user','party_add',u.ph,ph);await bump(env,'id=?',u.id);return J({id:r.id})}
 
 if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt);if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10);
@@ -112,7 +143,7 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt);if(ph.length!==10
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
  await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st) VALUES(?,?,?,?,?,?,'p')").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d).run();
- await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+ await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
@@ -123,7 +154,7 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
   else if(e.st==='a'){if(!e.del)await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
  else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
  else return er('That action is not allowed.');
- await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
+ await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 return er('Not found',404)}};
 
 // One Hub per user: holds that user's open sockets and forwards revision pings
