@@ -28,8 +28,18 @@ const MIG=[
 "ALTER TABLE users ADD COLUMN dis INTEGER NOT NULL DEFAULT 0",   // 1 = disabled by admin
 "ALTER TABLE users ADD COLUMN created INTEGER",
 "ALTER TABLE users ADD COLUMN lastin INTEGER",
-"CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,who TEXT NOT NULL,kind TEXT NOT NULL,ph TEXT,info TEXT)"];   // uid has blocked ph
-let ready=0;const init=async q=>{if(ready)return;for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}ready=1};
+"CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,who TEXT NOT NULL,kind TEXT NOT NULL,ph TEXT,info TEXT)",
+"CREATE TABLE IF NOT EXISTS ledgers(uid INTEGER PRIMARY KEY,ob INTEGER NOT NULL DEFAULT 0,od TEXT)",   // personal ledger: existing (opening) balance, one per user
+"CREATE TABLE IF NOT EXISTS lentries(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,dir TEXT NOT NULL,amt INTEGER NOT NULL,cat TEXT,note TEXT,d TEXT NOT NULL)",   // dir i = money in, o = money out; private to the user
+"CREATE INDEX IF NOT EXISTS lentries_uid ON lentries(uid)",
+"CREATE TABLE IF NOT EXISTS laccts(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'b',ob INTEGER NOT NULL DEFAULT 0)",   // my bank accounts / credit cards (kind b = bank, c = card; ob = existing balance, negative = I owe)
+"CREATE INDEX IF NOT EXISTS laccts_uid ON laccts(uid)",
+"ALTER TABLE lentries ADD COLUMN acc INTEGER NOT NULL DEFAULT 0"];   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='2';   // bump this whenever you add a line to MIG
+let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
+ if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
+  try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
+ ready=1};
 const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
@@ -72,7 +82,7 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
  if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
   if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
-  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM users WHERE id=?',x.id);
+  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();
@@ -123,13 +133,42 @@ if(p==='/note'){if(b.act==='read')await q.prepare(b.id?'UPDATE notes SET seen=1 
  else if(b.act==='clear')await q.prepare(b.id?'DELETE FROM notes WHERE uid=? AND id=?':'DELETE FROM notes WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();else return er('Unknown action.');
  return J({ok:1})}
 
+if(p==='/ledger/open'){const a=Math.round(+b.amt);if(!Number.isFinite(a)||Math.abs(a)>=1e11)return er('Enter a valid amount.');const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10);
+ await q.prepare('INSERT INTO ledgers(uid,ob,od) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET ob=excluded.ob,od=excluded.od').bind(u.id,a,d).run();await bump(env,'id=?',u.id);return J({ok:1})}
+
+if(p==='/ledger/add'||p==='/ledger/edit'){const amt=Math.round(+b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
+ const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),dir=b.dir==='i'?'i':'o',cat=String(b.cat||'').trim().slice(0,20),note=String(b.note||'').trim().slice(0,60),acc=Math.max(0,Math.floor(+b.acc||0));
+ if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
+ if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
+  await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc) VALUES(?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc).run()}
+ else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=? WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ await bump(env,'id=?',u.id);return J({ok:1})}
+
+if(p==='/ledger/acc'){
+ if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
+  await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
+ const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':'b',ob=Math.round(+b.amt||0);
+ if(!name)return er('Enter a name for this account.');if(!Number.isFinite(ob)||Math.abs(ob)>=1e11)return er('Enter a valid amount.');
+ if(b.act==='add'){if((await q.prepare('SELECT COUNT(*) n FROM laccts WHERE uid=?').bind(u.id).first()).n>=20)return er('You can add up to 20 accounts.');
+  await q.prepare('INSERT INTO laccts(uid,name,kind,ob) VALUES(?,?,?,?)').bind(u.id,name,kind,ob).run()}
+ else if(b.act==='edit'){const r=await q.prepare('UPDATE laccts SET name=?,kind=?,ob=? WHERE id=? AND uid=?').bind(name,kind,ob,Math.floor(+b.id),u.id).run();if(!(r.meta&&r.meta.changes))return er('Account not found.')}
+ else return er('Unknown action.');
+ await bump(env,'id=?',u.id);return J({ok:1})}
+
+if(p==='/ledger/del'){await q.prepare('DELETE FROM lentries WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
+
 if(p==='/sync'){if(b.rev===u.rev)return J({same:1,rev:u.rev});
- await q.prepare('DELETE FROM cuts WHERE uid=?1 AND EXISTS(SELECT 1 FROM entries e WHERE ((e.a=?2 AND e.b=cuts.ph) OR (e.b=?2 AND e.a=cuts.ph)) AND e.id>cuts.cut)').bind(u.id,u.ph).run();
- await q.prepare('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph).run();
- const L=(await q.prepare('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id).all()).results;
- const E=(await q.prepare('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id).all()).results,m={};L.forEach(l=>m[l.ph]=l.id);
- const N=(await q.prepare('SELECT id,kind,ph,name,amt,at,seen FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results;
- return J({rev:u.rev,notes:N,me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
+  P('DELETE FROM cuts WHERE uid=?1 AND EXISTS(SELECT 1 FROM entries e WHERE ((e.a=?2 AND e.b=cuts.ph) OR (e.b=?2 AND e.a=cuts.ph)) AND e.id>cuts.cut)').bind(u.id,u.ph),
+  P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph),
+  P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id),
+  P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id),
+  P('SELECT id,kind,ph,name,amt,at,seen FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
+  P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
+  P('SELECT id,dir,amt,cat,note,d,acc FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
+  P('SELECT id,name,kind,ob FROM laccts WHERE uid=? ORDER BY id').bind(u.id)]),
+ L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
