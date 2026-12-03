@@ -58,7 +58,7 @@ if(req.method==='OPTIONS')return new Response(null,{headers:H});
 await init(q);
 if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=? AND dis=0').bind(url.searchParams.get('t')||'').first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
-const b=await req.json().catch(()=>({}));
+const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(ph.length!==10)return er('Enter a 10-digit mobile number.');if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
  if(await q.prepare('SELECT 1 FROM users WHERE ph=?').bind(ph).first())return er('This mobile is already registered. Sign in.',409);
@@ -76,8 +76,9 @@ if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(
   await q.prepare('UPDATE users SET lastin=?,tmp=1 WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:u.tok,name:u.name,phone:u.ph,tmp:1})}
  await q.prepare('UPDATE users SET lastin=? WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login',u.ph);return J({token:u.tok,name:u.name,phone:u.ph})}
 if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, from, text}
- if(!env.SMS_KEY||!safeEq(b.key||'',env.SMS_KEY)){await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
- const from=ph10(b.from),text=String(b.text||'').toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
+ const rx=k=>(raw.match(new RegExp('"'+k+'"\\s*:\\s*"([^"]*)"'))||[])[1]||'';
+ if(!env.SMS_KEY||!safeEq(b.key||rx('key'),env.SMS_KEY)){await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
+ const from=ph10(b.from||rx('from')),text=String(b.text||raw).toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
  const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
  if(!m){await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
