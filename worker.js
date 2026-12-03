@@ -34,13 +34,21 @@ const MIG=[
 "CREATE INDEX IF NOT EXISTS lentries_uid ON lentries(uid)",
 "CREATE TABLE IF NOT EXISTS laccts(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'b',ob INTEGER NOT NULL DEFAULT 0)",   // my bank accounts / credit cards (kind b = bank, c = card; ob = existing balance, negative = I owe)
 "CREATE INDEX IF NOT EXISTS laccts_uid ON laccts(uid)",
-"ALTER TABLE lentries ADD COLUMN acc INTEGER NOT NULL DEFAULT 0"];   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='2';   // bump this whenever you add a line to MIG
+"ALTER TABLE lentries ADD COLUMN acc INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE resets ADD COLUMN tp TEXT",            // temporary password (shown to the user, matched by admin against their SMS)
+"ALTER TABLE resets ADD COLUMN acc INTEGER NOT NULL DEFAULT 0",   // 1 = admin accepted after checking the SMS
+"ALTER TABLE users ADD COLUMN tmp INTEGER NOT NULL DEFAULT 0"];   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='3';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
  ready=1};
 const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
+const TMPMS=864e5,ADMIN_PH='919508787946';   // temporary password lives 24 hours; admin SMS number
+const tcode=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=crypto.getRandomValues(new Uint8Array(8));return[...r].map(x=>A[x%A.length]).join('')};
+// an accepted, unused, unexpired temporary password for this mobile that matches what was typed
+const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
+ const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
 export default{async fetch(req,env){
@@ -58,15 +66,27 @@ if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
 if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
- if(!u||u.pw!==await hash(String(b.password||''),u.salt)){if(u)await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}
+ if(!u)return er('Wrong mobile or password.',401);
+ let tm=null;
+ if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}}
  if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
+ if(tm){const r=await q.prepare('UPDATE resets SET done=1 WHERE id=? AND done=0').bind(tm.id).run();   // works once
+  if(!(r.meta&&r.meta.changes))return er('Wrong mobile or password.',401);
+  await q.prepare('UPDATE users SET lastin=?,tmp=1 WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:u.tok,name:u.name,phone:u.ph,tmp:1})}
  await q.prepare('UPDATE users SET lastin=? WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login',u.ph);return J({token:u.tok,name:u.name,phone:u.ph})}
-if(p==='/forgot'){const ph=ph10(b.phone);
- if(ph.length===10){const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
-  if(x){await q.prepare('DELETE FROM resets WHERE ph=? AND done=0').bind(ph).run();await q.prepare('INSERT INTO resets(ph,name,at) VALUES(?,?,?)').bind(ph,x.name,Date.now()).run();await lg(q,'user','forgot',ph)}}
- return J({ok:1})} // always ok: never reveals whether the number is registered
+if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
+ const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
+ if(x){await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
+  await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
+  await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph)}
+ return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})} // a code is returned even for unknown numbers, so this never reveals who is registered
 if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
- if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
+  if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
+   if(r0.done)return er('This temporary password was already used.');if(Date.now()-r0.at>TMPMS)return er('This request expired. Ask the user to send a new one.');
+   if(b.code&&!safeEq(String(b.code).trim().toUpperCase(),r0.tp))return er('The code does not match this request.');
+   await q.prepare('UPDATE resets SET acc=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','accept',r0.ph);return J({ok:1,accepted:1})}}
  if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
   const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
   await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),tok,r.ph).run();
@@ -105,6 +125,8 @@ if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
  await bump(env,'id=? OR id IN (SELECT uid FROM parties WHERE ph=?)',u.id,u.ph);await lg(q,'user','profile',u.ph);return J({ok:1})}
 
+if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allowed.',403);if(nw.length<6)return er('New password must be at least 6 characters.');
+ const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
 if(p==='/password'){const nw=String(b.new||'');if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);
  if(nw.length<6)return er('New password must be at least 6 characters.');
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password',u.ph);return J({ok:1})}
