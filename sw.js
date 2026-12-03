@@ -1,7 +1,7 @@
 /* Bright Khata service worker: makes the app installable and openable offline.
    Bump VERSION here AND BUILD in index.html together whenever you upload a new version.
    A new worker now waits until the user taps "Update" in the app (or closes every tab). */
-const VERSION='bk-v40',SHELL=['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'];
+const VERSION='bk-v41',SHELL=['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(VERSION).then(c=>c.addAll(SHELL)))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==VERSION).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('message',e=>{if(e.data==='skip')self.skipWaiting();else if(e.data==='ver'&&e.ports&&e.ports[0])e.ports[0].postMessage(VERSION)});
