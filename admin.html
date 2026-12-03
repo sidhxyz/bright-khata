@@ -18,7 +18,8 @@ small{color:var(--mute);font-size:12px}.hd{display:flex;align-items:center;gap:1
 .tabs{display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px;margin-top:4px}.tabs button{flex:none;min-height:38px;background:#fff;border:1.5px solid var(--line);color:var(--ink)}.tabs button.on{background:var(--pri);border-color:var(--pri);color:#fff}
 textarea{width:100%;min-height:110px;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit;background:#fff;color:var(--ink);resize:vertical;margin-top:10px}textarea:focus{outline:2px solid var(--pri);outline-offset:1px}
 .chip.x{background:var(--badbg);color:var(--bad)}button.dng{background:var(--bad);color:#fff}.lg{padding:9px 0;border-bottom:1px solid var(--line)}.lg:last-child{border:0}.lg b{display:block}
-</style></head><body><div id="app"></div>
+#sp{position:fixed;inset:0;z-index:30;display:grid;place-items:center;pointer-events:none}#sp[hidden]{display:none}#sp i{width:46px;height:46px;border-radius:50%;background:#fff;border:4px solid var(--tint);border-top-color:var(--pri);box-shadow:0 8px 24px rgba(20,23,59,.2);animation:spn .8s linear infinite}@keyframes spn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){#sp i{animation-duration:1.8s}}
+</style></head><body><div id="app"></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div>
 <script>
 /* Admin panel for Bright Khata.   Worker contract:  POST /admin  {key, act, ...}   (wrong key -> 401/403)
      Resets : act:'list' -> {reqs:[{id,phone,name,at,done}]} · 'reset' {id,phone,pw} · 'dismiss' {id}
@@ -29,7 +30,9 @@ textarea{width:100%;min-height:110px;border:1.5px solid var(--line);border-radiu
 const API='https://bright-khata.emailtosidh.workers.dev';
 const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
 let K=sessionStorage.getItem('bk_adm')||'',L=[],ERR='',GOOD=0,NEW=null,LOAD=0,T='resets',U=[],UT=0,UQ='',NT='',G=[],GM=0,LW='admin',LP='';
-async function call(b){const r=await fetch(API+'/admin',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({key:K},b))}),j=await r.json().catch(()=>({error:'Bad response.'}));if(!r.ok){const e=new Error(j.error||'Something went wrong.');e.status=r.status;throw e}return j}
+let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},250)}else{clearTimeout(BT);BT=0;e.hidden=true}};
+async function call(b){spin(1);try{return await call0(b)}finally{spin(0)}}
+async function call0(b){const r=await fetch(API+'/admin',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({key:K},b))}),j=await r.json().catch(()=>({error:'Bad response.'}));if(!r.ok){const e=new Error(j.error||'Something went wrong.');e.status=r.status;throw e}return j}
 const tm=t=>t?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'';
 const dd=t=>t?new Date(t).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'-';
 const gen=()=>{const c='abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789',a=new Uint32Array(8);crypto.getRandomValues(a);return Array.from(a,x=>c[x%c.length]).join('')};
