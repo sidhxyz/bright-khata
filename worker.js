@@ -211,14 +211,12 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt);if(ph.length!==10
  if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
- await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st) VALUES(?,?,?,?,?,?,'p')").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d).run();
+ await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st) VALUES(?,?,?,?,?,?,'a')").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d).run();
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
- if(b.act==='accept'&&e.st==='p'&&!mine)await x("UPDATE entries SET st='a' WHERE id=?",id);
- else if(b.act==='reject'&&e.st==='p'&&!mine)await x("UPDATE entries SET st='x' WHERE id=?",id);
- else if(b.act==='delete'){
+ if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
   else if(e.st==='a'){if(!e.del)await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
  else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
