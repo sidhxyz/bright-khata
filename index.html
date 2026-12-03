@@ -398,7 +398,7 @@ document.addEventListener('change',e=>{const t=e.target,S=V.sh;if(!t||t.id!=='lk
 render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(updWatch).catch(()=>{}));
 /* ===== Update prompt: a new sw.js waits until the user taps Update ===== */
-const BUILD='bk-v20';   // keep equal to VERSION in sw.js
+const BUILD='bk-v21';   // keep equal to VERSION in sw.js
 let RL=0,DX=0;
 function updWatch(reg){const bn=document.getElementById('upd'),ub=document.getElementById('updb');
  const show=w=>{if(DX)return;bn.hidden=false;ub.disabled=false;ub.textContent='Update';ub.onclick=()=>{RL=1;ub.disabled=true;ub.textContent='Updating...';w.postMessage('skip')}};

@@ -6,7 +6,7 @@ const hash=async(p,s)=>{const k=await crypto.subtle.importKey('raw',new TextEnco
 const ph10=v=>String(v||'').replace(/\D/g,'').slice(-10);
 const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 // bump revision of the users matching `where`, then ping each of their open devices
-async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await Promise.all(r.results.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)))}
+async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();const p=Promise.all(r.results.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p}
 
 // balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
 const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
@@ -15,8 +15,8 @@ const note=async(env,uid,kind,ph,name,amt)=>{const q=env.DB;await q.prepare('INS
  await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid)};
 
 // activity log: who='user' (ph = that user) or who='admin'. No amounts or notes are ever logged.
-const lg=async(q,who,kind,ph,info)=>{try{await q.prepare('INSERT INTO logs(at,who,kind,ph,info) VALUES(?,?,?,?,?)').bind(Date.now(),who,kind,ph||null,info||null).run();
- if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}};
+const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INSERT INTO logs(at,who,kind,ph,info) VALUES(?,?,?,?,?)').bind(Date.now(),who,kind,ph||null,info||null).run();
+ if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}})();if(WCTX)WCTX.waitUntil(p);else await p};
 
 // ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
 const MIG=[
@@ -52,7 +52,8 @@ const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
-export default{async fetch(req,env){
+let WCTX=null;   // request context: lets slow background work finish after the reply is sent
+export default{async fetch(req,env,ctx){WCTX=ctx;
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
 await init(q);
