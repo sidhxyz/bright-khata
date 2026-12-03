@@ -178,7 +178,7 @@ let SUP=0;   // set while we pop our own history entry, so its popstate is ignor
 function hideSheet(){$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;V.dr=null;V.fo=0;render()}
 function shut(){if(history.state&&history.state.ov&&!SUP){SUP=1;history.back()}hideSheet()}
 function goBack(){if(history.state&&history.state.pid){history.back()}else{V.pid=0;render()}}
-window.addEventListener('popstate',()=>{if(SUP){SUP=0;return}const o=$('#ov');if(o&&!o.hidden){hideSheet();return}if(V.pid){V.pid=0;render()}});
+window.addEventListener('popstate',()=>{if(SUP){SUP=0;return}const o=$('#ov');if(o&&!o.hidden){hideSheet();return}if(V.pid){V.pid=0;render();return}const t=(history.state&&history.state.tab)||'k';if(t!==V.tab){V.tab=t;render()}});
 const hd=t=>'<div class="top"><h2>'+t+'</h2><button class="x" data-k="x" aria-label="Close">×</button></div>';
 const msg=(id,t,good)=>{const e=$('#'+id);if(e){e.textContent=t;e.className='err'+(good?' good':'')}};
 function partySheet(){V.sh={t:'p',found:null};sheet(hd('Add party')+'<label for="pm">Mobile number</label><input id="pm" type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit number" autocomplete="off"><div id="pr"></div><div class="err" id="se" role="alert"></div><button class="pri w" id="psb" data-k="ps" disabled>Save party</button>')}
@@ -192,7 +192,7 @@ async function plook(m){const S=V.sh,pr=$('#pr'),btn=$('#psb');S.found=null;btn.
  btn.disabled=false}
 function entrySheet(d,x){V.sh={t:'e',dir:d};const l=lk(V.pid);sheet(hd('New Khatabook entry')+'<div class="seg sp"><button class="g '+(d==='g'?'on':'')+'" data-k="dg">You gave</button><button class="r '+(d==='r'?'on':'')+'" data-k="dr">You got</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0"><label for="en">Note (optional)</label><input id="en" maxlength="60"><label for="ed">Date</label><input id="ed" type="date" value="'+tod()+'"><div class="note">'+(l.rn?esc(nm(l))+' gets this too. It counts in both khatas right away.':'They have not joined yet. They will see this when they sign up with +91 '+esc(l.ph)+'.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="es">Save entry</button>')}
 function entryView(e){const can=[];if(e.st==='p'&&e.mine)can.push(['del','Delete entry']);if(e.st==='x'&&e.mine)can.push(['del','Delete entry']);if(e.st==='a'&&!e.del)can.push(['del','Ask to delete']);if(e.st==='a'&&e.del==='me')can.push(['keep','Cancel delete request']);if(e.st==='a'&&e.del==='them')can.push(['del','Agree and delete'],['keep','Keep entry']);if(e.st==='p'&&!e.mine)can.push(['acc','Accept'],['rej','Reject']);
- V.sh={t:'v',id:e.id};sheet(hd(fmt(e.amt))+'<p><b>'+(e.dir==='g'?'You gave':'You got')+'</b> · '+dt(e.d)+(e.note?'<br>'+esc(e.note):'')+'</p>'+can.map(c=>'<button class="'+(c[0]==='del'?'ghost':'pri')+' w" data-k="'+c[0]+'" data-id="'+e.id+'">'+c[1]+'</button>').join('')+(can.length?'':'<small>No actions available.</small>')+xfer(e))}
+ V.sh={t:'v',id:e.id};sheet(hd(fmt(e.amt))+'<p><b>'+(e.dir==='g'?'You gave':'You got')+'</b> · '+dt(e.d)+(e.note?'<br>'+esc(e.note):'')+'</p><p style="margin:6px 0 0;color:var(--mute)">Added by '+(e.mine?'you':esc(nm(lk(e.link))))+'</p>'+can.map(c=>'<button class="'+(c[0]==='del'?'ghost':'pri')+' w" data-k="'+c[0]+'" data-id="'+e.id+'">'+c[1]+'</button>').join('')+(can.length?'':'<small>No actions available.</small>')+xfer(e))}
 /* Move or copy an entry to another party */
 const canMove=e=>(e.mine&&(e.st==='p'||e.st==='x'))||(e.st==='a'&&!e.del);
 function xfer(e){if(D.links.length<2)return '';return '<h3>Move or copy</h3><button class="ghost w" style="margin-top:0" data-k="xc" data-id="'+e.id+'">Copy to another party</button>'+(canMove(e)?'<button class="ghost w" data-k="xm" data-id="'+e.id+'">Move to another party</button>':'')}
@@ -363,7 +363,7 @@ const K={mode(b){V.mode=b.dataset.v;V.err='';render()},out(){A=null;localStorage
  async nclr(){try{await api('/note',{act:'clear'});await sync(1)}catch(e){alert(e.message)}},
  async ndis(b){try{await api('/note',{act:'clear',id:+b.dataset.id});await sync(1)}catch(e){alert(e.message)}},
  ngo(b){const l=D.links.find(x=>x.ph===b.dataset.ph);if(l){shut();K.open({dataset:{id:l.id}})}},
- tab(b){V.tab=b.dataset.v==='l'||b.dataset.v==='a'?b.dataset.v:'k';try{localStorage.setItem('bk_tab',V.tab)}catch(e){}V.f={k:'all',a:'',b:''};scrollTo(0,0);render()},
+ tab(b){const nt=b.dataset.v==='l'||b.dataset.v==='a'?b.dataset.v:'k';if(nt!==V.tab)history.pushState({tab:nt},'');V.tab=nt;try{localStorage.setItem('bk_tab',V.tab)}catch(e){}V.f={k:'all',a:'',b:''};scrollTo(0,0);render()},
  lad(){lSheet('o')},lo(){V.dr=null;V.fo=0;accSheet(0)},lmo:lMenu,
  leo(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e)lSheet(e.dir,e)},
  ldo(){lDir('g')},ldi(){lDir('r')},
@@ -422,19 +422,19 @@ document.addEventListener('change',e=>{const t=e.target,S=V.sh;if(!t||t.id!=='lk
 render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(updWatch).catch(()=>{}));
 /* ===== Update prompt: a new sw.js waits until the user taps Update ===== */
-const BUILD='bk-v35';   // keep equal to VERSION in sw.js
+const BUILD='bk-v38';   // keep equal to VERSION in sw.js
 let RL=0,DX=0;
 function updWatch(reg){const bn=document.getElementById('upd'),ub=document.getElementById('updb');
  const show=w=>{if(DX)return;bn.hidden=false;ub.disabled=false;ub.textContent='Update';ub.onclick=()=>{RL=1;ub.disabled=true;ub.textContent='Updating...';w.postMessage('skip')}};
  const ask=w=>{if(!navigator.serviceWorker.controller)return;   // first install: nothing to update
   const mc=new MessageChannel();let done=0;
   mc.port1.onmessage=e=>{done=1;if(e.data===BUILD)w.postMessage('skip');else show(w)};   // same build as this page: switch silently
-  setTimeout(()=>{if(!done)show(w)},1500);w.postMessage('ver',[mc.port2])};
+  setTimeout(()=>{if(!done)show(w)},500);w.postMessage('ver',[mc.port2])};
  document.getElementById('updx').onclick=()=>{DX=1;bn.hidden=true};
  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(RL){RL=0;location.reload()}});
  if(reg.waiting)ask(reg.waiting);
  reg.addEventListener('updatefound',()=>{const n=reg.installing;if(n)n.addEventListener('statechange',()=>{if(n.state==='installed')ask(n)})});
- const chk=()=>reg.update().catch(()=>{});document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);setInterval(chk,18e5)}
+ const chk=()=>reg.update().catch(()=>{});document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);setInterval(chk,3e5);chk()}
 (function(){
  let P=window.__bip||null,M=null,W=0,DIS=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
  if(st())return;
