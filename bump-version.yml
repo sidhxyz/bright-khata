@@ -1,11 +1,15 @@
 # Put this file in your repo at:  .github/workflows/bump-version.yml
-# On every push it raises the version number by one (1.1.1.1, 1.1.1.2, ...) into sw.js and index.html,
-# so users get the "Update" banner without you editing anything by hand.
+# On every push that changes the app, it raises the version number by one (1.1.1.12 -> 1.1.1.13 ...) in index.html only.
+# sw.js is NOT touched. Open apps notice the new number and reload themselves, so nobody has to tap Update.
 name: Bump app version
 
 on:
   push:
     branches: [main, master]
+    paths:
+      - 'index.html'
+      - 'manifest.webmanifest'
+      - 'icon-*.png'
 
 permissions:
   contents: write
@@ -17,15 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Increase the version number (1.1.1.1 -> 1.1.1.2 -> ...)
+      - name: Increase the version number
         run: |
-          CUR=$(grep -oE "const VERSION='[^']*'" sw.js | sed -E "s/.*'([^']*)'/\1/")
+          CUR=$(grep -oE "const BUILD='[^']*'" index.html | sed -E "s/.*'([^']*)'/\1/")
           if echo "$CUR" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
             NEW=$(echo "$CUR" | awk -F. -v OFS=. '{$NF=$NF+1; print}')
           else
             NEW="1.1.1.1"
           fi
-          sed -E -i "s/(const VERSION=')[^']*(')/\1${NEW}\2/" sw.js
           sed -E -i "s/(const BUILD=')[^']*(')/\1${NEW}\2/" index.html
           echo "Version is now ${NEW}"
 
@@ -36,4 +39,3 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "Bump app version [skip ci]"
           git push
-          
