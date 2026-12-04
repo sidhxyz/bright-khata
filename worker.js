@@ -19,6 +19,17 @@ const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INS
  if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}})();if(WCTX)WCTX.waitUntil(p);else await p};
 
 // ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
+// due-date notices: when an accepted entry reaches its due date (IST), both users get a bell notice once.
+// Runs on every /sync (for that user) and, if you add a cron trigger, from scheduled() for everyone.
+async function dueCheck(env,q,ph){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ const r=await q.prepare("SELECT id,a,b,dir,amt FROM entries WHERE due IS NOT NULL AND due<=?1 AND st='a' AND del IS NULL AND (?2 IS NULL OR a=?2 OR b=?2) AND id NOT IN (SELECT eid FROM dues) LIMIT 50").bind(today,ph||null).all();let n=0;
+ for(const e of r.results){const ins=await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();if(!(ins.meta&&ins.meta.changes))continue;
+  for(const p of [e.a,e.b]){const us=await q.prepare('SELECT id FROM users WHERE ph=?').bind(p).first();if(!us)continue;
+   const md=p===e.a?e.dir:(e.dir==='g'?'r':'g');   // my side: g = I gave (they owe me), r = I got (I owe them)
+   await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id)}
+  n++}
+ return n}
+
 const MIG=[
 "CREATE TABLE IF NOT EXISTS cuts(uid INTEGER NOT NULL,ph TEXT NOT NULL,cut INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(uid,ph))",   // hides a deleted party's old entries from ONE user
 "CREATE TABLE IF NOT EXISTS resets(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0)", // forgot-password requests
@@ -38,8 +49,12 @@ const MIG=[
 "ALTER TABLE resets ADD COLUMN tp TEXT",            // temporary password (shown to the user, matched by admin against their SMS)
 "ALTER TABLE resets ADD COLUMN acc INTEGER NOT NULL DEFAULT 0",   // 1 = admin accepted after checking the SMS
 "ALTER TABLE users ADD COLUMN tmp INTEGER NOT NULL DEFAULT 0",
-"ALTER TABLE resets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0"];   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='4';   // bump this whenever you add a line to MIG
+"ALTER TABLE resets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE entries ADD COLUMN kh TEXT",
+"ALTER TABLE entries ADD COLUMN due TEXT",   // due date (YYYY-MM-DD): both users get a bell notice on this day
+"CREATE TABLE IF NOT EXISTS dues(eid INTEGER PRIMARY KEY)",   // entries whose due notice was already sent
+"CREATE INDEX IF NOT EXISTS entries_due ON entries(due)"];   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='6';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -53,7 +68,8 @@ const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
-export default{async fetch(req,env,ctx){WCTX=ctx;
+export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
+async fetch(req,env,ctx){WCTX=ctx;
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
 await init(q);
@@ -154,6 +170,15 @@ if(p==='/party/rename'){const l=await q.prepare('SELECT ph FROM parties WHERE id
  await q.prepare('UPDATE parties SET n=? WHERE id=? AND uid=?').bind(n||null,+b.id,u.id).run();
  await lg(q,'user','party_rename',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
+if(p==='/khata/rename'){const ph=ph10(b.phone),f=String(b.from||'').trim().slice(0,30),t=String(b.to||'').trim().replace(/\s+/g,' ').slice(0,30);
+ if(ph.length!==10||ph===u.ph||!f||!t)return er('Enter a khata name.');
+ const NM="COALESCE(NULLIF(kh,''),'Personal')",PR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
+ const ex=(await q.prepare('SELECT DISTINCT '+NM+' n FROM entries WHERE '+PR).bind(u.ph,ph).all()).results.map(r=>r.n);
+ if(!ex.includes(f))return er('Khata not found.',404);
+ if(ex.some(n=>n.toLowerCase()===t.toLowerCase()&&n.toLowerCase()!==f.toLowerCase()))return er('That khata already exists.');
+ await q.prepare('UPDATE entries SET kh=?3 WHERE '+PR.replace('?1','?1').replace(/\?2/g,'?2')+' AND '+NM+'=?4').bind(u.ph,ph,t.toLowerCase()==='personal'?null:t,f).run();
+ await lg(q,'user','khata_rename',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+
 if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
  await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
@@ -194,7 +219,8 @@ if(p==='/ledger/acc'){
 
 if(p==='/ledger/del'){await q.prepare('DELETE FROM lentries WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
 
-if(p==='/sync'){if(b.rev===u.rev)return J({same:1,rev:u.rev});
+if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}
+ if(b.rev===u.rev)return J({same:1,rev:u.rev});
  const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
   P('DELETE FROM cuts WHERE uid=?1 AND EXISTS(SELECT 1 FROM entries e WHERE ((e.a=?2 AND e.b=cuts.ph) OR (e.b=?2 AND e.a=cuts.ph)) AND e.id>cuts.cut)').bind(u.id,u.ph),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph),
@@ -205,20 +231,21 @@ if(p==='/sync'){if(b.rev===u.rev)return J({same:1,rev:u.rev});
   P('SELECT id,dir,amt,cat,note,d,acc FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,name,kind,ob FROM laccts WHERE uid=? ORDER BY id').bind(u.id)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
  const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await lg(q,'user','party_add',u.ph,ph);await bump(env,'id=?',u.id);return J({id:r.id})}
 
-if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt);if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
+if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10);
+ if(due&&due<d)return er('Due date cannot be before the entry date.');
  const bk=await q.prepare('SELECT uid FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,ph,u.ph).first();
  if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
- await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st) VALUES(?,?,?,?,?,?,'a')").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d).run();
+ await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
