@@ -12,7 +12,47 @@ async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users S
 const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
 // in-app notification for a user (shows in the bell), then ping their devices
 const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB;await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null).run();
- await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid)};
+ await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid);await bg(pushNote(env,uid,kind,ph,name,amt,info))};
+
+// ---- Web Push (VAPID + RFC 8291 aes128gcm). Secrets: VAPID_PUBLIC, VAPID_PRIVATE, optional VAPID_SUBJECT ----
+const b64u=b=>{let s='';new Uint8Array(b).forEach(c=>s+=String.fromCharCode(c));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+const unb64u=s=>{s=String(s).replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';return Uint8Array.from(atob(s),c=>c.charCodeAt(0))};
+const bcat=(...a)=>{const o=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let i=0;a.forEach(x=>{o.set(x,i);i+=x.length});return o};
+const PUSHOK=/^https:\/\/([\w-]+\.)*(googleapis\.com|mozilla\.com|mozaws\.net|push\.apple\.com|notify\.windows\.com)\//;   // only real push services, never an arbitrary URL
+let VKEY=null;
+async function vapidJwt(env,aud){if(!VKEY){const pub=unb64u(env.VAPID_PUBLIC);VKEY=await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:b64u(pub.slice(1,33)),y:b64u(pub.slice(33,65)),d:env.VAPID_PRIVATE,ext:true},{name:'ECDSA',namedCurve:'P-256'},false,['sign'])}
+ const te=new TextEncoder(),h=b64u(te.encode(JSON.stringify({typ:'JWT',alg:'ES256'}))),c=b64u(te.encode(JSON.stringify({aud,exp:Math.floor(Date.now()/1e3)+43200,sub:env.VAPID_SUBJECT||'mailto:admin@example.com'})));
+ const sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},VKEY,te.encode(h+'.'+c));return h+'.'+c+'.'+b64u(sig)}
+async function pushEncrypt(sub,text){const te=new TextEncoder(),ua=unb64u(sub.p),auth=unb64u(sub.a),salt=crypto.getRandomValues(new Uint8Array(16));
+ const kp=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']),asPub=new Uint8Array(await crypto.subtle.exportKey('raw',kp.publicKey));
+ const uaKey=await crypto.subtle.importKey('raw',ua,{name:'ECDH',namedCurve:'P-256'},false,[]),ecdh=new Uint8Array(await crypto.subtle.deriveBits({name:'ECDH',public:uaKey},kp.privateKey,256));
+ const hk=async(ikm,s,info,n)=>new Uint8Array(await crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt:s,info},await crypto.subtle.importKey('raw',ikm,'HKDF',false,['deriveBits']),n*8));
+ const prk=await hk(ecdh,auth,bcat(te.encode('WebPush: info\0'),ua,asPub),32),cek=await hk(prk,salt,te.encode('Content-Encoding: aes128gcm\0'),16),nonce=await hk(prk,salt,te.encode('Content-Encoding: nonce\0'),12);
+ const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},await crypto.subtle.importKey('raw',cek,'AES-GCM',false,['encrypt']),bcat(te.encode(text),new Uint8Array([2]))));
+ return bcat(salt,new Uint8Array([0,0,16,0,65]),asPub,ct)}
+// send `msg` {title,body} to every saved device matching the WHERE; returns how many were accepted. Dead devices are removed.
+async function pushSend(env,where,binds,msg){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return 0;let n=0;
+ const r=await env.DB.prepare('SELECT id,ep,p,a FROM push_subs WHERE '+where+' LIMIT 300').bind(...binds).all();
+ for(const s of r.results){try{if(!PUSHOK.test(s.ep)){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();continue}
+  const body=await pushEncrypt(s,JSON.stringify({title:msg.title||'Bright Khata',body:msg.body||'',url:'./'})),res=await fetch(s.ep,{method:'POST',headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:'86400',Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
+  if(res.status===404||res.status===410)await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();else if(res.ok)n++}catch(e){}}
+ return n}
+const bg=async p=>{const x=p.catch(()=>0);if(WCTX)WCTX.waitUntil(x);else await x};   // run in the background after the reply when we can
+const inr=a=>'₹'+((+a||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT n FROM parties WHERE uid=? AND ph=?').bind(uid,ph).first();return (r&&r.n)||fb||('+91 '+ph)};
+// the same wording as the bell, as a push
+async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)return;let c={};try{c=JSON.parse(info||'{}')}catch(e){}
+ const w=['msg','acdue','ldue'].includes(kind)?name:await pName(env,uid,ph,kind==='due'?'':name),a=inr(amt);let t;
+ if(kind==='msg')t=name;else if(kind==='due')t=name==='get'?'Due today: collect '+a+' from '+w+'.':'Due today: pay '+a+' to '+w+'.';
+ else if(kind==='ldue')t=name==='i'?'Ledger due: '+a+' money in.':'Ledger due: '+a+' money out.';
+ else if(kind==='acdue')t='Payment due for '+w+': '+a+'.';
+ else if(kind==='kmove')t=w+' moved an entry of '+a+' from khata “'+(c.f||'')+'” to “'+(c.t||'')+'”.';
+ else if(kind==='krok')t=w+' agreed. Khata “'+(c.f||'')+'” is now “'+(c.t||'')+'”.';
+ else if(kind==='krno')t=w+' kept the name of khata “'+(c.f||'')+'”. The rename was not approved.';
+ else if(kind==='edit')t=w+' edited an entry ('+a+').';
+ else if(kind==='pay')t=w+' requests payment of '+a+'. Please clear it.';
+ else t=w+' deleted you from their khata.';
+ await pushSend(env,'uid=?',[uid],{title:'Bright Khata',body:t})}
 
 // activity log: who='user' (ph = that user) or who='admin'. No amounts or notes are ever logged.
 const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INSERT INTO logs(at,who,kind,ph,info) VALUES(?,?,?,?,?)').bind(Date.now(),who,kind,ph||null,info||null).run();
@@ -26,7 +66,7 @@ async function dueCheck(env,q,ph){const today=new Date(Date.now()+19800000).toIS
  for(const e of r.results){const ins=await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();if(!(ins.meta&&ins.meta.changes))continue;
   for(const p of [e.a,e.b]){const us=await q.prepare('SELECT id FROM users WHERE ph=?').bind(p).first();if(!us)continue;
    const md=p===e.a?e.dir:(e.dir==='g'?'r':'g');   // my side: g = I gave (they owe me), r = I got (I owe them)
-   await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id)}
+   await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id);await bg(pushNote(env,us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt))}
   n++}
  return n}
 
@@ -81,8 +121,10 @@ const MIG=[
 "ALTER TABLE laccts ADD COLUMN dmode TEXT NOT NULL DEFAULT 'days'",
 "ALTER TABLE laccts ADD COLUMN dval INTEGER NOT NULL DEFAULT 0",
 "ALTER TABLE laccts ADD COLUMN dued TEXT",
-"ALTER TABLE lentries ADD COLUMN dued INTEGER NOT NULL DEFAULT 0"];   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='11';   // bump this whenever you add a line to MIG
+"ALTER TABLE lentries ADD COLUMN dued INTEGER NOT NULL DEFAULT 0",
+"CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ep TEXT NOT NULL UNIQUE,p TEXT NOT NULL,a TEXT NOT NULL,at INTEGER NOT NULL)",
+"CREATE INDEX IF NOT EXISTS push_uid ON push_subs(uid)"];   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='12';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -163,7 +205,7 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();
   await q.prepare('DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) r FROM notes) WHERE r>100)').run();
-  await bump(env,'dis=0');await lg(q,'admin','notice',null,t.slice(0,80));return J({ok:1,sent:r.meta&&r.meta.changes||0})}
+  await bump(env,'dis=0');await bg(pushSend(env,'uid IN (SELECT id FROM users WHERE dis=0)',[],{title:'Bright Khata',body:t}));await lg(q,'admin','notice',null,t.slice(0,80));return J({ok:1,sent:r.meta&&r.meta.changes||0})}
  if(b.act==='export'){const m={users:'SELECT id,ph,name,upi,dis,created,lastin FROM users ORDER BY id',parties:'SELECT p.id,p.uid,u.ph owner,p.ph,p.n FROM parties p LEFT JOIN users u ON u.id=p.uid ORDER BY p.id',entries:'SELECT * FROM entries ORDER BY id'}[b.what];if(!m)return er('Unknown export.');
   const r=await q.prepare(m+' LIMIT 100000').all();await lg(q,'admin','export',null,b.what);return J({rows:r.results})}
  if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
@@ -173,6 +215,12 @@ const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SE
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 
+if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
+if(p==='/push/sub'){const sb=b.sub||{},k=sb.keys||{},ep=String(sb.endpoint||'');if(!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
+ await q.prepare('INSERT INTO push_subs(uid,ep,p,a,at) VALUES(?,?,?,?,?) ON CONFLICT(ep) DO UPDATE SET uid=excluded.uid,p=excluded.p,a=excluded.a,at=excluded.at').bind(u.id,ep,String(k.p256dh),String(k.auth),Date.now()).run();
+ await q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY id DESC LIMIT 5)').bind(u.id).run();return J({ok:1})}
+if(p==='/push/unsub'){await q.prepare('DELETE FROM push_subs WHERE ep=? AND uid=?').bind(String(b.endpoint||''),u.id).run();return J({ok:1})}
+if(p==='/push/test'){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return er('Push is not set up on the server yet.',503);const n=await pushSend(env,'uid=?',[u.id],{title:'Bright Khata',body:'Push alerts are working on this device.'});return n?J({ok:1,sent:n}):er('No device could be reached. Turn push alerts off and on again.',409)}
 if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
  const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return J(x?{found:1,name:x.name}:{found:0})} // signed-in users only; returns the name, nothing else
 
@@ -209,7 +257,7 @@ if(p==='/khata/rename'){const ph=ph10(b.phone),f=String(b.from||'').trim().slice
  if(!o){await khApply(q,u.ph,ph,f,t);await lg(q,'user','khata_rename',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
  await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(u.ph,ph,f).run();   // a new request replaces the waiting one
- await q.prepare('INSERT INTO khren(a,b,f,t,at) VALUES(?,?,?,?,?)').bind(u.ph,ph,f,t,Date.now()).run();
+ await q.prepare('INSERT INTO khren(a,b,f,t,at) VALUES(?,?,?,?,?)').bind(u.ph,ph,f,t,Date.now()).run();await bg((async()=>{await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to rename khata “'+f+'” to “'+t+'”.'})})());
  await lg(q,'user','khata_rename_ask',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/khata/rename/act'){const r=await q.prepare('SELECT * FROM khren WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
@@ -324,7 +372,7 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
-  else if(e.st==='a'){if(!e.del)await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
+  else if(e.st==='a'){if(!e.del){await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
  else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
  else return er('That action is not allowed.');
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
