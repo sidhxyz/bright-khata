@@ -1,0 +1,39 @@
+# Put this file in your repo at:  .github/workflows/bump-version.yml
+# On every push it raises the version number by one (1.1.1.1, 1.1.1.2, ...) into sw.js and index.html,
+# so users get the "Update" banner without you editing anything by hand.
+name: Bump app version
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Increase the version number (1.1.1.1 -> 1.1.1.2 -> ...)
+        run: |
+          CUR=$(grep -oE "const VERSION='[^']*'" sw.js | sed -E "s/.*'([^']*)'/\1/")
+          if echo "$CUR" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+            NEW=$(echo "$CUR" | awk -F. -v OFS=. '{$NF=$NF+1; print}')
+          else
+            NEW="1.1.1.1"
+          fi
+          sed -E -i "s/(const VERSION=')[^']*(')/\1${NEW}\2/" sw.js
+          sed -E -i "s/(const BUILD=')[^']*(')/\1${NEW}\2/" index.html
+          echo "Version is now ${NEW}"
+
+      - name: Commit the change
+        run: |
+          if git diff --quiet; then echo "Nothing to commit"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump app version [skip ci]"
+          git push
+          
