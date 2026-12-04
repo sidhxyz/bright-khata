@@ -11,7 +11,7 @@ async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users S
 // balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
 const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
 // in-app notification for a user (shows in the bell), then ping their devices
-const note=async(env,uid,kind,ph,name,amt)=>{const q=env.DB;await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now()).run();
+const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB;await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null).run();
  await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid)};
 
 // activity log: who='user' (ph = that user) or who='admin'. No amounts or notes are ever logged.
@@ -28,6 +28,26 @@ async function dueCheck(env,q,ph){const today=new Date(Date.now()+19800000).toIS
    const md=p===e.a?e.dir:(e.dir==='g'?'r':'g');   // my side: g = I gave (they owe me), r = I got (I owe them)
    await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id)}
   n++}
+ return n}
+
+// card / loan bill reminders: bell notice once per cycle, from 3 days before the due date up to the due date (IST)
+async function acctDueCheck(env,q,uid){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),y=now.getUTCFullYear(),m=now.getUTCMonth();
+ const dim=(yy,mm)=>new Date(Date.UTC(yy,mm+1,0)).getUTCDate(),iso=(yy,mm,d)=>new Date(Date.UTC(yy,mm,Math.min(d,dim(yy,mm)))).toISOString().slice(0,10);
+ const floor=new Date(Date.parse(today+'T00:00:00Z')-3*864e5).toISOString().slice(0,10);
+ const r=await q.prepare('SELECT id,name,ob,bday,dmode,dval,dued FROM laccts WHERE uid=? AND bday>0 AND ob<0').bind(uid).all();let n=0;
+ for(const a of r.results){let best=null;
+  for(const k of [-1,0]){const bill=iso(y,m+k,a.bday);
+   const due=a.dmode==='date'?iso(y,m+k,a.dval||1):new Date(Date.parse(bill+'T00:00:00Z')+a.dval*864e5).toISOString().slice(0,10);
+   if(due<=today&&due>=floor&&(!best||due>best))best=due}
+  if(!best||best===a.dued)continue;
+  await note(env,uid,'acdue','',a.name,Math.abs(a.ob));
+  await env.DB.prepare('UPDATE laccts SET dued=? WHERE id=?').bind(best,a.id).run();n++}
+ return n}
+
+// ledger (my own ledger) due dates: one bell notice per entry on its due date (IST); a changed due date gets a new notice
+async function ledgerDueCheck(env,q,uid){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ const r=await q.prepare('SELECT id,dir,amt FROM lentries WHERE uid=? AND due IS NOT NULL AND due<=? AND dued=0 LIMIT 50').bind(uid,today).all();let n=0;
+ for(const e of r.results){await q.prepare('UPDATE lentries SET dued=1 WHERE id=?').bind(e.id).run();await note(env,uid,'ldue','',e.dir,e.amt);n++}
  return n}
 
 const MIG=[
@@ -53,8 +73,16 @@ const MIG=[
 "ALTER TABLE entries ADD COLUMN kh TEXT",
 "ALTER TABLE entries ADD COLUMN due TEXT",   // due date (YYYY-MM-DD): both users get a bell notice on this day
 "CREATE TABLE IF NOT EXISTS dues(eid INTEGER PRIMARY KEY)",   // entries whose due notice was already sent
-"CREATE INDEX IF NOT EXISTS entries_due ON entries(due)"];   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='6';   // bump this whenever you add a line to MIG
+"CREATE INDEX IF NOT EXISTS entries_due ON entries(due)",
+"ALTER TABLE notes ADD COLUMN info TEXT",
+"CREATE TABLE IF NOT EXISTS khren(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,f TEXT NOT NULL,t TEXT NOT NULL,at INTEGER NOT NULL)",
+"ALTER TABLE lentries ADD COLUMN due TEXT",
+"ALTER TABLE laccts ADD COLUMN bday INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE laccts ADD COLUMN dmode TEXT NOT NULL DEFAULT 'days'",
+"ALTER TABLE laccts ADD COLUMN dval INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE laccts ADD COLUMN dued TEXT",
+"ALTER TABLE lentries ADD COLUMN dued INTEGER NOT NULL DEFAULT 0"];   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='11';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -65,6 +93,8 @@ const tcode=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=crypto.getRandomVa
 // an accepted, unused, unexpired temporary password for this mobile that matches what was typed
 const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
+const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
+const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
@@ -128,7 +158,7 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
  if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
   if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
-  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
+  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();
@@ -172,12 +202,26 @@ if(p==='/party/rename'){const l=await q.prepare('SELECT ph FROM parties WHERE id
 
 if(p==='/khata/rename'){const ph=ph10(b.phone),f=String(b.from||'').trim().slice(0,30),t=String(b.to||'').trim().replace(/\s+/g,' ').slice(0,30);
  if(ph.length!==10||ph===u.ph||!f||!t)return er('Enter a khata name.');
- const NM="COALESCE(NULLIF(kh,''),'Personal')",PR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
- const ex=(await q.prepare('SELECT DISTINCT '+NM+' n FROM entries WHERE '+PR).bind(u.ph,ph).all()).results.map(r=>r.n);
+ const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,ph).all()).results.map(r=>r.n);
  if(!ex.includes(f))return er('Khata not found.',404);
  if(ex.some(n=>n.toLowerCase()===t.toLowerCase()&&n.toLowerCase()!==f.toLowerCase()))return er('That khata already exists.');
- await q.prepare('UPDATE entries SET kh=?3 WHERE '+PR.replace('?1','?1').replace(/\?2/g,'?2')+' AND '+NM+'=?4').bind(u.ph,ph,t.toLowerCase()==='personal'?null:t,f).run();
- await lg(q,'user','khata_rename',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+ const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();
+ if(!o){await khApply(q,u.ph,ph,f,t);await lg(q,'user','khata_rename',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
+ await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(u.ph,ph,f).run();   // a new request replaces the waiting one
+ await q.prepare('INSERT INTO khren(a,b,f,t,at) VALUES(?,?,?,?,?)').bind(u.ph,ph,f,t,Date.now()).run();
+ await lg(q,'user','khata_rename_ask',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+
+if(p==='/khata/rename/act'){const r=await q.prepare('SELECT * FROM khren WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
+ const mine=r.a===u.ph,oth=mine?r.b:r.a,drop=()=>q.prepare('DELETE FROM khren WHERE id=?').bind(r.id).run();
+ if(b.act==='cancel'&&mine){await drop()}
+ else if((b.act==='accept'||b.act==='reject')&&!mine){
+  if(b.act==='accept'){const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(x=>x.n);
+   if(!ex.includes(r.f)||ex.some(n=>n.toLowerCase()===r.t.toLowerCase()&&n.toLowerCase()!==r.f.toLowerCase())){await drop();await bump(env,'ph IN (?,?)',u.ph,oth);return er('This khata has changed since the request. Ask again.')}
+   await khApply(q,u.ph,oth,r.f,r.t)}
+  await drop();const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.a).first();if(o)await note(env,o.id,b.act==='accept'?'krok':'krno',u.ph,u.name,0,JSON.stringify({f:r.f,t:r.t}))}
+ else return er('That action is not allowed.');
+ await lg(q,'user','khata_rename_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
 if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
@@ -199,39 +243,41 @@ if(p==='/ledger/open'){const a=Math.round(+b.amt);if(!Number.isFinite(a)||Math.a
  await q.prepare('INSERT INTO ledgers(uid,ob,od) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET ob=excluded.ob,od=excluded.od').bind(u.id,a,d).run();await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/add'||p==='/ledger/edit'){const amt=Math.round(+b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
- const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),dir=b.dir==='i'?'i':'o',cat=String(b.cat||'').trim().slice(0,20),note=String(b.note||'').trim().slice(0,60),acc=Math.max(0,Math.floor(+b.acc||0));
+ const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),dir=b.dir==='i'?'i':'o',cat=String(b.cat||'').trim().slice(0,20),note=String(b.note||'').trim().slice(0,60),acc=Math.max(0,Math.floor(+b.acc||0)),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;
+ if(due&&due<d)return er('Due date cannot be before the entry date.');
  if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
-  await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc) VALUES(?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc).run()}
- else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=? WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+  await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due) VALUES(?,?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc,due).run()}
+ else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0 WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/acc'){
  if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
   await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
- const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':'b',ob=Math.round(+b.amt||0);
+ const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':b.kind==='l'?'l':'b',ob=Math.round(+b.amt||0),bday=kind==='b'?0:Math.min(31,Math.max(0,Math.floor(+b.bday||0))),dmode=b.dmode==='date'?'date':'days',dval=b.dmode==='date'?Math.min(31,Math.max(0,Math.floor(+b.dval||0))):Math.min(60,Math.max(0,Math.floor(+b.dval||0)));
  if(!name)return er('Enter a name for this account.');if(!Number.isFinite(ob)||Math.abs(ob)>=1e11)return er('Enter a valid amount.');
  if(b.act==='add'){if((await q.prepare('SELECT COUNT(*) n FROM laccts WHERE uid=?').bind(u.id).first()).n>=20)return er('You can add up to 20 accounts.');
-  await q.prepare('INSERT INTO laccts(uid,name,kind,ob) VALUES(?,?,?,?)').bind(u.id,name,kind,ob).run()}
- else if(b.act==='edit'){const r=await q.prepare('UPDATE laccts SET name=?,kind=?,ob=? WHERE id=? AND uid=?').bind(name,kind,ob,Math.floor(+b.id),u.id).run();if(!(r.meta&&r.meta.changes))return er('Account not found.')}
+  await q.prepare('INSERT INTO laccts(uid,name,kind,ob,bday,dmode,dval) VALUES(?,?,?,?,?,?,?)').bind(u.id,name,kind,ob,bday,dmode,dval).run()}
+ else if(b.act==='edit'){const r=await q.prepare('UPDATE laccts SET name=?,kind=?,ob=?,bday=?,dmode=?,dval=?,dued=NULL WHERE id=? AND uid=?').bind(name,kind,ob,bday,dmode,dval,Math.floor(+b.id),u.id).run();if(!(r.meta&&r.meta.changes))return er('Account not found.')}
  else return er('Unknown action.');
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/del'){await q.prepare('DELETE FROM lentries WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
 
-if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}
+if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await acctDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await ledgerDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}
  if(b.rev===u.rev)return J({same:1,rev:u.rev});
  const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
   P('DELETE FROM cuts WHERE uid=?1 AND EXISTS(SELECT 1 FROM entries e WHERE ((e.a=?2 AND e.b=cuts.ph) OR (e.b=?2 AND e.a=cuts.ph)) AND e.id>cuts.cut)').bind(u.id,u.ph),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph),
   P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id),
   P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id),
-  P('SELECT id,kind,ph,name,amt,at,seen FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
+  P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
   P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  P('SELECT id,dir,amt,cat,note,d,acc FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
-  P('SELECT id,name,kind,ob FROM laccts WHERE uid=? ORDER BY id').bind(u.id)]),
+  P('SELECT id,dir,amt,cat,note,d,acc,due FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
+  P('SELECT id,name,kind,ob,bday,dmode,dval FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
+  P('SELECT id,a,b,f,t FROM khren WHERE a=?1 OR b=?1').bind(u.ph)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
@@ -247,6 +293,32 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
  await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+
+if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+ if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');
+ const DR=/^\d{4}-\d\d-\d\d$/,amt=Math.round(+b.amt),d=DR.test(b.date)?b.date:e.d,due=DR.test(b.due)?b.due:null,nt=String(b.note||'').trim().slice(0,60),oth=e.a===u.ph?e.b:e.a;
+ if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');if(due&&due<d)return er('Due date cannot be before the entry date.');
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
+ const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
+ if(!ch.length)return J({ok:1,same:1});
+ await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();
+ if(ch.some(c=>c[0]==='due'))await q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id).run();   // a new due date gets its own bell notice
+ const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'edit',u.ph,u.name,amt,JSON.stringify(ch));   // no approval needed: the other side is only informed
+ await lg(q,'user','entry_edit',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
+
+if(p==='/entry/khata'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+ const mv=b.mode==='move',oth=e.a===u.ph?e.b:e.a;
+ if(e.st!=='a')return er('This entry cannot be moved or copied.');if(mv&&e.del)return er('A delete request is pending on this entry. Settle it first.');
+ let t=String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30);if(!t)return er('Enter a khata name.');
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot change entries for this party.');
+ const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(r=>r.n);
+ t=ex.find(n=>n.toLowerCase()===t.toLowerCase())||t;const f=e.kh||'Personal';
+ if(t.toLowerCase()===f.toLowerCase())return er('Pick a different khata.');
+ const st=t.toLowerCase()==='personal'?null:t;
+ if(mv){await q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id).run();   // same entry, new khata: balances stay right, no approval needed
+  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t}))}
+ else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
+ await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
 if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
