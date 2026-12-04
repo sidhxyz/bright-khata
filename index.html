@@ -148,7 +148,7 @@ body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webki
 .list .row .ait svg{width:17px;height:17px}
 .list .row .av{width:32px;height:32px;font-size:11px}
 .at2{display:inline-flex;align-items:center;gap:5px;margin-left:8px;font-size:11px;font-weight:500;color:var(--mute);vertical-align:baseline}.at2 i{flex:none;width:7px;height:7px;border-radius:50%;display:inline-block}
-.pvh{padding:12px 0 10px;background:var(--bg)}.pvh .av.big{width:46px;height:46px;flex:none;background:linear-gradient(145deg,#d9e3f1,#bccbe2);color:var(--pri);font-size:16px;box-shadow:0 0 0 3px #fff,0 2px 8px rgba(20,23,59,.12)}.pvh .g b{font-size:clamp(17px,4.8vw,21px);letter-spacing:-.2px}.pvh .g small{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px}.pvh .g small .chip{font-size:11px}.pvh .ib{width:42px;height:42px;background:#fff;border:1.5px solid var(--line);color:var(--pri)}.pvh .ib svg{width:20px;height:20px}.frow .ib{width:46px;height:46px;flex:none;border-radius:14px;background:#fff;border:1.5px solid var(--line);color:var(--ink);padding:0}.frow .ib svg{width:19px;height:19px}.frow .ib.on{background:var(--tint);border-color:var(--pri);color:var(--pri)}</style></head>
+.pvh{padding:12px var(--pad) 10px;background:var(--bg)}.pvh .av.big{width:46px;height:46px;flex:none;background:linear-gradient(145deg,#d9e3f1,#bccbe2);color:var(--pri);font-size:16px;box-shadow:0 0 0 3px #fff,0 2px 8px rgba(20,23,59,.12)}.pvh .g b{font-size:clamp(17px,4.8vw,21px);letter-spacing:-.2px}.pvh .g small{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px}.pvh .g small .chip{font-size:11px}.pvh .ib{width:42px;height:42px;background:#fff;border:1.5px solid var(--line);color:var(--pri)}.pvh .ib svg{width:20px;height:20px}.frow .ib{width:46px;height:46px;flex:none;border-radius:14px;background:#fff;border:1.5px solid var(--line);color:var(--ink);padding:0}.frow .ib svg{width:19px;height:19px}.frow .ib.on{background:var(--tint);border-color:var(--pri);color:var(--pri)}</style></head>
 <body><div id="app"></div><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
 /* ===== Settings ===== */
@@ -522,7 +522,7 @@ document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='pq')return
 render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(updWatch).catch(()=>{}));
 /* ===== Update prompt: a new sw.js waits until the user taps Update ===== */
-const BUILD='1.1.1.8';   // keep equal to VERSION in sw.js
+const BUILD='1.1.1.9';   // keep equal to VERSION in sw.js
 let RL=0,DX=0;
 function updWatch(reg){const bn=document.getElementById('upd'),ub=document.getElementById('updb');
  const show=w=>{if(DX)return;bn.hidden=false;ub.disabled=false;ub.textContent='Update';ub.onclick=()=>{RL=1;ub.disabled=true;ub.textContent='Updating...';w.postMessage('skip')}};
