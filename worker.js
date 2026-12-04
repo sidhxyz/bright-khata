@@ -148,6 +148,12 @@ if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(o)await note(env,o.id,'del',u.ph,u.name,0);   // tell the other person
  await lg(q,'user','party_delete',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
+if(p==='/party/rename'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
+ const n=String(b.name||'').trim().replace(/\s+/g,' ').slice(0,40);
+ const ru=await q.prepare('SELECT 1 FROM users WHERE ph=?').bind(l.ph).first();if(!n&&!ru)return er('Enter a name.');
+ await q.prepare('UPDATE parties SET n=? WHERE id=? AND uid=?').bind(n||null,+b.id,u.id).run();
+ await lg(q,'user','party_rename',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
+
 if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
  await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
