@@ -520,21 +520,34 @@ function cpRows(list){return list.map(l=>'<div class="row tap" data-k="lcpp" dat
 document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='cps'||!(V.sh&&V.sh.t==='cp'))return;const q=t.value.trim(),r=cpList(q),box=$('#cpl'),lab=$('#cpt');if(lab)lab.textContent=q?'Search results':'Recent parties';if(box)box.innerHTML=r.length?cpRows(r):'<div class="note">No party matches “'+esc(q)+'”.</div>'});
 document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='pq')return;V.pq=t.value;render();const i=$('#pq');if(i){i.focus();const n=i.value.length;i.setSelectionRange(n,n)}});
 render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(updWatch).catch(()=>{}));
-/* ===== Update prompt: a new sw.js waits until the user taps Update ===== */
-const BUILD='1.1.1.11';   // keep equal to VERSION in sw.js
-let RL=0,DX=0;
-function updWatch(reg){const bn=document.getElementById('upd'),ub=document.getElementById('updb');
- const show=w=>{if(DX)return;bn.hidden=false;ub.disabled=false;ub.textContent='Update';ub.onclick=()=>{RL=1;ub.disabled=true;ub.textContent='Updating...';w.postMessage('skip')}};
- const ask=w=>{if(!navigator.serviceWorker.controller)return;   // first install: nothing to update
-  const mc=new MessageChannel();let done=0;
-  mc.port1.onmessage=e=>{done=1;if(e.data===BUILD)w.postMessage('skip');else show(w)};   // same build as this page: switch silently
-  setTimeout(()=>{if(!done)show(w)},500);w.postMessage('ver',[mc.port2])};
- document.getElementById('updx').onclick=()=>{DX=1;bn.hidden=true};
- navigator.serviceWorker.addEventListener('controllerchange',()=>{if(RL){RL=0;location.reload()}});
- if(reg.waiting)ask(reg.waiting);
- reg.addEventListener('updatefound',()=>{const n=reg.installing;if(n)n.addEventListener('statechange',()=>{if(n.state==='installed')ask(n)})});
- let CK=0;const chk=()=>{const t=Date.now();if(t-CK<6e5)return;CK=t;reg.update().catch(()=>{})};document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);setInterval(chk,18e5);chk()}
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
+/* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
+   The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
+const BUILD='1.1.1.12';
+let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
+function applyUpdate(){
+ if(RL)return;
+ const a=document.activeElement,idle=!(V.sh||(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
+ if(idle){RL=1;location.reload();return}                       // nobody is typing: update right now
+ const bn=document.getElementById('upd'),ub=document.getElementById('updb');   // busy: offer a tap, and keep retrying
+ if(bn&&ub){bn.hidden=false;ub.disabled=false;ub.textContent='Update';ub.onclick=()=>{RL=1;location.reload()};document.getElementById('updx').onclick=()=>{bn.hidden=true}}
+ clearTimeout(UPT);UPT=setTimeout(applyUpdate,3000)}
+async function chkBuild(force){
+ const t=Date.now();if(!force&&t-CK<2e4)return;CK=t;
+ try{const r=await fetch('index.html',{cache:'no-store'});if(!r.ok)return;
+  const m=(await r.text()).match(/\bBUILD='([\d.]+)'/);
+  if(!m||m[1]===BUILD)return;
+  let seen='';try{seen=sessionStorage.getItem('bk_up')||''}catch(e){}
+  if(seen===m[1])return;                                        // already reloaded once for this build: never loop
+  try{sessionStorage.setItem('bk_up',m[1])}catch(e){}
+  applyUpdate()}catch(e){}}
+function updWatch(reg){
+ const go=w=>{try{w.postMessage('skip')}catch(e){}};            // a changed sw.js (rare) is switched on straight away
+ if(reg.waiting&&navigator.serviceWorker.controller)go(reg.waiting);
+ reg.addEventListener('updatefound',()=>{const n=reg.installing;if(n)n.addEventListener('statechange',()=>{if(n.state==='installed'&&navigator.serviceWorker.controller)go(n)})});
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(HAD)chkBuild(1)});
+ const chk=()=>{reg.update().catch(()=>{});chkBuild()};
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);addEventListener('focus',chk);setInterval(chk,3e5);setTimeout(chk,1500)}
 (function(){
  let P=window.__bip||null,M=null,W=0,DIS=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
  if(st())return;
