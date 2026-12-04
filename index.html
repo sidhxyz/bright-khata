@@ -637,4 +637,44 @@ function updWatch(reg){
  addEventListener('appinstalled',()=>{P=null;close()});
  show();
 })();
+/* ===== Push prompt: asked once after the install prompt is done (or dismissed) ===== */
+(function(){
+ const KEY='bk_pp',DAY=864e5,MAXL=3;
+ const rd=()=>{try{return JSON.parse(localStorage.getItem(KEY))||{n:0}}catch(e){return{n:0}}};
+ const wr=v=>{try{localStorage.setItem(KEY,JSON.stringify(v))}catch(e){}};
+ let M=null,tm=0;
+ const can=()=>{
+  if(!A||A.tmp)return false;                       // signed out, or on a temporary password
+  if(typeof PSUP!=='function'||!PSUP()||pOn())return false;
+  if(Notification.permission==='denied')return false;
+  const s=rd();if(s.done||s.n>=MAXL)return false;
+  return !s.nx||Date.now()>=s.nx;                   // after "Later", wait 3 days
+ };
+ const close=()=>{if(M){M.remove();M=null}};
+ function show(){
+  M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
+  M.innerHTML='<div class="c"><div class="ic">🔔</div><h2>Turn on push alerts</h2><p>Get a phone notification for payment requests, due dates and khata changes, even when the app is closed.</p><div id="pmsg" style="color:var(--bad);font-size:13.5px;margin-top:10px"></div><button class="go" id="pon2">Turn on</button><button class="no" id="plt">Later</button></div>';
+  document.body.appendChild(M);
+  document.getElementById('plt').onclick=()=>{const s=rd();s.n=(s.n||0)+1;s.nx=Date.now()+3*DAY;if(s.n>=MAXL)s.done=1;wr(s);close()};
+  document.getElementById('pon2').onclick=async()=>{
+   const b=document.getElementById('pon2');b.disabled=true;b.textContent='Turning on...';
+   try{
+    const p=await Notification.requestPermission();
+    if(p!=='granted')throw new Error(p==='denied'?'Notifications are blocked. You can allow them later in your browser settings.':'Notifications were not allowed.');
+    await pSub();localStorage.setItem('bk_push','1');wr({n:0,done:1});close();
+    api('/push/test',{},true).catch(()=>{});
+   }catch(e){b.disabled=false;b.textContent='Turn on';document.getElementById('pmsg').textContent=e.message||'Could not turn on push alerts.'}
+  };
+ }
+ function chk(){
+  if(M||document.getElementById('inst')||document.hidden)return;   // install prompt still open
+  const o=document.getElementById('ov');if(o&&!o.hidden)return;     // another sheet is open
+  if(can())show();
+ }
+ const sched=()=>{clearTimeout(tm);tm=setTimeout(chk,1200)};
+ new MutationObserver(sched).observe(document.body,{childList:true,subtree:true});
+ addEventListener('load',()=>setTimeout(chk,4000));
+ addEventListener('focus',sched);
+ addEventListener('appinstalled',()=>setTimeout(chk,1500));
+})();
 </script></body></html>
