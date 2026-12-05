@@ -701,7 +701,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.25';
+const BUILD='1.1.1.26';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
