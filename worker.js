@@ -241,12 +241,23 @@ if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, f
   await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
  await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
 if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
- const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
+ const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name,tfon FROM users WHERE ph=?').bind(ph).first();
  if(!x)return er('This mobile number is not registered. Please sign up first.',404);   // no reset code for unknown numbers
+ if(x.tfon)return J({ok:1,tfa:1});   // 2FA is on: the user resets with a Google Authenticator code (/tfa/reset), no admin request
  await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
  await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
  await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph);
  return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})}
+if(p==='/tfa/reset'){const ph=ph10(b.phone),pw=String(b.password||''),cd=String(b.code||'').replace(/\D/g,'');   // forgot password with 2FA on: the Google Authenticator code replaces the admin step
+ if(ph.length!==10)return er('Enter your 10-digit mobile number.');if(pw.length<6)return er('New password must be at least 6 characters.');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
+ const tk='tfa:'+ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);   // same counter as sign in, so a wrong guess here also counts there
+ const x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
+ if(!x||!x.tfon||x.dis){await rlFail(q,tk,WIN15);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
+ const st=await totpStep(b32d(await tfOpen(env,x.tfs)),cd,x.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
+ const salt=crypto.randomUUID(),nt=newTok();   // new token = every other device is signed out
+ await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0,tfl=?,tok=?,lastin=? WHERE id=?').bind(salt,await hash(pw,salt),st,await th(nt),Date.now(),x.id).run();
+ await q.prepare('DELETE FROM resets WHERE ph=?').bind(ph).run();await lg(q,'user','pw_reset_2fa',ph);
+ return J({token:nt,name:x.name,phone:x.ph})}
 if(p==='/tfa/lost'){const ph=ph10(b.phone),lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
  const x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
  if(!x||!(x.pw===await hash(String(b.password||''),x.salt)||await findTemp(q,x.ph,b.password))){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
