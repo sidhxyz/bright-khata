@@ -147,10 +147,14 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS tfreq(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,tp TEXT NOT NULL,acc INTEGER NOT NULL DEFAULT 0,auto INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0)",
 "ALTER TABLE users ADD COLUMN gsub TEXT",   // Google account id (sub) linked to this user
 "ALTER TABLE users ADD COLUMN gem TEXT",   // Google account email, for reference only
+"ALTER TABLE users ADD COLUMN gonly INTEGER NOT NULL DEFAULT 0",   // 1 = account made with Google and no password set yet (Google is its only sign in)
+"ALTER TABLE users ADD COLUMN gre INTEGER NOT NULL DEFAULT 0",   // admin unlinked the old Google: a new Gmail may link until this time (ms)
+"ALTER TABLE users ADD COLUMN grm TEXT",   // the only Gmail allowed to link during that window
 "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_gsub ON users(gsub)"];   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='19';   // bump this whenever you add a line to MIG
+const MIGV='20';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
+  try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
  try{const f=await q.prepare("SELECT v FROM meta WHERE k='tokh'").first();if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
  ready=1};
@@ -213,6 +217,10 @@ const gVerify=async(env,cred)=>{try{const t=String(cred||'').split('.');if(t.len
  if(!c.sub||(c.email_verified!==true&&c.email_verified!=='true'))return null;
  return{sub:String(c.sub),email:String(c.email||'').slice(0,120),name:String(c.name||'').trim().slice(0,40)}}catch(e){return null}};
 
+// Proof that the signed-in person owns the account before a sensitive action: the password, or for a Google-only account a fresh Google sign in of the linked Google account
+const GFAIL='Google check failed. Choose your own Google account again.';
+const proof=async(env,u,b,k)=>{if(u.gonly){const g=await gVerify(env,b[k||'cred']);return!!g&&!!u.gsub&&g.sub===u.gsub}return u.pw===await hash(String(b.password||''),u.salt)};
+
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
 async fetch(req,env,ctx){WCTX=ctx;
@@ -234,7 +242,7 @@ if(p==='/login'){const lk='login:'+ph10(b.phone);if(!await rlOk(q,lk,10,WIN15))r
  const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
  if(!u){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
  let tm=null;
- if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}}
+ if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',u.ph);return er(u.gonly?'This mobile signs in with Google. Tap Continue with Google.':'Wrong mobile or password.',401)}}
  if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
  if(u.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});   // password is right: now ask for the 6-digit Google Authenticator code (a temporary password is not used up yet)
   const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
@@ -256,20 +264,23 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  const ex=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
  if(ex){   // existing account: link Google once, but only with the account's own password (and 2FA code if on)
   if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
+  const rl=!!ex.gonly&&ex.gre>Date.now()&&!!ex.grm&&ex.grm===String(g.email).toLowerCase();   // the admin unlinked the old Google: only this Gmail may link, without a password, for 24 hours
+  if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
-  if(ex.pw!==await hash(String(b.password||''),ex.salt)){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}
+  if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
+   if(ex.pw!==await hash(String(b.password||''),ex.salt)){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}}
   if(ex.dis){await lg(q,'user','login_blocked',ph);return er('This account is disabled. Contact the admin.',403)}
   if(ex.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
    const tk='tfa:'+ex.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
    const st=await totpStep(b32d(await tfOpen(env,ex.tfs)),cd,ex.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ex.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
    await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,ex.id).run()}
-  await q.prepare('UPDATE users SET gsub=?,gem=? WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
+  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
  // new account (same rules as /signup)
  const name=String(b.name||g.name||'').trim().slice(0,40),pw=String(b.password||'');
- if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
+ if(!name)return er('Enter your name.');if(pw&&pw.length<6)return er('Password must be at least 6 characters.');   // the password is optional here: a Google account has none until it sets one
  if(!b.consent||b.consent.age!==1||b.consent.terms!==1)return er('Please confirm you are 18 or older and agree to the Terms and Privacy Policy.',400);
  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
- await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem) VALUES(?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),await th(tok),Date.now(),Date.now(),g.sub,g.email).run();
+ await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem,gonly) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw||crypto.randomUUID()+crypto.randomUUID(),salt),await th(tok),Date.now(),Date.now(),g.sub,g.email,pw?0:1).run();
  await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
@@ -282,7 +293,7 @@ if(p==='/tfa/reset'){const ph=ph10(b.phone),pw=String(b.password||''),cd=String(
  if(!x||!x.tfon||x.dis){await rlFail(q,tk,WIN15);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
  const st=await totpStep(b32d(await tfOpen(env,x.tfs)),cd,x.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
  const salt=crypto.randomUUID(),nt=newTok();   // new token = every other device is signed out
- await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0,tfl=?,tok=?,lastin=? WHERE id=?').bind(salt,await hash(pw,salt),st,await th(nt),Date.now(),x.id).run();
+ await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0,tmp=0,tfl=?,tok=?,lastin=? WHERE id=?').bind(salt,await hash(pw,salt),st,await th(nt),Date.now(),x.id).run();
  await q.prepare('DELETE FROM resets WHERE ph=?').bind(ph).run();await lg(q,'user','pw_reset_2fa',ph);
  return J({token:nt,name:x.name,phone:x.ph})}
 if(p==='/tfa/lost'){const ph=ph10(b.phone),lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
@@ -300,7 +311,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
    await q.prepare('UPDATE resets SET acc=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','accept',r0.ph);return J({ok:1,accepted:1})}}
  if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
   const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
-  await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),await th(tok),r.ph).run();
+  await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),await th(tok),r.ph).run();
   await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
  if(b.act==='tflist')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,acc,auto,tp code,at+? exp FROM tfreq WHERE done=0 ORDER BY at DESC LIMIT 100').bind(TMPMS).all()).results});   // acc 1 = the SMS from the user's own number matched
@@ -308,9 +319,14 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
   const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
   await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
   await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
+ if(b.act==='gunlink'){const ph=ph10(b.phone),em=String(b.email||'').trim().toLowerCase().slice(0,120),x=await q.prepare('SELECT id,gsub,gonly FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+  if(!x.gsub)return er('No Google account is linked to this user.');
+  if(x.gonly&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em))return er('Enter the new Gmail address this user will sign in with.');   // a Google-only user has no password: only this Gmail may link, for 24 hours
+  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,tok=? WHERE id=?').bind(x.gonly?Date.now()+864e5:0,x.gonly?em:null,await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
+  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,x.gonly?em:'has a password');return J({ok:1,relink:x.gonly?1:0})}
  if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
-  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
+  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
   const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
  if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(on)await q.prepare('UPDATE users SET dis=1,tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
@@ -361,7 +377,7 @@ if(p==='/push/test'){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return er('Push is
 if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
  const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return J(x?{found:1,name:x.name}:{found:0})} // signed-in users only; returns the name, nothing else
 
-if(p==='/account/delete'){const pw=String(b.password||'');if(!pw||u.pw!==await hash(pw,u.salt))return er('Password is wrong.',400);
+if(p==='/account/delete'){if(!await proof(env,u,b))return er(u.gonly?GFAIL:'Password is wrong.',400);
  const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',u.ph);   // other sides' screens refresh
  await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM tfreq WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
@@ -371,7 +387,7 @@ if(p==='/tfa/setup'){if(u.tfon)return er('2FA is already on. To turn it off, ask
  return J({secret:sec,uri:'otpauth://totp/'+encodeURIComponent('Bright Khata')+':'+u.ph+'?secret='+sec+'&issuer='+encodeURIComponent('Bright Khata')+'&algorithm=SHA1&digits=6&period=30'})}
 if(p==='/tfa/enable'){if(u.tfon)return er('2FA is already on.');if(!u.tfs)return er('Start the 2FA setup again.');
  const ek='tfe:'+u.ph;if(!await rlOk(q,ek,5,WIN15))return er('Too many wrong tries. Try again after 15 minutes.',429);
- if(u.pw!==await hash(String(b.password||''),u.salt)){await rlFail(q,ek,WIN15);return er('Password is wrong.',400)}
+ if(!await proof(env,u,b)){await rlFail(q,ek,WIN15);return er(u.gonly?GFAIL:'Password is wrong.',400)}
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),String(b.code||'').replace(/\D/g,''),0);if(!st){await rlFail(q,ek,WIN15);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
  await q.prepare('UPDATE users SET tfon=1,tfl=? WHERE id=?').bind(st,u.id).run();await bump(env,'id=?',u.id);await lg(q,'user','tfa_on',u.ph);return J({ok:1})}
 if(p==='/tfa/ask'){if(!u.tfon)return er('2FA is not on.');return J(await tfReq(q,u))}
@@ -384,11 +400,21 @@ if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
  await bump(env,'id=? OR id IN (SELECT uid FROM parties WHERE ph=?)',u.id,u.ph);await lg(q,'user','profile',u.ph);return J({ok:1})}
 
+if(p==='/google/change'){const ck='gch:'+u.ph;if(!await rlOk(q,ck,8,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);   // link or change the Google account: needs the password (and the 2FA code if on), so a stolen session alone cannot re-point sign in
+ if(!await proof(env,u,b,'ocred')){await rlFail(q,ck,WIN15);await lg(q,'user','login_fail',u.ph);return er(u.gonly?GFAIL:'Password is wrong.',400)}   // Google-only account: ocred = the current Google, cred = the new one
+ const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ck,WIN15);return er('Google sign in failed. Please try again.',401)}
+ if(u.gsub===g.sub)return er('This Google account is already linked to your account.',409);
+ if(await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,u.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
+ if(u.tfon){const cd=String(b.code||'').replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
+  const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
+  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
+  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run()}
+ await q.prepare('UPDATE users SET gsub=?,gem=? WHERE id=?').bind(g.sub,g.email,u.id).run();await bump(env,'id=?',u.id);await lg(q,'user',u.gsub?'google_change':'google_link',u.ph,g.email);return J({ok:1,email:g.email})}
 if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allowed.',403);if(nw.length<6)return er('New password must be at least 6 characters.');
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
-if(p==='/password'){const nw=String(b.new||'');if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);
+if(p==='/password'){const nw=String(b.new||'');if(u.gonly){if(!await proof(env,u,b))return er(GFAIL,400)}else if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);   // Google-only account: setting a first password needs a fresh Google check
  if(nw.length<6)return er('New password must be at least 6 characters.');
- const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=? WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password',u.ph);return J({ok:1})}
+ const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();if(u.gonly)await bump(env,'id=?',u.id);await lg(q,'user',u.gonly?'password_first':'password',u.ph);return J({ok:1})}
 
 if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  const m=await q.prepare('SELECT MAX(id) m FROM entries WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).first();
@@ -541,7 +567,7 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
   P("SELECT e.* FROM entries e JOIN cuts c ON c.uid=?2 AND c.old=1 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.st='a' AND e.id<=c.cut ORDER BY e.id").bind(u.ph,u.id),   // old (deleted) khata shared back by the other side: view only
   P('SELECT id,a,b FROM oldreq WHERE a=?1 OR b=?1').bind(u.ph)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
