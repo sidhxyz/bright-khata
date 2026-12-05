@@ -260,6 +260,7 @@ if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id
  await lg(q,'user','party_delete',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/party/rename'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,l.ph,u.ph).first())return er('This party is blocked. Unblock to continue.');
  const n=String(b.name||'').trim().replace(/\s+/g,' ').slice(0,40);
  const ru=await q.prepare('SELECT 1 FROM users WHERE ph=?').bind(l.ph).first();if(!n&&!ru)return er('Enter a name.');
  await q.prepare('UPDATE parties SET n=? WHERE id=? AND uid=?').bind(n||null,+b.id,u.id).run();
@@ -279,6 +280,7 @@ if(p==='/khata/rename'){const ph=ph10(b.phone),f=String(b.from||'').trim().slice
 
 if(p==='/khata/rename/act'){const r=await q.prepare('SELECT * FROM khren WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
  const mine=r.a===u.ph,oth=mine?r.b:r.a,drop=()=>q.prepare('DELETE FROM khren WHERE id=?').bind(r.id).run();
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
  if(b.act==='cancel'&&mine){await drop()}
  else if((b.act==='accept'||b.act==='reject')&&!mine){
   if(b.act==='accept'){const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(x=>x.n);
@@ -290,7 +292,7 @@ if(p==='/khata/rename/act'){const r=await q.prepare('SELECT * FROM khren WHERE i
 
 if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
- await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
+ await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
 
 if(p==='/pay/request'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
@@ -334,7 +336,10 @@ if(p==='/khata/delete'){const ph=ph10(b.phone),k=String(b.khata||'').trim().slic
  const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,ph).all()).results.map(r=>r.n);
  if(!ex.includes(k))return er('Khata not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();
- if(!o){await khPurge(q,u.ph,ph,k);await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
+ const oc=o?await q.prepare('SELECT c.cut FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=?1 AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)').bind(ph,u.ph).first():null;
+if(oc){try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
+ await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4').bind(u.ph,ph,k,oc.cut).run();await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}
+if(!o){await khPurge(q,u.ph,ph,k);await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
  await q.prepare('DELETE FROM khdel WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND k=?3').bind(u.ph,ph,k).run();   // a new request replaces the waiting one
  await q.prepare('INSERT INTO khdel(a,b,k,at) VALUES(?,?,?,?)').bind(u.ph,ph,k,Date.now()).run();await bg((async()=>{await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete khata “'+k+'”.'})})());
@@ -342,6 +347,7 @@ if(p==='/khata/delete'){const ph=ph10(b.phone),k=String(b.khata||'').trim().slic
 
 if(p==='/khata/delete/act'){const r=await q.prepare('SELECT * FROM khdel WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
  const mine=r.a===u.ph,oth=mine?r.b:r.a,drop=()=>q.prepare('DELETE FROM khdel WHERE id=?').bind(r.id).run();
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
  if(b.act==='cancel'&&mine){await drop()}
  else if((b.act==='accept'||b.act==='reject')&&!mine){
   if(b.act==='accept')await khPurge(q,u.ph,oth,r.k);
@@ -352,9 +358,9 @@ if(p==='/khata/delete/act'){const r=await q.prepare('SELECT * FROM khdel WHERE i
 if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await acctDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await ledgerDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}
  if(b.rev===u.rev)return J({same:1,rev:u.rev});
  const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
-  P('DELETE FROM cuts WHERE uid=?1 AND EXISTS(SELECT 1 FROM entries e WHERE ((e.a=?2 AND e.b=cuts.ph) OR (e.b=?2 AND e.a=cuts.ph)) AND e.id>cuts.cut)').bind(u.id,u.ph),
+  P('SELECT 1').bind(),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph),
-  P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?').bind(u.id),
+  P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl,(SELECT COUNT(*) FROM blocks k JOIN users y ON y.id=k.uid WHERE y.ph=p.ph AND k.ph=?2) bb,(SELECT COUNT(*) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)) ud FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?1').bind(u.id,u.ph),
   P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
   P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
@@ -366,7 +372,7 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
  return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
- await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
+ 
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
  const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await lg(q,'user','party_add',u.ph,ph);await bump(env,'id=?',u.id);return J({id:r.id})}
 
@@ -375,7 +381,7 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  if(due&&due<d)return er('Due date cannot be before the entry date.');
  const bk=await q.prepare('SELECT uid FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,ph,u.ph).first();
  if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
- await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,ph).run();
+ 
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
  await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
@@ -408,6 +414,8 @@ if(p==='/entry/khata'){const e=await q.prepare('SELECT * FROM entries WHERE id=?
 
 if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
+ const oth=e.a===u.ph?e.b:e.a;
+ if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
   else if(e.st==='a'){if(!e.del){await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
