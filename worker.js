@@ -144,8 +144,11 @@ const MIG=[
 "ALTER TABLE users ADD COLUMN tfs TEXT",                          // 2FA secret (Google Authenticator), sealed with TFA_KEY when that secret is set
 "ALTER TABLE users ADD COLUMN tfon INTEGER NOT NULL DEFAULT 0",   // 1 = 2FA is on: sign in needs a code too
 "ALTER TABLE users ADD COLUMN tfl INTEGER NOT NULL DEFAULT 0",    // last used 30-second step, so one code cannot be used twice
-"CREATE TABLE IF NOT EXISTS tfreq(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,tp TEXT NOT NULL,acc INTEGER NOT NULL DEFAULT 0,auto INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0)"];   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='18';   // bump this whenever you add a line to MIG
+"CREATE TABLE IF NOT EXISTS tfreq(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,tp TEXT NOT NULL,acc INTEGER NOT NULL DEFAULT 0,auto INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0)",
+"ALTER TABLE users ADD COLUMN gsub TEXT",   // Google account id (sub) linked to this user
+"ALTER TABLE users ADD COLUMN gem TEXT",   // Google account email, for reference only
+"CREATE UNIQUE INDEX IF NOT EXISTS ux_users_gsub ON users(gsub)"];   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='19';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -198,6 +201,17 @@ const tfReq=async(q,x)=>{const now=Date.now(),tp='';await q.prepare('DELETE FROM
  await q.prepare('INSERT INTO tfreq(ph,name,at,tp) VALUES(?,?,?,?)').bind(x.ph,x.name,now,tp).run();await lg(q,'user','tfa_request',x.ph);
  return{ok:1}};
 
+// ---- Sign in with Google: checks the ID token (RS256 signature, issuer, audience, expiry, verified email) ----
+const GCID='915437309891-eo3lcevfvlps4iu8v7tekvtrm25h0okp.apps.googleusercontent.com';   // public web client id; env.GOOGLE_CLIENT_ID overrides it
+let GKEYS=null,GKT=0;
+const gKey=async kid=>{const now=Date.now();if(!GKEYS||now-GKT>36e5||(!GKEYS.some(k=>k.kid===kid)&&now-GKT>6e4)){try{const r=await fetch('https://www.googleapis.com/oauth2/v3/certs');if(r.ok){GKEYS=(await r.json()).keys||[];GKT=now}}catch(e){}}return(GKEYS||[]).find(k=>k.kid===kid)||null};
+const gVerify=async(env,cred)=>{try{const t=String(cred||'').split('.');if(t.length!==3)return null;const td=new TextDecoder(),h=JSON.parse(td.decode(unb64u(t[0]))),c=JSON.parse(td.decode(unb64u(t[1])));if(h.alg!=='RS256')return null;
+ const jwk=await gKey(h.kid);if(!jwk)return null;const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+ if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,unb64u(t[2]),new TextEncoder().encode(t[0]+'.'+t[1])))return null;
+ if(c.iss!=='https://accounts.google.com'&&c.iss!=='accounts.google.com')return null;if(c.aud!==(env.GOOGLE_CLIENT_ID||GCID))return null;if(!c.exp||c.exp*1e3<Date.now())return null;
+ if(!c.sub||(c.email_verified!==true&&c.email_verified!=='true'))return null;
+ return{sub:String(c.sub),email:String(c.email||'').slice(0,120),name:String(c.name||'').trim().slice(0,40)}}catch(e){return null}};
+
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
 async fetch(req,env,ctx){WCTX=ctx;
@@ -230,6 +244,34 @@ if(p==='/login'){const lk='login:'+ph10(b.phone);if(!await rlOk(q,lk,10,WIN15))r
   if(!(r.meta&&r.meta.changes))return er('Wrong mobile or password.',401);
   const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tmp=1,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:nt,name:u.name,phone:u.ph,tmp:1})}
  const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login',u.ph);return J({token:nt,name:u.name,phone:u.ph})}
+if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ik,20,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
+ const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ik,WIN15);return er('Google sign in failed. Please try again.',401)}
+ const out=async u=>{if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
+  const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_google',u.ph);return J({token:nt,name:u.name,phone:u.ph})};
+ const byG=await q.prepare('SELECT * FROM users WHERE gsub=?').bind(g.sub).first();
+ if(byG)return out(byG);   // already linked: Google is the sign in
+ if(p==='/google')return J({need:1,name:g.name,email:g.email});   // first time: the app now asks for a mobile number
+ const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile number.');
+ const ex=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
+ if(ex){   // existing account: link Google once, but only with the account's own password (and 2FA code if on)
+  if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
+  const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
+  if(ex.pw!==await hash(String(b.password||''),ex.salt)){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}
+  if(ex.dis){await lg(q,'user','login_blocked',ph);return er('This account is disabled. Contact the admin.',403)}
+  if(ex.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
+   const tk='tfa:'+ex.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
+   const st=await totpStep(b32d(await tfOpen(env,ex.tfs)),cd,ex.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ex.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
+   await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,ex.id).run()}
+  await q.prepare('UPDATE users SET gsub=?,gem=? WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
+ // new account (same rules as /signup)
+ const name=String(b.name||g.name||'').trim().slice(0,40),pw=String(b.password||'');
+ if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
+ if(!b.consent||b.consent.age!==1||b.consent.terms!==1)return er('Please confirm you are 18 or older and agree to the Terms and Privacy Policy.',400);
+ const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
+ await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem) VALUES(?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),await th(tok),Date.now(),Date.now(),g.sub,g.email).run();
+ await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
+ await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
+ return J({token:tok,name,phone:ph})}
 if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, from, text}
  const rx=k=>(raw.match(new RegExp('"'+k+'"\\s*:\\s*"([^"]*)"'))||[])[1]||'';
  const sk='sms:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,sk,30,WIN15))return er('Too many attempts.',429);if(!env.SMS_KEY||!safeEq(b.key||rx('key'),env.SMS_KEY)){await rlFail(q,sk,WIN15);await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
