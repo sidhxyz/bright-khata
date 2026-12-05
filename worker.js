@@ -226,8 +226,8 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
  if(b.act==='fuget'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}
  if(b.act==='fuclear'){await q.prepare("DELETE FROM meta WHERE k='fu'").run();await lg(q,'admin','fu_clear');return J({ok:1})}
- if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0;
-  await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('fu',?)").bind(JSON.stringify({id:Date.now(),msg:t,force:fo})).run();
+ if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0,mn=String(b.min||'').trim(),mv=/^\d+(\.\d+)*$/.test(mn)&&mn.length<=20?mn:'';   // min = target BUILD; users on it or newer stop getting the popup by themselves
+  await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('fu',?)").bind(JSON.stringify({id:Date.now(),msg:t,force:fo,min:mv||null})).run();
   await bg(pushSend(env,'uid IN (SELECT id FROM users WHERE dis=0)',[],{title:'Bright Khata',body:'A new update is ready. Open the app to update.'}));await lg(q,'admin','fu_set',null,(fo?'force: ':'')+t.slice(0,60));return J({ok:1})}
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();

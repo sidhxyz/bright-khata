@@ -716,10 +716,12 @@ function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.for
  const l=document.getElementById('ful');if(l)l.onclick=()=>{M.remove()}}
 function applyUpdate(){if(RL)return;showUpd()}
 async function latestBuild(){try{const r=await fetch('index.html',{cache:'no-store'});if(!r.ok)return'';const m=(await r.text()).match(/\bBUILD='([\d.]+)'/);return m?m[1]:''}catch(e){return''}}
+const verGE=(a,b)=>{const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(x[i]||0)-(y[i]||0);if(d)return d>0}return true};
 async function chkForce(f){const t=Date.now();if(!f&&t-FUK<2e4)return;FUK=t;
  try{const r=await fetch(API+'/app/ver',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});if(!r.ok)return;const u=(await r.json()).fu;
   const hide=()=>{FU=null;const m=document.getElementById('fup');if(m&&!(UPN&&UPN!==BUILD))m.remove()};   // popup stays only if a newer build is really waiting
   if(!u)return hide();                                    // admin switched it off
+  if(u.min&&verGE(BUILD,u.min))return hide();             // everyone on the target version already: stop by itself
   let d='';try{d=localStorage.getItem('bk_fu')||''}catch(e){}
   if(String(u.id)===d)return hide();                      // this popup was already handled on this phone
   const nv=await latestBuild();if(!nv)return;             // offline: say nothing
