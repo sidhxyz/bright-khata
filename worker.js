@@ -192,11 +192,11 @@ async function totpStep(key,code,last){try{const now=Math.floor(Date.now()/3e4);
 const tfKey=async env=>env.TFA_KEY?crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',new TextEncoder().encode(env.TFA_KEY)),'AES-GCM',false,['encrypt','decrypt']):null;
 const tfSeal=async(env,sec)=>{const k=await tfKey(env);if(!k)return 'p:'+sec;const iv=crypto.getRandomValues(new Uint8Array(12));return 'e:'+b64u(iv)+'.'+b64u(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(sec)))};
 const tfOpen=async(env,v)=>{v=String(v||'');if(v.startsWith('p:'))return v.slice(2);if(!v.startsWith('e:'))return '';const k=await tfKey(env);if(!k)return '';try{const[i,c]=v.slice(2).split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(i)},k,unb64u(c)))}catch(e){return ''}};
-// a 2FA-off request: the user gets a code, sends it by SMS from their own number, and the admin turns 2FA off after checking
-const tfReq=async(q,x)=>{const now=Date.now(),tp=tcode();await q.prepare('DELETE FROM tfreq WHERE at<?').bind(now-7*TMPMS).run();
+// a 2FA-off request: just tells the admin (no code, no SMS); the admin checks with the user and turns 2FA off from the panel
+const tfReq=async(q,x)=>{const now=Date.now(),tp='';await q.prepare('DELETE FROM tfreq WHERE at<?').bind(now-7*TMPMS).run();
  await q.prepare('DELETE FROM tfreq WHERE ph=? AND acc=0 AND done=0').bind(x.ph).run();   // a new click replaces the waiting one
  await q.prepare('INSERT INTO tfreq(ph,name,at,tp) VALUES(?,?,?,?)').bind(x.ph,x.name,now,tp).run();await lg(q,'user','tfa_request',x.ph);
- return{ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH}};
+ return{ok:1}};
 
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
@@ -236,9 +236,7 @@ if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, f
  const from=ph10(b.from||rx('from')),text=String(b.text||raw).toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
  const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
- if(!m){const r2=await q.prepare('SELECT id,tp FROM tfreq WHERE ph=? AND acc=0 AND done=0 AND at>?').bind(from,Date.now()-TMPMS).all(),m2=r2.results.find(x=>x.tp&&text.includes(x.tp));
-  if(m2){await q.prepare('UPDATE tfreq SET acc=1,auto=1 WHERE id=?').bind(m2.id).run();await lg(q,'admin','sms_accept_2fa',from);return J({ok:1,matched:1})}
-  await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
+ if(!m){await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
  await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
 if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
  const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name,tfon FROM users WHERE ph=?').bind(ph).first();
@@ -280,7 +278,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
  if(b.act==='tfoff'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,tfon FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);if(!x.tfon)return er('2FA is already off for this user.');
   const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
   await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
-  await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?(r.acc?'SMS checked':'SMS not checked'):'no request');return J({ok:1})}
+  await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
  if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
@@ -348,6 +346,10 @@ if(p==='/tfa/enable'){if(u.tfon)return er('2FA is already on.');if(!u.tfs)return
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),String(b.code||'').replace(/\D/g,''),0);if(!st){await rlFail(q,ek,WIN15);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
  await q.prepare('UPDATE users SET tfon=1,tfl=? WHERE id=?').bind(st,u.id).run();await bump(env,'id=?',u.id);await lg(q,'user','tfa_on',u.ph);return J({ok:1})}
 if(p==='/tfa/ask'){if(!u.tfon)return er('2FA is not on.');return J(await tfReq(q,u))}
+if(p==='/tfa/off'){if(!u.tfon)return er('2FA is not on.');const cd=String(b.code||'').replace(/\D/g,'');if(cd.length!==6)return er('Type the 6-digit code from Google Authenticator.',400);   // the user turns 2FA off themselves with a current code, no admin
+ const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);   // same counter as sign in
+ const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
+ await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(u.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(u.ph).run();await bump(env,'id=?',u.id);await lg(q,'user','tfa_off_self',u.ph);return J({ok:1})}
 if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
  if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
