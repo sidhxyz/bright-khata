@@ -2,6 +2,13 @@
 const H={'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS'};
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:H}),er=(m,s=400)=>J({error:m},s);
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+// session tokens are stored only as SHA-256 hashes, so a database leak cannot be used to sign in
+const th=async t=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(t))));
+const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
+// brute-force guard: counts only FAILED attempts per key (phone or IP) in a rolling window
+const WIN15=9e5;
+const rlOk=async(q,k,max,win)=>{const r=await q.prepare('SELECT n,t FROM rl WHERE k=?').bind(k).first();return !r||r.t<Date.now()-win||r.n<max};
+const rlFail=async(q,k,win)=>{const now=Date.now();await q.prepare("INSERT INTO rl(k,n,t) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=CASE WHEN t<? THEN 1 ELSE n+1 END, t=CASE WHEN t<? THEN ? ELSE t END").bind(k,now,now-win,now-win,now).run()};
 const hash=async(p,s)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(s),iterations:100000},k,256))};
 const ph10=v=>String(v||'').replace(/\D/g,'').slice(-10);
 const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
@@ -130,11 +137,13 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ep TEXT NOT NULL UNIQUE,p TEXT NOT NULL,a TEXT NOT NULL,at INTEGER NOT NULL)",
 "CREATE INDEX IF NOT EXISTS push_uid ON push_subs(uid)",
 "ALTER TABLE cuts ADD COLUMN old INTEGER NOT NULL DEFAULT 0",   // 1 = the other side shared the old (deleted) khata with me, read-only
-"CREATE TABLE IF NOT EXISTS oldreq(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,at INTEGER NOT NULL)"];   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='14';   // bump this whenever you add a line to MIG
+"CREATE TABLE IF NOT EXISTS oldreq(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,at INTEGER NOT NULL)",
+"CREATE TABLE IF NOT EXISTS rl(k TEXT PRIMARY KEY,n INTEGER NOT NULL,t INTEGER NOT NULL)"];   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='15';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
+ try{const f=await q.prepare("SELECT v FROM meta WHERE k='tokh'").first();if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
  ready=1};
 const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
 const TMPMS=864e5,ADMIN_PH='919508787946';   // temporary password lives 24 hours; admin SMS number
@@ -166,28 +175,29 @@ async fetch(req,env,ctx){WCTX=ctx;
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
 await init(q);
-if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=? AND dis=0').bind(url.searchParams.get('t')||'').first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
+if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=? AND dis=0').bind(await th(url.searchParams.get('t')||'')).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
 const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(ph.length!==10)return er('Enter a 10-digit mobile number.');if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
  if(await q.prepare('SELECT 1 FROM users WHERE ph=?').bind(ph).first())return er('This mobile is already registered. Sign in.',409);
  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
- await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin) VALUES(?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),tok,Date.now(),Date.now()).run();await lg(q,'user','signup',ph);
+ await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin) VALUES(?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw,salt),await th(tok),Date.now(),Date.now()).run();await lg(q,'user','signup',ph);
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
-if(p==='/login'){const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
- if(!u)return er('Wrong mobile or password.',401);
+if(p==='/login'){const lk='login:'+ph10(b.phone);if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
+ const u=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph10(b.phone)).first();
+ if(!u){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
  let tm=null;
- if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}}
+ if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}}
  if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
  if(tm){const r=await q.prepare('UPDATE resets SET done=1 WHERE id=? AND done=0').bind(tm.id).run();   // works once
   if(!(r.meta&&r.meta.changes))return er('Wrong mobile or password.',401);
-  await q.prepare('UPDATE users SET lastin=?,tmp=1 WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:u.tok,name:u.name,phone:u.ph,tmp:1})}
- await q.prepare('UPDATE users SET lastin=? WHERE id=?').bind(Date.now(),u.id).run();await lg(q,'user','login',u.ph);return J({token:u.tok,name:u.name,phone:u.ph})}
+  const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tmp=1,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:nt,name:u.name,phone:u.ph,tmp:1})}
+ const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login',u.ph);return J({token:nt,name:u.name,phone:u.ph})}
 if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, from, text}
  const rx=k=>(raw.match(new RegExp('"'+k+'"\\s*:\\s*"([^"]*)"'))||[])[1]||'';
- if(!env.SMS_KEY||!safeEq(b.key||rx('key'),env.SMS_KEY)){await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
+ const sk='sms:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,sk,30,WIN15))return er('Too many attempts.',429);if(!env.SMS_KEY||!safeEq(b.key||rx('key'),env.SMS_KEY)){await rlFail(q,sk,WIN15);await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
  const from=ph10(b.from||rx('from')),text=String(b.text||raw).toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
  const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
@@ -200,7 +210,7 @@ if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your
   await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph)}
  return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})} // a code is returned even for unknown numbers, so this never reveals who is registered
 if(p==='/app/ver'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}   // public: the admin's "update now" popup, if any
-if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
+if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ak,30,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
  if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
   if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
@@ -209,14 +219,14 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
    await q.prepare('UPDATE resets SET acc=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','accept',r0.ph);return J({ok:1,accepted:1})}}
  if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
   const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
-  await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),tok,r.ph).run();
+  await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),await th(tok),r.ph).run();
   await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
   const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
  if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
-  if(on)await q.prepare('UPDATE users SET dis=1,tok=? WHERE id=?').bind(crypto.randomUUID()+crypto.randomUUID(),x.id).run();   // new token signs them out everywhere
+  if(on)await q.prepare('UPDATE users SET dis=1,tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
   else await q.prepare('UPDATE users SET dis=0 WHERE id=?').bind(x.id).run();
   await lg(q,'admin',on?'disable':'enable',ph);return J({ok:1})}
  if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
@@ -238,7 +248,7 @@ if(p==='/admin'){if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await lg(q
  if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT id,at,kind,ph,info FROM logs WHERE who=?1 AND (?2='' OR ph=?2) ORDER BY id DESC LIMIT 100 OFFSET ?3").bind(w,ph,off).all();return J({rows:r.results})}
  return er('Unknown action.')}
-const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SELECT * FROM users WHERE tok=?').bind(t).first();
+const t=(req.headers.get('authorization')||'').slice(7),u=t&&await q.prepare('SELECT * FROM users WHERE tok=?').bind(await th(t)).first();
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 
