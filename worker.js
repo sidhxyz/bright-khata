@@ -139,8 +139,9 @@ const MIG=[
 "ALTER TABLE cuts ADD COLUMN old INTEGER NOT NULL DEFAULT 0",   // 1 = the other side shared the old (deleted) khata with me, read-only
 "CREATE TABLE IF NOT EXISTS oldreq(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,at INTEGER NOT NULL)",
 "CREATE TABLE IF NOT EXISTS rl(k TEXT PRIMARY KEY,n INTEGER NOT NULL,t INTEGER NOT NULL)",
-"CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,v TEXT NOT NULL,at INTEGER NOT NULL)"];   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='16';   // bump this whenever you add a line to MIG
+"CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,v TEXT NOT NULL,at INTEGER NOT NULL)",
+"CREATE TABLE IF NOT EXISTS khbin(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,k TEXT NOT NULL,at INTEGER NOT NULL,n INTEGER NOT NULL DEFAULT 0,ent TEXT NOT NULL)"];   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='17';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -155,7 +156,12 @@ const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t
 const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
 // erase ONE khata (all its entries) for both sides, for good
-const khPurge=async(q,x,y,k)=>{try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
+// keep a copy of a khata's entries for 15 days before they are erased (admin can restore them)
+const KBIN=15*864e5;
+const khSave=async(q,x,y,k,mx)=>{try{await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
+ const lim=mx!==undefined,r=await q.prepare('SELECT * FROM entries WHERE '+KPR+' AND '+KNM+'=?3'+(lim?' AND id<=?4':'')).bind(...(lim?[x,y,k,mx]:[x,y,k])).all();
+ if(r.results.length)await q.prepare('INSERT INTO khbin(a,b,k,at,n,ent) VALUES(?,?,?,?,?,?)').bind(x,y,k,Date.now(),r.results.length,JSON.stringify(r.results)).run()}catch(e){}};
+const khPurge=async(q,x,y,k)=>{await khSave(q,x,y,k);try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3').bind(x,y,k).run();
  await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(x,y,k).run()};
 // erase EVERYTHING between two numbers for good (used once both sides have deleted the party)
@@ -237,6 +243,19 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
   if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
   await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM khdel WHERE a=? OR b=?',ph,ph);await d('DELETE FROM oldreq WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
+ if(b.act==='binlist'){await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
+  const r=await q.prepare('SELECT id,a,b,k,at,n,at+? exp,(SELECT name FROM users WHERE ph=khbin.a) an,(SELECT name FROM users WHERE ph=khbin.b) bn FROM khbin ORDER BY id DESC LIMIT 100').bind(KBIN).all();return J({rows:r.results})}
+ if(b.act==='binrestore'){const r=await q.prepare('SELECT * FROM khbin WHERE id=?').bind(+b.id).first();if(!r)return er('Not found. It may have expired or was already restored.',404);
+  if(Date.now()-r.at>KBIN)return er('This khata was deleted more than 15 days ago and cannot be restored.');
+  let rows=[];try{rows=JSON.parse(r.ent)}catch(e){}if(!rows.length)return er('Nothing to restore.');
+  const today=new Date().toISOString().slice(0,10);let n=0;
+  for(const e of rows){const ks=Object.keys(e).filter(c=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(c)),ph=a=>a.map(()=>'?').join(',');let ok=0;
+   try{const i1=await q.prepare('INSERT OR IGNORE INTO entries('+ks.join(',')+') VALUES('+ph(ks)+')').bind(...ks.map(c=>e[c])).run();ok=i1.meta&&i1.meta.changes}catch(x){}
+   if(!ok){const k2=ks.filter(c=>c!=='id');await q.prepare('INSERT INTO entries('+k2.join(',')+') VALUES('+ph(k2)+')').bind(...k2.map(c=>e[c])).run()}   // old id already taken: save under a new id
+   n++;
+   if(e.id&&e.due&&e.due<today){try{await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run()}catch(x){}}}   // a past due date must not send an old notice again
+  const pa=await q.prepare('SELECT 1 FROM parties WHERE (uid=(SELECT id FROM users WHERE ph=?1) AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1)').bind(r.a,r.b).first();
+  await q.prepare('DELETE FROM khbin WHERE id=?').bind(r.id).run();await bump(env,'ph IN (?,?)',r.a,r.b);await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);return J({ok:1,n,orphan:pa?0:1})}
  if(b.act==='fuget'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}
  if(b.act==='fuclear'){await q.prepare("DELETE FROM meta WHERE k='fu'").run();await lg(q,'admin','fu_clear');return J({ok:1})}
  if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0,mn=String(b.min||'').trim(),mv=/^\d+(\.\d+)*$/.test(mn)&&mn.length<=20?mn:'';   // min = target BUILD; users on it or newer stop getting the popup by themselves
@@ -370,7 +389,7 @@ if(p==='/khata/delete'){const ph=ph10(b.phone),k=String(b.khata||'').trim().slic
  if(!ex.includes(k))return er('Khata not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();
  const oc=o?await q.prepare('SELECT c.cut FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=?1 AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)').bind(ph,u.ph).first():null;
-if(oc){try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
+if(oc){await khSave(q,u.ph,ph,k,oc.cut);try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4').bind(u.ph,ph,k,oc.cut).run();await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}
 if(!o){await khPurge(q,u.ph,ph,k);await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
