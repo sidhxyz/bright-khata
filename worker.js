@@ -140,8 +140,12 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS oldreq(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,at INTEGER NOT NULL)",
 "CREATE TABLE IF NOT EXISTS rl(k TEXT PRIMARY KEY,n INTEGER NOT NULL,t INTEGER NOT NULL)",
 "CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,v TEXT NOT NULL,at INTEGER NOT NULL)",
-"CREATE TABLE IF NOT EXISTS khbin(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,k TEXT NOT NULL,at INTEGER NOT NULL,n INTEGER NOT NULL DEFAULT 0,ent TEXT NOT NULL)"];   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='17';   // bump this whenever you add a line to MIG
+"CREATE TABLE IF NOT EXISTS khbin(id INTEGER PRIMARY KEY AUTOINCREMENT,a TEXT NOT NULL,b TEXT NOT NULL,k TEXT NOT NULL,at INTEGER NOT NULL,n INTEGER NOT NULL DEFAULT 0,ent TEXT NOT NULL)",
+"ALTER TABLE users ADD COLUMN tfs TEXT",                          // 2FA secret (Google Authenticator), sealed with TFA_KEY when that secret is set
+"ALTER TABLE users ADD COLUMN tfon INTEGER NOT NULL DEFAULT 0",   // 1 = 2FA is on: sign in needs a code too
+"ALTER TABLE users ADD COLUMN tfl INTEGER NOT NULL DEFAULT 0",    // last used 30-second step, so one code cannot be used twice
+"CREATE TABLE IF NOT EXISTS tfreq(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL,name TEXT,at INTEGER NOT NULL,tp TEXT NOT NULL,acc INTEGER NOT NULL DEFAULT 0,auto INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0)"];   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
+const MIGV='18';   // bump this whenever you add a line to MIG
 let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -176,6 +180,24 @@ const peerGone=async(q,ph,me,id)=>{const o=await q.prepare('SELECT id FROM users
  const c=await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(o.id,me).first();return !!c&&c.cut>=id};
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
+// ---- 2FA with Google Authenticator (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds) ----
+// Optional secret TFA_KEY (any long random text): when set, 2FA secrets are encrypted in the database. Set it once and never change it.
+const B32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const b32e=u=>{let o='',v=0,n=0;for(const c of u){v=(v<<8)|c;n+=8;while(n>=5){o+=B32[(v>>>(n-5))&31];n-=5}}if(n)o+=B32[(v<<(5-n))&31];return o};
+const b32d=s=>{let v=0,n=0;const o=[];for(const ch of String(s).replace(/=+$/,'').toUpperCase()){const i=B32.indexOf(ch);if(i<0)continue;v=(v<<5)|i;n+=5;if(n>=8){o.push((v>>>(n-8))&255);n-=8}}return new Uint8Array(o)};
+async function hotp(key,ctr){const k=await crypto.subtle.importKey('raw',key,{name:'HMAC',hash:'SHA-1'},false,['sign']),m=new Uint8Array(8);let c=ctr;for(let i=7;i>=0;i--){m[i]=c&255;c=Math.floor(c/256)}
+ const h=new Uint8Array(await crypto.subtle.sign('HMAC',k,m)),o=h[19]&15,n=(((h[o]&127)<<24)|(h[o+1]<<16)|(h[o+2]<<8)|h[o+3])%1e6;return String(n).padStart(6,'0')}
+// returns the matching 30-second step (accepts one step early or late for clock drift) or 0. A step <= `last` was already used.
+async function totpStep(key,code,last){try{const now=Math.floor(Date.now()/3e4);for(const d of [0,-1,1]){const st=now+d;if(st<=last)continue;if(safeEq(await hotp(key,st),String(code)))return st}}catch(e){}return 0}
+const tfKey=async env=>env.TFA_KEY?crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',new TextEncoder().encode(env.TFA_KEY)),'AES-GCM',false,['encrypt','decrypt']):null;
+const tfSeal=async(env,sec)=>{const k=await tfKey(env);if(!k)return 'p:'+sec;const iv=crypto.getRandomValues(new Uint8Array(12));return 'e:'+b64u(iv)+'.'+b64u(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(sec)))};
+const tfOpen=async(env,v)=>{v=String(v||'');if(v.startsWith('p:'))return v.slice(2);if(!v.startsWith('e:'))return '';const k=await tfKey(env);if(!k)return '';try{const[i,c]=v.slice(2).split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(i)},k,unb64u(c)))}catch(e){return ''}};
+// a 2FA-off request: the user gets a code, sends it by SMS from their own number, and the admin turns 2FA off after checking
+const tfReq=async(q,x)=>{const now=Date.now(),tp=tcode();await q.prepare('DELETE FROM tfreq WHERE at<?').bind(now-7*TMPMS).run();
+ await q.prepare('DELETE FROM tfreq WHERE ph=? AND acc=0 AND done=0').bind(x.ph).run();   // a new click replaces the waiting one
+ await q.prepare('INSERT INTO tfreq(ph,name,at,tp) VALUES(?,?,?,?)').bind(x.ph,x.name,now,tp).run();await lg(q,'user','tfa_request',x.ph);
+ return{ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH}};
+
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
 async fetch(req,env,ctx){WCTX=ctx;
@@ -199,6 +221,11 @@ if(p==='/login'){const lk='login:'+ph10(b.phone);if(!await rlOk(q,lk,10,WIN15))r
  let tm=null;
  if(u.pw!==await hash(String(b.password||''),u.salt)){tm=await findTemp(q,u.ph,b.password);if(!tm){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',u.ph);return er('Wrong mobile or password.',401)}}
  if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
+ if(u.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});   // password is right: now ask for the 6-digit Google Authenticator code (a temporary password is not used up yet)
+  const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
+  const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
+  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
+  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run()}
  if(tm){const r=await q.prepare('UPDATE resets SET done=1 WHERE id=? AND done=0').bind(tm.id).run();   // works once
   if(!(r.meta&&r.meta.changes))return er('Wrong mobile or password.',401);
   const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tmp=1,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_temp',u.ph);return J({token:nt,name:u.name,phone:u.ph,tmp:1})}
@@ -209,7 +236,9 @@ if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, f
  const from=ph10(b.from||rx('from')),text=String(b.text||raw).toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
  const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
- if(!m){await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
+ if(!m){const r2=await q.prepare('SELECT id,tp FROM tfreq WHERE ph=? AND acc=0 AND done=0 AND at>?').bind(from,Date.now()-TMPMS).all(),m2=r2.results.find(x=>x.tp&&text.includes(x.tp));
+  if(m2){await q.prepare('UPDATE tfreq SET acc=1,auto=1 WHERE id=?').bind(m2.id).run();await lg(q,'admin','sms_accept_2fa',from);return J({ok:1,matched:1})}
+  await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
  await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
 if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
  const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
@@ -218,6 +247,11 @@ if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your
  await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
  await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph);
  return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})}
+if(p==='/tfa/lost'){const ph=ph10(b.phone),lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
+ const x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
+ if(!x||!(x.pw===await hash(String(b.password||''),x.salt)||await findTemp(q,x.ph,b.password))){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
+ if(x.dis)return er('This account is disabled. Contact the admin.',403);if(!x.tfon)return er('2FA is not on for this account.');
+ return J(await tfReq(q,x))}
 if(p==='/app/ver'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}   // public: the admin's "update now" popup, if any
 if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ak,30,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
  if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
@@ -231,8 +265,14 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
   await q.prepare('UPDATE users SET salt=?,pw=?,tok=? WHERE ph=?').bind(salt,await hash(pw,salt),await th(tok),r.ph).run();
   await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
+ if(b.act==='tflist')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,acc,auto,tp code,at+? exp FROM tfreq WHERE done=0 ORDER BY at DESC LIMIT 100').bind(TMPMS).all()).results});   // acc 1 = the SMS from the user's own number matched
+ if(b.act==='tfoff'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,tfon FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);if(!x.tfon)return er('2FA is already off for this user.');
+  const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
+  await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
+  await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?(r.acc?'SMS checked':'SMS not checked'):'no request');return J({ok:1})}
+ if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
-  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
+  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
   const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
  if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(on)await q.prepare('UPDATE users SET dis=1,tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
@@ -241,7 +281,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
  if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
   if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
-  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM khdel WHERE a=? OR b=?',ph,ph);await d('DELETE FROM oldreq WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
+  await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM tfreq WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM khdel WHERE a=? OR b=?',ph,ph);await d('DELETE FROM oldreq WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
  if(b.act==='binlist'){await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
   const r=await q.prepare('SELECT id,a,b,k,at,n,at+? exp,(SELECT name FROM users WHERE ph=khbin.a) an,(SELECT name FROM users WHERE ph=khbin.b) bn FROM khbin ORDER BY id DESC LIMIT 100').bind(KBIN).all();return J({rows:r.results})}
@@ -286,8 +326,17 @@ if(p==='/lookup'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10
 if(p==='/account/delete'){const pw=String(b.password||'');if(!pw||u.pw!==await hash(pw,u.salt))return er('Password is wrong.',400);
  const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',u.ph);   // other sides' screens refresh
- await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
+ await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM tfreq WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
  await lg(q,'user','delete_account',u.ph);return J({ok:1})}
+if(p==='/tfa/setup'){if(u.tfon)return er('2FA is already on. To turn it off, ask the admin.');
+ const sec=b32e(crypto.getRandomValues(new Uint8Array(20)));await q.prepare('UPDATE users SET tfs=?,tfon=0,tfl=0 WHERE id=?').bind(await tfSeal(env,sec),u.id).run();   // waits here until the first code is confirmed
+ return J({secret:sec,uri:'otpauth://totp/'+encodeURIComponent('Bright Khata')+':'+u.ph+'?secret='+sec+'&issuer='+encodeURIComponent('Bright Khata')+'&algorithm=SHA1&digits=6&period=30'})}
+if(p==='/tfa/enable'){if(u.tfon)return er('2FA is already on.');if(!u.tfs)return er('Start the 2FA setup again.');
+ const ek='tfe:'+u.ph;if(!await rlOk(q,ek,5,WIN15))return er('Too many wrong tries. Try again after 15 minutes.',429);
+ if(u.pw!==await hash(String(b.password||''),u.salt)){await rlFail(q,ek,WIN15);return er('Password is wrong.',400)}
+ const st=await totpStep(b32d(await tfOpen(env,u.tfs)),String(b.code||'').replace(/\D/g,''),0);if(!st){await rlFail(q,ek,WIN15);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
+ await q.prepare('UPDATE users SET tfon=1,tfl=? WHERE id=?').bind(st,u.id).run();await bump(env,'id=?',u.id);await lg(q,'user','tfa_on',u.ph);return J({ok:1})}
+if(p==='/tfa/ask'){if(!u.tfon)return er('2FA is not on.');return J(await tfReq(q,u))}
 if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
  if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
@@ -450,7 +499,7 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
   P("SELECT e.* FROM entries e JOIN cuts c ON c.uid=?2 AND c.old=1 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.st='a' AND e.id<=c.cut ORDER BY e.id").bind(u.ph,u.id),   // old (deleted) khata shared back by the other side: view only
   P('SELECT id,a,b FROM oldreq WHERE a=?1 OR b=?1').bind(u.ph)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||''},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
 
 if(p==='/party'){const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
