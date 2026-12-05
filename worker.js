@@ -205,10 +205,11 @@ if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, f
  await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
 if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
  const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();
- if(x){await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
-  await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
-  await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph)}
- return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})} // a code is returned even for unknown numbers, so this never reveals who is registered
+ if(!x)return er('This mobile number is not registered. Please sign up first.',404);   // no reset code for unknown numbers
+ await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
+ await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
+ await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph);
+ return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})}
 if(p==='/app/ver'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}   // public: the admin's "update now" popup, if any
 if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ak,30,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);if(!env.ADMIN_KEY||!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
  if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
