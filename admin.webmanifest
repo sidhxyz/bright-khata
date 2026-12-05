@@ -1,0 +1,17 @@
+{
+  "id": "./admin.html",
+  "name": "Bright Khata Admin",
+  "short_name": "BK Admin",
+  "description": "Admin panel for Bright Khata",
+  "start_url": "./admin.html",
+  "scope": "./admin.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f6ff",
+  "theme_color": "#1b365d",
+  "icons": [
+    { "src": "admin-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "admin-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "admin-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
