@@ -155,10 +155,11 @@ let ready=0;const init=async q=>{if(ready)return;let m0=null;try{m0=await q.prep
  try{const f=await q.prepare("SELECT v FROM meta WHERE k='tokh'").first();if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
  ready=1};
 const safeEq=(a,b)=>{a=String(a);b=String(b);let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0};
-const TMPMS=864e5,ADMIN_PH='919508787946';   // temporary password lives 24 hours; admin SMS number
+const TMPMS=864e5;   // (the old forgot-password SMS flow is turned off)
 const tcode=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=crypto.getRandomValues(new Uint8Array(8));return[...r].map(x=>A[x%A.length]).join('')};
 // an accepted, unused, unexpired temporary password for this mobile that matches what was typed
-const findTemp=async(q,ph,pw)=>{const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
+const findTemp=async(q,ph,pw)=>{return null;   // temporary passwords are turned off
+ const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
 const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
@@ -272,22 +273,8 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
-if(p==='/sms'){   // called by the SMS-forwarder app on the admin phone: {key, from, text}
- const rx=k=>(raw.match(new RegExp('"'+k+'"\\s*:\\s*"([^"]*)"'))||[])[1]||'';
- const sk='sms:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,sk,30,WIN15))return er('Too many attempts.',429);if(!env.SMS_KEY||!safeEq(b.key||rx('key'),env.SMS_KEY)){await rlFail(q,sk,WIN15);await lg(q,'admin','sms_bad_key');return er('Not allowed.',403)}
- const from=ph10(b.from||rx('from')),text=String(b.text||raw).toUpperCase().replace(/\s+/g,' ');if(from.length!==10||text.length<8)return J({ok:1,matched:0});
- const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=0 AND done=0 AND tp IS NOT NULL AND at>?').bind(from,Date.now()-TMPMS).all();
- const m=r.results.find(x=>x.tp&&text.includes(x.tp));   // same sender number AND the same code as the waiting request
- if(!m){await lg(q,'admin','sms_nomatch',from);return J({ok:1,matched:0})}
- await q.prepare('UPDATE resets SET acc=1,auto=1 WHERE id=?').bind(m.id).run();await lg(q,'admin','sms_accept',from);return J({ok:1,matched:1})}
-if(p==='/forgot'){const ph=ph10(b.phone);if(ph.length!==10)return er('Enter your 10-digit mobile number.');
- const tp=tcode(),now=Date.now(),x=await q.prepare('SELECT name,tfon FROM users WHERE ph=?').bind(ph).first();
- if(!x)return er('This mobile number is not registered. Please sign up first.',404);   // no reset code for unknown numbers
- if(x.tfon)return J({ok:1,tfa:1});   // 2FA is on: the user resets with a Google Authenticator code (/tfa/reset), no admin request
- await q.prepare('DELETE FROM resets WHERE at<?').bind(now-7*TMPMS).run();
- await q.prepare('DELETE FROM resets WHERE ph=? AND acc=0 AND done=0').bind(ph).run();   // a new click replaces the waiting one; an accepted code stays valid
- await q.prepare('INSERT INTO resets(ph,name,at,tp) VALUES(?,?,?,?)').bind(ph,x.name,now,tp).run();await lg(q,'user','forgot',ph);
- return J({ok:1,code:tp,exp:now+TMPMS,admin:ADMIN_PH})}
+if(p==='/sms'||p==='/forgot')return er('Password reset by SMS is turned off. Sign in with Google.',410);   // forgot-password SMS-to-admin flow removed
+
 if(p==='/tfa/reset'){const ph=ph10(b.phone),pw=String(b.password||''),cd=String(b.code||'').replace(/\D/g,'');   // forgot password with 2FA on: the Google Authenticator code replaces the admin step
  if(ph.length!==10)return er('Enter your 10-digit mobile number.');if(pw.length<6)return er('New password must be at least 6 characters.');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
  const tk='tfa:'+ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);   // same counter as sign in, so a wrong guess here also counts there
