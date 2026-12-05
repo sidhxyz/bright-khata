@@ -569,7 +569,7 @@ function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);r
 function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const x=pSplit();e.innerHTML=x.st;const b=$('#pactbox');if(b)b.innerHTML=x.bt}else e.innerHTML=pRow(0)}
 function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are not supported in this browser. On iPhone, add Bright Khata to the Home Screen first (iOS 16.4 or later).</div>':'';
  if(Notification.permission==='denied')return full?'<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>':'';
- if(pOn())return full?'<div class="note">Push alerts are on for this device.</div><button class="ghost w" data-k="ptest">Send a test alert</button><button class="ghost w" data-k="poff">Turn off push alerts</button>':'';
+ if(pOn())return full?'<div class="note">Push alerts are on for this device.</div>':'';
  return '<div class="note">Get every bell notification on your phone, even when the app is closed.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
 async function pDrop(){const tok=A&&A.token;try{const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);const sub=reg&&await reg.pushManager.getSubscription();
  if(sub){const ep=sub.endpoint;await sub.unsubscribe();if(tok)fetch(API+'/push/unsub',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify({endpoint:ep}),keepalive:true}).catch(()=>{})}}catch(e){}
@@ -581,7 +581,7 @@ if(PSUP())addEventListener('load',()=>setTimeout(()=>{if(A&&Notification.permiss
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
  const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Push alerts are off for this device.';
- const btns=on?'<button class="ghost" data-k="ptest">Test alert</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
+ const btns=on?'':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
 const K={legal(b){const v=b.dataset.v;sheet(hd(v==='p'?'Privacy Policy':'Terms and Conditions')+'<div class="legal">'+LEGAL[v]+'</div>')},
  sec(b){const e=document.getElementById(b.dataset.v);if(e){e.hidden=false;e.scrollIntoView({behavior:'smooth',block:'start'})}},
