@@ -379,7 +379,7 @@ if(p==='/logout/all'){await killSess(q,u.id);return J({ok:1})}
 if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
 if(p==='/push/sub'){if(!await throttle(q,'ps:'+u.id,20,36e5))return er('Too many requests. Try again in a while.',429);const sb=b.sub||{},k=sb.keys||{},ep=String(sb.endpoint||'');if(!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
  await q.prepare('INSERT INTO push_subs(uid,ep,p,a,at) VALUES(?,?,?,?,?) ON CONFLICT(ep) DO UPDATE SET uid=excluded.uid,p=excluded.p,a=excluded.a,at=excluded.at').bind(u.id,ep,String(k.p256dh),String(k.auth),Date.now()).run();
- await q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY id DESC LIMIT 5)').bind(u.id).run();return J({ok:1})}
+ await q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY at DESC LIMIT 5)').bind(u.id).run();return J({ok:1})}
 if(p==='/push/unsub'){await q.prepare('DELETE FROM push_subs WHERE ep=? AND uid=?').bind(String(b.endpoint||''),u.id).run();return J({ok:1})}
 if(p==='/push/test'){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return er('Push is not set up on the server yet.',503);const n=await pushSend(env,'uid=?',[u.id],{title:'Bright Khata',body:'Push alerts are working on this device.'});return n?J({ok:1,sent:n}):er('No device could be reached. Turn push alerts off and on again.',409)}
 if(p==='/lookup'){if(!await throttle(q,'lk:'+u.id,60,36e5))return er('Too many lookups. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
@@ -566,7 +566,7 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
   P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
   P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  P('SELECT id,dir,amt,cat,note,d,acc,due FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
+  P('SELECT id,dir,amt,cat,note,d,acc,due,eid FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,name,kind,ob,bday,dmode,dval FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),

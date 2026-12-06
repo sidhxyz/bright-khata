@@ -11,6 +11,12 @@ self.addEventListener('push',e=>{
     renotify:false
   }));
 });
+self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or expired the subscription: get a new one; the app sends it to the server the next time it opens
+  e.waitUntil((async()=>{
+    try{const k=e.oldSubscription&&e.oldSubscription.options&&e.oldSubscription.options.applicationServerKey;
+      if(k)await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k})}catch(x){}
+  })());
+});
 self.addEventListener('notificationclick',e=>{
   e.notification.close();
   const root=self.registration.scope.replace(/__push\/$/,'');
