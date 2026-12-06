@@ -807,19 +807,20 @@ function updWatch(reg){
  let lc=0;const chk=()=>{const n=Date.now();if(n-lc<18e5)return;lc=n;reg.update().catch(()=>{});chkBuild();chkForce()};   // update check at most once in 30 minutes (it downloads index.html each time)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);addEventListener('focus',chk);setTimeout(chk,1500)}
 (function(){
- let P=window.__bip||null,M=null,W=0,DIS=0,IN=0,IT=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+ let P=window.__bip||null,M=null,W=0,DIS=0,IN=0,IT=0,PT=0,T0=0,AI=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
  if(st())return;
- const close=()=>{clearTimeout(IT);IN=0;if(M){M.remove();M=null}W=0},idle=()=>{const g=$('#ig');if(g){g.disabled=false;g.textContent='Install app'}};
+ const close=()=>{clearTimeout(IT);clearInterval(PT);IN=0;if(M){M.remove();M=null}W=0},idle=()=>{const g=$('#ig');if(g){g.disabled=false;g.textContent='Install app'}};
  const how=()=>{idle();const h=$('#ih');if(h)h.innerHTML='<div class="how">'+(ios?'Tap the Share button, then choose <b>Add to Home Screen</b>.':'Open your browser menu (⋮), then tap <b>Install app</b> or <b>Add to Home screen</b>.')+'</div>'};
- const busy=()=>{if(!M)return;IN=1;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic">₹</div><h2>Installing...</h2><p>Bright Khata is being added to your home screen. Please wait.</p><div class="sp" role="status" aria-label="Installing"></div>';clearTimeout(IT);IT=setTimeout(close,12e4)},   // spinner stays until the browser says the app is installed (safety stop after 2 minutes)
- done=()=>{if(!M){return}clearTimeout(IT);IN=0;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic okk">✓</div><h2>Installed ✓</h2><p>Open Bright Khata from your home screen.</p>';setTimeout(close,1100)};
+ const busy=()=>{if(!M)return;IN=1;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic">₹</div><h2>Installing...</h2><p>Bright Khata is being added to your home screen. Please wait.</p><div class="sp" role="status" aria-label="Installing"></div>';T0=Date.now();AI=0;clearTimeout(IT);IT=setTimeout(close,12e4);clearInterval(PT);PT=setInterval(chkInst,1000)},   // spinner stays until the browser says the app is installed (safety stop after 2 minutes)
+ done=()=>{if(!M||(M.querySelector('.okk')))return;clearTimeout(IT);clearInterval(PT);IN=0;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic okk">✓</div><h2>Installed ✓</h2><p>Open Bright Khata from your home screen.</p>';setTimeout(close,1100)};
+ const chkInst=()=>{if(!IN||!navigator.getInstalledRelatedApps)return;navigator.getInstalledRelatedApps().then(a=>{if(IN&&a&&a.some(x=>x.platform==='webapp'))done()}).catch(()=>{})};   // the browser itself says the app is really installed
  const go=async()=>{if(!P)return;const e=P;P=null;window.__bip=null;W=0;try{e.prompt();const r=await e.userChoice;if(r&&r.outcome==='accepted'){if(M&&!M.querySelector('.okk'))busy()}else idle()}catch(x){idle()}};   // Install tapped in the browser dialog -> keep showing Installing; Cancel there -> back to normal
  const show=()=>{if(M||DIS||st())return;M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
   M.innerHTML='<div class="c"><div class="ic">₹</div><h2>Install Bright Khata</h2><p>Add it to your home screen to open it like an app, even without internet.</p><div id="ih"></div><button class="go" id="ig">Install app</button><button class="no" id="in">Not now</button></div>';document.body.appendChild(M);
   $('#in').onclick=()=>{DIS=1;close()};M.onclick=e=>{if(e.target===M&&!IN){DIS=1;close()}};
   $('#ig').onclick=()=>{if(P)return go();if(ios)return how();const g=$('#ig');g.disabled=true;g.textContent='Getting ready...';W=1;setTimeout(()=>{if(W&&!P){W=0;how()}},3000)}};
  addEventListener('beforeinstallprompt',e=>{e.preventDefault();P=e;if(M){if(W)go()}else show()});
- addEventListener('appinstalled',()=>{P=null;if(M)done();else close()});
+ addEventListener('appinstalled',()=>{P=null;if(!M)return;if(!IN){done();return}AI=1;setTimeout(()=>{if(IN&&AI)done()},Math.max(0,T0+6e3-Date.now()))});   // while Installing: trust this signal only after 6 seconds, or earlier when the browser check above confirms
  show();
 })();
 /* ===== Push prompt: asked once after the install prompt is done (or dismissed) ===== */
