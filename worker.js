@@ -599,10 +599,6 @@ if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? 
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
- if(!await peerGone(q,oth,u.ph,e.id)){   // other side is on Bright Khata: they must accept first
-  await q.prepare('UPDATE entries SET ereq=? WHERE id=?').bind(JSON.stringify({by:u.ph,amt,d,due,note:nt,ln:b.lnote!==undefined?String(b.lnote||'').trim().slice(0,60):null}),e.id).run();
-  await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to change an entry of '+inr(e.amt)+'.'})})());
-  await lg(q,'user','entry_edit_req',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1,req:1})}
  await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();
  await q.prepare('UPDATE lentries SET amt=?,d=? WHERE eid=?').bind(amt,d,e.id).run();   // linked Ledger row follows the khata entry
  if(u.ph===e.a&&b.lnote!==undefined)await q.prepare('UPDATE lentries SET note=? WHERE eid=?').bind(String(b.lnote||'').trim().slice(0,60),e.id).run();
