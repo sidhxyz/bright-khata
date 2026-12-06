@@ -270,7 +270,9 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  const ex=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
  if(ex){   // existing account: link Google once, but only with the account's own password (and 2FA code if on)
   if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
-  const rl=!!ex.gonly&&ex.gre>Date.now()&&!!ex.grm&&ex.grm===String(g.email).toLowerCase();   // the admin unlinked the old Google: only this Gmail may link, without a password, for 30 minutes
+  const rl=!!ex.gonly&&ex.gre>Date.now();   // the admin unlinked the old Google: any Gmail may link for 30 minutes, with the registered mobile + name, no password
+  if(rl&&String(b.name||'').trim().toLowerCase().replace(/\s+/g,' ')!==String(ex.name||'').trim().toLowerCase().replace(/\s+/g,' '))return er('Enter your name exactly as registered on this mobile.',400);
+  if(rl&&await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,ex.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
   if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
   if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
@@ -323,12 +325,10 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
   await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
   await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
- if(b.act==='gunlink'){const ph=ph10(b.phone),em=String(b.email||'').trim().toLowerCase().slice(0,120),x=await q.prepare('SELECT id,gsub,gonly FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+ if(b.act==='gunlink'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,gsub FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(!x.gsub)return er('No Google account is linked to this user.');
-  const win=x.gonly||/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em);
-  if(win&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em))return er('Enter the new Gmail address this user will sign in with.');   // no password: only this Gmail may link, for 30 minutes
-  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,gonly=? WHERE id=?').bind(win?Date.now()+18e5:0,win?em:null,win?1:0,x.id).run();await killSess(q,x.id);   // new token signs them out everywhere
-  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,win?em:'has a password');return J({ok:1,relink:win?1:0})}
+  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=NULL,gonly=1 WHERE id=?').bind(Date.now()+18e5,x.id).run();await killSess(q,x.id);   // signed out everywhere; for 30 minutes the user can link ANY Gmail with the registered mobile + name
+  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,'30 min relink window');return J({ok:1,relink:1})}
  if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
