@@ -168,7 +168,7 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS sess(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,dev TEXT)",   // signed-in devices (token hash)
 "CREATE INDEX IF NOT EXISTS sess_uid ON sess(uid)",
 "CREATE TABLE IF NOT EXISTS wst(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,exp INTEGER NOT NULL)"];   // one-time 60-second tickets for the live (websocket) connection   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='21';   // bump this whenever you add a line to MIG
+const MIGV='22';   // bump this whenever you add a line to MIG
 let ready=0;const init=async(q,env)=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
@@ -645,7 +645,7 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
-async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again.'}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
+async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error: '+String(e&&e.message||e).slice(0,140)}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
  return new Response(res.body,{status:res.status,headers:h})}};
