@@ -230,6 +230,7 @@ await init(q);
 if(p==='/ws'){const u=await q.prepare('SELECT id FROM users WHERE tok=? AND dis=0').bind(await th(url.searchParams.get('t')||'')).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
 const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
+if(p==='/signup'||p==='/login')return er('Password sign in is turned off. Tap Continue with Google.',410);
 if(p==='/signup'){const ph=ph10(b.phone),name=String(b.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(ph.length!==10)return er('Enter a 10-digit mobile number.');if(!name)return er('Enter your name.');if(pw.length<6)return er('Password must be at least 6 characters.');
  if(!b.consent||b.consent.age!==1||b.consent.terms!==1)return er('Please confirm you are 18 or older and agree to the Terms and Privacy Policy.',400);
@@ -256,7 +257,7 @@ if(p==='/login'){const lk='login:'+ph10(b.phone);if(!await rlOk(q,lk,10,WIN15))r
 if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ik,20,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
  const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ik,WIN15);return er('Google sign in failed. Please try again.',401)}
  const out=async u=>{if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
-  const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tok=? WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_google',u.ph);return J({token:nt,name:u.name,phone:u.ph})};
+  const nt=newTok();await q.prepare('UPDATE users SET lastin=?,tok=?,gonly=1 WHERE id=?').bind(Date.now(),await th(nt),u.id).run();await lg(q,'user','login_google',u.ph);return J({token:nt,name:u.name,phone:u.ph})};
  const byG=await q.prepare('SELECT * FROM users WHERE gsub=?').bind(g.sub).first();
  if(byG)return out(byG);   // already linked: Google is the sign in
  if(p==='/google')return J({need:1,name:g.name,email:g.email});   // first time: the app now asks for a mobile number
@@ -264,7 +265,7 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  const ex=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
  if(ex){   // existing account: link Google once, but only with the account's own password (and 2FA code if on)
   if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
-  const rl=!!ex.gonly&&ex.gre>Date.now()&&!!ex.grm&&ex.grm===String(g.email).toLowerCase();   // the admin unlinked the old Google: only this Gmail may link, without a password, for 24 hours
+  const rl=!!ex.gonly&&ex.gre>Date.now()&&!!ex.grm&&ex.grm===String(g.email).toLowerCase();   // the admin unlinked the old Google: only this Gmail may link, without a password, for 30 minutes
   if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
   if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
@@ -274,13 +275,13 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
    const tk='tfa:'+ex.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
    const st=await totpStep(b32d(await tfOpen(env,ex.tfs)),cd,ex.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ex.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
    await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,ex.id).run()}
-  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
+  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL,gonly=1 WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
  // new account (same rules as /signup)
  const name=String(b.name||g.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(!name)return er('Enter your name.');if(pw&&pw.length<6)return er('Password must be at least 6 characters.');   // the password is optional here: a Google account has none until it sets one
  if(!b.consent||b.consent.age!==1||b.consent.terms!==1)return er('Please confirm you are 18 or older and agree to the Terms and Privacy Policy.',400);
  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
- await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem,gonly) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw||crypto.randomUUID()+crypto.randomUUID(),salt),await th(tok),Date.now(),Date.now(),g.sub,g.email,pw?0:1).run();
+ await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem,gonly) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw||crypto.randomUUID()+crypto.randomUUID(),salt),await th(tok),Date.now(),Date.now(),g.sub,g.email,1).run();
  await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
  return J({token:tok,name,phone:ph})}
@@ -321,9 +322,10 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?');if(!
   await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
  if(b.act==='gunlink'){const ph=ph10(b.phone),em=String(b.email||'').trim().toLowerCase().slice(0,120),x=await q.prepare('SELECT id,gsub,gonly FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(!x.gsub)return er('No Google account is linked to this user.');
-  if(x.gonly&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em))return er('Enter the new Gmail address this user will sign in with.');   // a Google-only user has no password: only this Gmail may link, for 24 hours
-  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,tok=? WHERE id=?').bind(x.gonly?Date.now()+864e5:0,x.gonly?em:null,await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
-  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,x.gonly?em:'has a password');return J({ok:1,relink:x.gonly?1:0})}
+  const win=x.gonly||/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em);
+  if(win&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em))return er('Enter the new Gmail address this user will sign in with.');   // no password: only this Gmail may link, for 30 minutes
+  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,gonly=?,tok=? WHERE id=?').bind(win?Date.now()+18e5:0,win?em:null,win?1:0,await th(crypto.randomUUID()+crypto.randomUUID()),x.id).run();   // new token signs them out everywhere
+  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,win?em:'has a password');return J({ok:1,relink:win?1:0})}
  if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
@@ -412,6 +414,7 @@ if(p==='/google/change'){const ck='gch:'+u.ph;if(!await rlOk(q,ck,8,WIN15))retur
  await q.prepare('UPDATE users SET gsub=?,gem=? WHERE id=?').bind(g.sub,g.email,u.id).run();await bump(env,'id=?',u.id);await lg(q,'user',u.gsub?'google_change':'google_link',u.ph,g.email);return J({ok:1,email:g.email})}
 if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allowed.',403);if(nw.length<6)return er('New password must be at least 6 characters.');
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
+if(p==='/password')return er('Passwords are turned off. Sign in with Google.',410);
 if(p==='/password'){const nw=String(b.new||'');if(u.gonly){if(!await proof(env,u,b))return er(GFAIL,400)}else if(u.pw!==await hash(String(b.old||''),u.salt))return er('Current password is wrong.',400);   // Google-only account: setting a first password needs a fresh Google check
  if(nw.length<6)return er('New password must be at least 6 characters.');
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();if(u.gonly)await bump(env,'id=?',u.id);await lg(q,'user',u.gonly?'password_first':'password',u.ph);return J({ok:1})}
