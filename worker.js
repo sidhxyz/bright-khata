@@ -587,9 +587,11 @@ if(p==='/entry'){if(!await throttle(q,'en:'+u.id,200,36e5))return er('Too many e
  if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
  
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
- const ir=await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
- if(b.lacc!==undefined&&ir.meta&&ir.meta.last_row_id){const lacc=Math.max(0,Math.floor(+b.lacc||0));   // also record it in my Ledger, linked to this entry
-  if(!lacc||await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first())await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,?)').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc,ir.meta.last_row_id).run()}
+ let lacc=b.lacc===undefined?-1:Math.max(0,Math.floor(+b.lacc||0));
+ if(lacc>0&&!await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first())lacc=0;   // that account is gone: use Cash, do not drop the Ledger row
+ const st=[q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due)];
+ if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
+ await q.batch(st);   // khata entry + my Ledger row are saved together or not at all
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
@@ -599,9 +601,7 @@ if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? 
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
- await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();
- await q.prepare('UPDATE lentries SET amt=?,d=? WHERE eid=?').bind(amt,d,e.id).run();   // linked Ledger row follows the khata entry
- if(u.ph===e.a&&b.lnote!==undefined)await q.prepare('UPDATE lentries SET note=? WHERE eid=?').bind(String(b.lnote||'').trim().slice(0,60),e.id).run();
+ await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();   // the Ledger row is NOT touched: the user edits their Ledger by hand
  if(ch.some(c=>c[0]==='due'))await q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id).run();   // a new due date gets its own bell notice
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'edit',u.ph,u.name,amt,JSON.stringify(ch));   // no approval needed: the other side is only informed
  await lg(q,'user','entry_edit',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
@@ -635,8 +635,6 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
   else{if(r.by===u.ph)return er('The other person has to accept this change.');
    await x('UPDATE entries SET amt=?,note=?,d=?,due=?,ereq=NULL WHERE id=?',r.amt,r.note||'',r.d,r.due||null,id);
    if((r.due||null)!==(e.due||null)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(x2){}}
-   await x('UPDATE lentries SET amt=?,d=? WHERE eid=?',r.amt,r.d,id);   // linked Ledger row follows only after accept
-   if(r.by===e.a&&r.ln)await x('UPDATE lentries SET note=? WHERE eid=?',r.ln,id);
    await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' accepted your change.'})})())}}
  else if(b.act==='erej'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
@@ -647,7 +645,7 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
-async fetch(req,env,ctx){const res=await main(req,env,ctx);if(res.status===101)return res;
+async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again.'}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
  return new Response(res.body,{status:res.status,headers:h})}};
