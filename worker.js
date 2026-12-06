@@ -133,6 +133,7 @@ const MIG=[
 "ALTER TABLE users ADD COLUMN tmp INTEGER NOT NULL DEFAULT 0",
 "ALTER TABLE resets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
 "ALTER TABLE entries ADD COLUMN kh TEXT",
+"ALTER TABLE entries ADD COLUMN ereq TEXT",   // pending edit request (JSON: by, amt, d, due, note, ln); applies only after the other side accepts
 "ALTER TABLE entries ADD COLUMN due TEXT",   // due date (YYYY-MM-DD): both users get a bell notice on this day
 "CREATE TABLE IF NOT EXISTS dues(eid INTEGER PRIMARY KEY)",   // entries whose due notice was already sent
 "CREATE INDEX IF NOT EXISTS entries_due ON entries(due)",
@@ -145,6 +146,8 @@ const MIG=[
 "ALTER TABLE laccts ADD COLUMN dval INTEGER NOT NULL DEFAULT 0",
 "ALTER TABLE laccts ADD COLUMN dued TEXT",
 "ALTER TABLE lentries ADD COLUMN dued INTEGER NOT NULL DEFAULT 0",
+"ALTER TABLE lentries ADD COLUMN eid INTEGER",   // khata entry this ledger row is linked to (edit/delete follow it)
+"CREATE INDEX IF NOT EXISTS lentries_eid ON lentries(eid)",
 "CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,ep TEXT NOT NULL UNIQUE,p TEXT NOT NULL,a TEXT NOT NULL,at INTEGER NOT NULL)",
 "CREATE INDEX IF NOT EXISTS push_uid ON push_subs(uid)",
 "ALTER TABLE cuts ADD COLUMN old INTEGER NOT NULL DEFAULT 0",   // 1 = the other side shared the old (deleted) khata with me, read-only
@@ -570,7 +573,7 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
   P("SELECT e.* FROM entries e JOIN cuts c ON c.uid=?2 AND c.old=1 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.st='a' AND e.id<=c.cut ORDER BY e.id").bind(u.ph,u.id),   // old (deleted) khata shared back by the other side: view only
   P('SELECT id,a,b FROM oldreq WHERE a=?1 OR b=?1').bind(u.ph)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null}})})}
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
@@ -584,17 +587,25 @@ if(p==='/entry'){if(!await throttle(q,'en:'+u.id,200,36e5))return er('Too many e
  if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
  
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
- await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
+ const ir=await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due).run();
+ if(b.lacc!==undefined&&ir.meta&&ir.meta.last_row_id){const lacc=Math.max(0,Math.floor(+b.lacc||0));   // also record it in my Ledger, linked to this entry
+  if(!lacc||await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first())await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,?)').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc,ir.meta.last_row_id).run()}
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
 
 if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
- if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');
+ if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
  const DR=/^\d{4}-\d\d-\d\d$/,amt=Math.round(+b.amt),d=DR.test(b.date)?b.date:e.d,due=DR.test(b.due)?b.due:null,nt=String(b.note||'').trim().slice(0,60),oth=e.a===u.ph?e.b:e.a;
  if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');if(due&&due<d)return er('Due date cannot be before the entry date.');
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
+ if(!await peerGone(q,oth,u.ph,e.id)){   // other side is on Bright Khata: they must accept first
+  await q.prepare('UPDATE entries SET ereq=? WHERE id=?').bind(JSON.stringify({by:u.ph,amt,d,due,note:nt,ln:b.lnote!==undefined?String(b.lnote||'').trim().slice(0,60):null}),e.id).run();
+  await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to change an entry of '+inr(e.amt)+'.'})})());
+  await lg(q,'user','entry_edit_req',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1,req:1})}
  await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();
+ await q.prepare('UPDATE lentries SET amt=?,d=? WHERE eid=?').bind(amt,d,e.id).run();   // linked Ledger row follows the khata entry
+ if(u.ph===e.a&&b.lnote!==undefined)await q.prepare('UPDATE lentries SET note=? WHERE eid=?').bind(String(b.lnote||'').trim().slice(0,60),e.id).run();
  if(ch.some(c=>c[0]==='due'))await q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id).run();   // a new due date gets its own bell notice
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'edit',u.ph,u.name,amt,JSON.stringify(ch));   // no approval needed: the other side is only informed
  await lg(q,'user','entry_edit',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
@@ -617,12 +628,25 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
  const oth=e.a===u.ph?e.b:e.a;
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
+ if(b.act==='delete'&&e.st==='a'&&e.ereq)return er('An edit request is pending on this entry. Settle it first.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
   else if(e.st==='a'&&!e.del&&await peerGone(q,oth,u.ph,id)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(er){}await x('DELETE FROM entries WHERE id=?',id)}   // other side not joined (or already deleted the party): no approval needed
   else if(e.st==='a'){if(!e.del){await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
  else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
+ else if(b.act==='eacc'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
+  if(!r)await x('UPDATE entries SET ereq=NULL WHERE id=?',id);
+  else{if(r.by===u.ph)return er('The other person has to accept this change.');
+   await x('UPDATE entries SET amt=?,note=?,d=?,due=?,ereq=NULL WHERE id=?',r.amt,r.note||'',r.d,r.due||null,id);
+   if((r.due||null)!==(e.due||null)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(x2){}}
+   await x('UPDATE lentries SET amt=?,d=? WHERE eid=?',r.amt,r.d,id);   // linked Ledger row follows only after accept
+   if(r.by===e.a&&r.ln)await x('UPDATE lentries SET note=? WHERE eid=?',r.ln,id);
+   await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' accepted your change.'})})())}}
+ else if(b.act==='erej'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
+  await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
+  if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' did not accept your change.'})})())}
  else return er('That action is not allowed.');
+ if(b.act==='delete'&&!await q.prepare('SELECT 1 FROM entries WHERE id=?').bind(id).first())await x('DELETE FROM lentries WHERE eid=?',id);   // entry is gone: its linked Ledger row goes too
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
