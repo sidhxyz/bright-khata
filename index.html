@@ -192,7 +192,7 @@ const ADMIN_WA=''; // optional: admin WhatsApp number with country code, e.g. 91
  NEW  POST /forgot {phone}                   -> {ok}   public; records a reset request for the admin (always ok, never reveals if the number exists)
  NEW  POST /admin {key,act}                  -> admin.html only (list / reset / dismiss)
  /sync response may also carry  me:{name,phone,upi}  and, per link,  u: the other person's UPI ID */
-const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=p=>'₹'+(Math.abs(p)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const iso=d=>d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2),tod=()=>iso(new Date());
 const dt=s=>new Date(s+'T00:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
@@ -224,14 +224,15 @@ function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  rows=R('','All khata',ent(l.id).length,khBal(l,''),!V.kh)+khList(l).map(k=>R(k,k,ent(l.id).filter(e=>khN(e)===k).length,khBal(l,k),V.kh===k,1)).join('');
  sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine&&lk(r.link));
-let OP=0,R=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
+let OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
 try{const c=JSON.parse(localStorage.getItem('bk_d'));if(c&&A&&c.u===A.phone){D=c.d;R=c.r}}catch(e){}
 const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='INPUT');
 function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R},R>0);LSY=Date.now();if(!j.same&&!OP){D=j;R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
-function ws(){if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(A.token))}catch(e){return}WS=w;
+function ws(){if(!A||WP||(WS&&WS.readyState<2))return;WP=1;
+ api('/ws/ticket',{}).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
  w.onopen=()=>{WB=1e3;WA=Date.now();sync()};
  w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{if(JSON.parse(e.data).r>R)sync(0,1)}catch(x){}};
- w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB);WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}
+ w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB);WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB);WB=Math.min(WB*2,15e3)}})}
 function bt(b){return b>0?'<b class="ok">'+fmt(b)+'</b><small class="ok">You\'ll get</small>':b<0?'<b class="bad">'+fmt(b)+'</b><small class="bad">You\'ll give</small>':'<b>'+fmt(0)+'</b><small>Settled</small>'}
 /* ===== Date filter ===== */
 const DF=[['all','All time'],['today','Today'],['yest','Yesterday'],['w7','Last 7 days'],['mon','This month'],['lmon','Last month'],['cus','Custom range']];
@@ -618,7 +619,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  legal(b){const v=b.dataset.v;sheet(hd(v==='p'?'Privacy Policy':'Terms and Conditions')+'<div class="legal">'+LEGAL[v]+'</div>')},
  sec(b){if(goOn()&&b.dataset.v==='secpw')return gPwSheet();if(goOn()&&b.dataset.v==='secdel')return gDelSheet();const e=document.getElementById(b.dataset.v);if(e){e.hidden=false;e.scrollIntoView({behavior:'smooth',block:'start'})}},
  upa(b){doUpdate(b,(t,g)=>msg('ue',t,g))},
- pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSub();localStorage.setItem('bk_push','1');if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;alert(e.message||'Could not turn on push alerts.')}})()},poff(b){b.disabled=true;pDrop().then(pUi)},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){if(PSUP())pDrop();A=null;localStorage.removeItem('bk_a');localStorage.removeItem('bk_d');R=0;PC=0;try{WS&&WS.close()}catch(e){}D={links:[],entries:[]};V.pid=0;V.sh=null;$('#ov').hidden=true;$('#ov').innerHTML='';render()},
+ pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSub();localStorage.setItem('bk_push','1');if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;alert(e.message||'Could not turn on push alerts.')}})()},poff(b){b.disabled=true;pDrop().then(pUi)},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token,pd0=PSUP()?pDrop():null;if(tk0)Promise.resolve(pd0).catch(()=>0).then(()=>fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'})).catch(()=>0);A=null;localStorage.removeItem('bk_a');localStorage.removeItem('bk_d');R=0;PC=0;try{WS&&WS.close()}catch(e){}D={links:[],entries:[]};V.pid=0;V.sh=null;$('#ov').hidden=true;$('#ov').innerHTML='';render()},
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
   A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
@@ -935,7 +936,7 @@ function gBtn(n){const el=$('#gbtn');if(!el||el.dataset.g)return;n=n||0;
 addEventListener('load',()=>setTimeout(gBtn,0));
 function gOk(r){A=r;V.tf=0;V.gc=null;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
 async function gCb(r){const c=r&&r.credential;if(!c)return;if(V.sh&&$('#gcb')){gPick(c);return}V.gc=c;V.err='';
- try{const j=await api('/google',{cred:c});if(j.token)return gOk(j);gSheet(j)}catch(e){V.err=e.message;const x=$('#er');if(x)x.textContent=e.message}}
+ try{const j=await api('/google',{cred:c});if(j.token)return gOk(j);if(j.tfa)return gTfaSheet();gSheet(j)}catch(e){V.err=e.message;const x=$('#er');if(x)x.textContent=e.message}}
 function gSheet(j){V.sh={t:'gf'};V.gtf=0;
  sheet(hd('Finish with Google')+'<div class="note">Signed in with Google'+(j.email?' as <b>'+esc(j.email)+'</b>':'')+'. Bright Khata accounts are tied to a mobile number.</div>'
  +'<p style="margin:12px 0 0;color:var(--mute)">Enter your mobile number. If this number already has an account, you will be asked for its password once to link Google.</p>'
@@ -953,6 +954,10 @@ Object.assign(K,{async gfin(b){const ph=($('#gm').value||'').replace(/\D/g,'').s
   if(r.pw){$('#gpw').hidden=false;msg('se','This mobile already has an account. Enter its password to link Google.');$('#gp').focus();b.disabled=false;return}
   if(r.tfa){V.gtf=1;$('#gtw').hidden=false;msg('se','Enter the 6-digit code from Google Authenticator.');$('#gtc').focus();b.disabled=false;return}
   gOk(r)}catch(e){msg('se',e.message);b.disabled=false}}});
+
+function gTfaSheet(){V.sh={t:'gt'};sheet(hd('Two-step check')+'<div class="note">This account has two-step sign in on. Open Google Authenticator and type the current 6-digit code for Bright Khata.</div><label for="gtc2">Google Authenticator code</label><input id="gtc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="gtfa">Continue</button><button class="ghost w" data-k="x">Cancel</button>');setTimeout(()=>{const i=$('#gtc2');if(i)i.focus()},60)}
+Object.assign(K,{async gtfa(b){const c=(($('#gtc2')||{}).value||'').replace(/\D/g,'');if(c.length!==6)return msg('se','Enter the 6-digit code from Google Authenticator.');b.disabled=true;
+ try{const r=await api('/google',{cred:V.gc,code:c});if(r.token)return gOk(r);msg('se','Please try again.');b.disabled=false}catch(e){msg('se',e.message);b.disabled=false}}});
 
 /* Google-only accounts (made with Google, no password yet): sensitive actions ask for a fresh Google check instead of a password */
 function goOn(){return !!(D.me&&D.me.go)}
