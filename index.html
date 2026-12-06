@@ -160,6 +160,7 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 /* install + push prompts (static, so they are styled inside the installed app too) */
 #inst{position:fixed;inset:0;z-index:40;background:rgba(20,23,59,.5);display:flex;align-items:center;justify-content:center;padding:20px}#inst .c{background:#fff;width:100%;max-width:380px;border-radius:26px;padding:26px 22px 22px;text-align:center;box-shadow:0 20px 50px rgba(20,23,59,.35)}#inst .ic{width:64px;height:64px;margin:0 auto 12px;border-radius:18px;background:linear-gradient(145deg,#2a4d82,#142a4d);color:#fff;display:grid;place-items:center;font:800 30px system-ui}#inst h2{margin:0 0 6px;font-size:21px}#inst p{margin:0;color:var(--mute);font-size:14.5px;line-height:1.5}#inst button{width:100%;min-height:50px;border-radius:14px;margin-top:12px;font-size:15.5px}#inst .go{background:var(--ok);color:#fff;margin-top:20px}#inst .no{background:#fff;border:1.5px solid var(--line);color:var(--ink)}#inst .how{background:var(--tint);border-radius:12px;padding:10px 12px;margin-top:14px;font-weight:600;font-size:13.5px;color:var(--ink);text-align:left}
 #fup{position:fixed;inset:0;z-index:45;background:rgba(20,23,59,.5);display:flex;align-items:center;justify-content:center;padding:20px}#fup .c{background:#fff;width:100%;max-width:380px;border-radius:26px;padding:26px 22px 22px;text-align:center;box-shadow:0 20px 50px rgba(20,23,59,.35)}#fup .ic{width:64px;height:64px;margin:0 auto 12px;border-radius:18px;background:linear-gradient(145deg,#2a4d82,#142a4d);color:#fff;display:grid;place-items:center;font:800 30px system-ui}#fup h2{margin:0 0 6px;font-size:21px}#fup p{margin:0;color:var(--mute);font-size:14.5px;line-height:1.5}#fup button{width:100%;min-height:50px;border-radius:14px;margin-top:12px;font-size:15.5px}#fup .go{background:var(--ok);color:#fff;margin-top:20px}#fup .no{background:#fff;border:1.5px solid var(--line);color:var(--ink)}#fup .how{background:var(--tint);border-radius:12px;padding:10px 12px;margin-top:14px;font-weight:600;font-size:13.5px;color:var(--ink);text-align:left}
+#inst .sp{width:44px;height:44px;margin:20px auto 6px;border:4px solid var(--line);border-top-color:var(--pri);border-radius:50%;animation:instspin .8s linear infinite}@keyframes instspin{to{transform:rotate(360deg)}}#inst .ic.okk{background:var(--ok);animation:instpop .35s ease-out}@keyframes instpop{0%{transform:scale(.6);opacity:.4}100%{transform:scale(1);opacity:1}}@media (prefers-reduced-motion:reduce){#inst .sp,#inst .ic.okk{animation-duration:2s}}
 /* rounded bottom navigation bar */
 .nav{border-radius:20px 20px 0 0}
 .btnrow .so{margin:0}
@@ -806,17 +807,19 @@ function updWatch(reg){
  let lc=0;const chk=()=>{const n=Date.now();if(n-lc<18e5)return;lc=n;reg.update().catch(()=>{});chkBuild();chkForce()};   // update check at most once in 30 minutes (it downloads index.html each time)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)chk()});addEventListener('online',chk);addEventListener('focus',chk);setTimeout(chk,1500)}
 (function(){
- let P=window.__bip||null,M=null,W=0,DIS=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+ let P=window.__bip||null,M=null,W=0,DIS=0,IN=0,IT=0;const st=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
  if(st())return;
- const close=()=>{if(M){M.remove();M=null}W=0},idle=()=>{const g=$('#ig');if(g){g.disabled=false;g.textContent='Install app'}};
+ const close=()=>{clearTimeout(IT);IN=0;if(M){M.remove();M=null}W=0},idle=()=>{const g=$('#ig');if(g){g.disabled=false;g.textContent='Install app'}};
  const how=()=>{idle();const h=$('#ih');if(h)h.innerHTML='<div class="how">'+(ios?'Tap the Share button, then choose <b>Add to Home Screen</b>.':'Open your browser menu (⋮), then tap <b>Install app</b> or <b>Add to Home screen</b>.')+'</div>'};
- const go=async()=>{if(!P)return;const e=P;P=null;window.__bip=null;W=0;try{e.prompt();const r=await e.userChoice;if(r&&r.outcome==='accepted')close();else idle()}catch(x){idle()}};
+ const busy=()=>{if(!M)return;IN=1;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic">₹</div><h2>Installing...</h2><p>Bright Khata is being added to your home screen. Please wait.</p><div class="sp" role="status" aria-label="Installing"></div>';clearTimeout(IT);IT=setTimeout(close,12e4)},   // spinner stays until the browser says the app is installed (safety stop after 2 minutes)
+ done=()=>{if(!M){return}clearTimeout(IT);IN=0;const c=M.querySelector('.c');if(c)c.innerHTML='<div class="ic okk">✓</div><h2>Installed ✓</h2><p>Open Bright Khata from your home screen.</p>';setTimeout(close,1100)};
+ const go=async()=>{if(!P)return;const e=P;P=null;window.__bip=null;W=0;try{e.prompt();const r=await e.userChoice;if(r&&r.outcome==='accepted'){if(M&&!M.querySelector('.okk'))busy()}else idle()}catch(x){idle()}};   // Install tapped in the browser dialog -> keep showing Installing; Cancel there -> back to normal
  const show=()=>{if(M||DIS||st())return;M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
   M.innerHTML='<div class="c"><div class="ic">₹</div><h2>Install Bright Khata</h2><p>Add it to your home screen to open it like an app, even without internet.</p><div id="ih"></div><button class="go" id="ig">Install app</button><button class="no" id="in">Not now</button></div>';document.body.appendChild(M);
-  $('#in').onclick=()=>{DIS=1;close()};M.onclick=e=>{if(e.target===M){DIS=1;close()}};
+  $('#in').onclick=()=>{DIS=1;close()};M.onclick=e=>{if(e.target===M&&!IN){DIS=1;close()}};
   $('#ig').onclick=()=>{if(P)return go();if(ios)return how();const g=$('#ig');g.disabled=true;g.textContent='Getting ready...';W=1;setTimeout(()=>{if(W&&!P){W=0;how()}},3000)}};
  addEventListener('beforeinstallprompt',e=>{e.preventDefault();P=e;if(M){if(W)go()}else show()});
- addEventListener('appinstalled',()=>{P=null;close()});
+ addEventListener('appinstalled',()=>{P=null;if(M)done();else close()});
  show();
 })();
 /* ===== Push prompt: asked once after the install prompt is done (or dismissed) ===== */
