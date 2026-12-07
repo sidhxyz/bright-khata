@@ -172,6 +172,7 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .kmenu>button.mrow{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;margin:0;padding:6px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:var(--ink);text-align:left;font-size:15px}.kmenu>button.mrow .mi{flex:none;width:36px;height:36px;border-radius:11px;background:var(--tint);color:var(--pri);display:grid;place-items:center}.kmenu>button.mrow .mi svg{width:18px;height:18px}.kmenu>button.mrow .ml{flex:1;font-weight:600}.kmenu>button.mrow .ch{color:var(--mute);font-size:20px;line-height:1}.kmenu>button.mrow.mdel .mi{background:var(--badbg);color:var(--bad)}.kmenu>button.mrow.mdel .ml{color:var(--bad)}
 .pq{display:flex;gap:8px;margin:10px 0 0}.pq button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;margin:0;padding:6px 2px;font-size:12px;font-weight:700;white-space:nowrap}.pq button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.pq svg{width:20px;height:20px;flex:none}.pq .dl{background:var(--badbg);color:var(--bad)}#pactbox:empty{display:none}#pactbox .pact{margin-top:0}
 .cons{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;font-size:13.5px;line-height:1.5}.cons input{width:auto;min-height:0;margin-top:4px;flex:none}.cons .lnk{min-height:0;padding:0;font-size:13.5px}.legal{font-size:14px;line-height:1.6}.legal h3{font-size:15px;margin:18px 0 6px;color:var(--ink)}.legal p{margin:0 0 10px;color:var(--ink)}
+.qk{display:flex;gap:8px;margin:12px 0 4px}.qk input{flex:1;min-width:0;min-height:42px}.qk button{flex:none;min-height:42px}.qh{margin:12px 0 10px;color:var(--mute)}.qh b{color:var(--ink)}#qd label{margin-top:12px}#qd .w{margin-top:8px}
 </style></head>
 <body><div id="app"></div><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
@@ -199,6 +200,98 @@ const iso=d=>d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.get
 const dt=s=>new Date(s+'T00:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
 const ic=p=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>';
 const ICO={book:ic('<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M8 8h7M8 12h7"/>'),led:ic('<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>'),bell:ic('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),cal:ic('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),more:ic('<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>'),pdf:ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 12v6M9 15l3 3 3-3"/>'),up:ic('<path d="M7 17L17 7M8 7h9v9"/>'),dn:ic('<path d="M17 7L7 17M16 17H7V8"/>'),flt:ic('<path d="M3 5h18l-7 8v6l-4 2v-8z"/>'),srt:ic('<path d="M7 4v16M3 8l4-4 4 4"/><path d="M17 20V4M13 16l4 4 4-4"/>'),wa:ic('<path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20.5l1.7-5.2A8.5 8.5 0 1 1 21 11.5z"/>'),bank:ic('<path d="M3 9l9-5 9 5z"/><path d="M5 12v6M9.5 12v6M14.5 12v6M19 12v6M3 21h18"/>'),card:ic('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6.5 15h3.5"/>'),cash:ic('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.6"/><path d="M6 12h.01M18 12h.01"/>'),chart:ic('<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>')};
+/* Quick entry: reads a typed sentence (Hinglish or English) and fills the entry form. Rule based, runs on the phone, no AI and no network. */
+const QIC=ic('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'),
+QKI='<div class="qk"><input id="eq" maxlength="120" autocomplete="off" enterkeyhint="go" placeholder="Quick type: 500 diye kal chai ke" aria-label="Quick type"><button type="button" data-k="qk">Fill</button></div>',
+QP=(()=>{
+ const S=s=>new Set(s.split(' ')),has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k),
+ MON={january:0,jan:0,february:1,feb:1,march:2,mar:2,april:3,apr:3,may:4,june:5,jun:5,july:6,jul:6,august:7,aug:7,september:8,sept:8,sep:8,october:9,oct:9,november:10,nov:10,december:11,dec:11},
+ WD={sunday:0,monday:1,tuesday:2,wednesday:3,thursday:4,friday:5,saturday:6,ravivar:0,somvar:1,mangalvar:2,budhvar:3,guruvar:4,veervar:4,shukravar:5,shanivar:6},
+ GIVE=S('diye diya diyo diyaa dediye dediya dedia bheje bheja bhej gave give lent lend sent दिए दिये दिया'),
+ GOT=S('liye liya liyo liyaa le mile mila mili aaye aaya aayi received receive got borrowed collected recd लिया मिले मिला आए आया'),
+ ME=S('me mujhe mujhko muje mereko humko hamein hume mere'),
+ DUEB=S('due by till until before tak tk deadline'),
+ DUEA=S('tak tk due wapas return dega dunga degi dena dene chukana chukayega by'),
+ STOP=S('ko se ne ka ki ke k me mein par pe rs rupees rupaye rupay rupya inr ₹ udhar hai hain tha the thi ho to from of a an for on and aur bhi ji ne ने को से का की के में पर'),
+ UNIT={din:1,dino:1,days:1,day:1,दिन:1,hafte:7,hafta:7,week:7,weeks:7,mahine:30,mahina:30,month:30,months:30},
+ AM=/^(₹|rs\.?|inr)?(\d[\d,]*(?:\.\d+)?)(k|hazar|hazaar|hajar|thousand|lakh|lakhs|lac|lacs|cr|crore|sau|hundred)?(rs|rupees|rupaye|inr|₹)?$/i,
+ MUL=w=>/^(k|hazar|hazaar|hajar|thousand)$/.test(w)?1e3:/^(lakh|lakhs|lac|lacs)$/.test(w)?1e5:/^(cr|crore)$/.test(w)?1e7:/^(sau|hundred)$/.test(w)?100:0,
+ CUR=/^(rs|rs\.|rupees|rupaye|rupay|rupya|inr|₹)$/,
+ clean=w=>w.replace(/^[("'\[]+/,'').replace(/[.,;:!?)"'\]]+$/,'').replace(/\/-$/,''),
+ addD=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n),
+ ed1=(a,b)=>{if(a===b)return true;if(Math.abs(a.length-b.length)>1)return false;let i=0,j=0,e=0;while(i<a.length&&j<b.length){if(a[i]===b[j]){i++;j++;continue}if(++e>1)return false;if(a.length>b.length)i++;else if(a.length<b.length)j++;else{i++;j++}}return e+(a.length-i)+(b.length-j)<=1};
+ DUEB.forEach(w=>STOP.add(w));DUEA.forEach(w=>STOP.add(w));
+ function parse(raw,parties,fb,now){
+  const T0=(d=>new Date(d.getFullYear(),d.getMonth(),d.getDate()))(now||new Date()),
+  tk=String(raw||'').trim().split(/\s+/).map(clean).filter(Boolean),lw=tk.map(w=>w.toLowerCase()),n=tk.length,use=new Array(n).fill(''),
+  r={amt:0,dir:null,date:'',due:'',note:'',party:null,cands:[]};
+  const ymd=(d,m,y,due)=>{const mk=(yy)=>{const x=new Date(yy,m,d);return x.getMonth()===m&&x.getDate()===d?x:null};
+   if(y)return mk(y);let x=mk(T0.getFullYear());if(!x)return null;
+   if(due&&x<T0)x=mk(T0.getFullYear()+1);else if(!due&&x>addD(T0,7))x=mk(T0.getFullYear()-1);return x},
+  dctx=(i,j)=>{for(let k=Math.max(0,i-2);k<i;k++)if(DUEB.has(lw[k]))return 1;for(let k=j+1;k<Math.min(n,j+4);k++)if(DUEA.has(lw[k]))return 1;return 0},
+  put=(d,due,i,j)=>{if(!d)return;for(let k=i;k<=j;k++)use[k]='d';const s=iso(d);if(due){if(!r.due)r.due=s}else if(!r.date)r.date=s;else if(!r.due&&s>r.date)r.due=s};
+  /* "ke liye" means "for", not "got" */
+  for(let i=0;i<n-1;i++)if(/^(ke|k|ki|ka|के)$/.test(lw[i])&&/^(liye|lie|लिए|लिये)$/.test(lw[i+1]))use[i]=use[i+1]='f';
+  /* dates */
+  for(let i=0;i<n;i++){if(use[i])continue;const w=lw[i];let m;
+   if(w==='aaj'||w==='today'||w==='aj'||w==='आज'){put(T0,0,i,i);continue}
+   if(w==='yesterday'){put(addD(T0,-1),0,i,i);continue}
+   if(w==='tomorrow'||w==='tmrw'||w==='tomorow'){put(addD(T0,1),1,i,i);continue}
+   if(w==='kal'||w==='kl'||w==='कल'){const d=dctx(i,i);put(addD(T0,d?1:-1),d,i,i);continue}
+   if(w==='parso'||w==='parson'||w==='parsoon'||w==='परसों'){const d=dctx(i,i);put(addD(T0,d?2:-2),d,i,i);continue}
+   if(has(WD,w)){const d=dctx(i,i),t=WD[w];put(addD(T0,d?((t-T0.getDay()+7)%7||7):-((T0.getDay()-t+7)%7||7)),d,i,i);continue}
+   if((w==='next'||w==='agle'||w==='agla'||w==='अगले')&&i+1<n&&has(UNIT,lw[i+1])&&UNIT[lw[i+1]]>1){put(addD(T0,UNIT[lw[i+1]]),1,i,i+1);continue}
+   if((m=w.match(/^(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{2,4}))?$/))||(m=w.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/))){const y=m[3]?(m[3].length===2?2000+(+m[3]):+m[3]):0;put(ymd(+m[1],+m[2]-1,y,dctx(i,i)),dctx(i,i),i,i);continue}
+   if(/^\d{1,2}(st|nd|rd|th)?$/.test(w)&&i+1<n&&!use[i+1]&&has(MON,lw[i+1])){let j=i+1,y=0;if(j+1<n&&/^\d{4}$/.test(lw[j+1])){y=+lw[j+1];j++}const d=dctx(i,j);put(ymd(parseInt(w,10),MON[lw[i+1]],y,d),d,i,j);continue}
+   if(has(MON,w)&&i+1<n&&!use[i+1]&&/^\d{1,2}(st|nd|rd|th)?$/.test(lw[i+1])){let j=i+1,y=0;if(j+1<n&&/^\d{4}$/.test(lw[j+1])){y=+lw[j+1];j++}const d=dctx(i,j);put(ymd(parseInt(lw[i+1],10),MON[w],y,d),d,i,j);continue}
+   if(/^\d{1,3}$/.test(w)&&i+1<n&&has(UNIT,lw[i+1])){const N=+w*UNIT[lw[i+1]],a=lw[i+2]||'',s=i>0&&lw[i-1]==='in'?i-1:i;
+    if(/^(baad|bad|later|me|mein|tak|tk)$/.test(a)){put(addD(T0,N),1,s,i+2);continue}
+    if(/^(pehle|pahle|ago)$/.test(a)){put(addD(T0,-N),0,s,i+2);continue}
+    if(s<i){put(addD(T0,N),1,s,i+1);continue}}
+  }
+  /* amount */
+  const cand=[];
+  for(let i=0;i<n;i++){if(use[i])continue;const m=lw[i].match(AM);if(!m)continue;let v=parseFloat(m[2].replace(/,/g,''));if(!(v>0))continue;
+   let mul=m[3]?MUL(m[3]):0,e=i,sc=(m[1]||m[4])?3:0;
+   if(!m[3]&&i+1<n&&!use[i+1]&&MUL(lw[i+1])){mul=MUL(lw[i+1]);e=i+1}
+   if(!mul&&m[2].replace(/\D/g,'').length>=10)continue;
+   if(e+1<n&&!use[e+1]&&CUR.test(lw[e+1])){sc+=3;e=e+1}
+   if(i>0&&!use[i-1]&&CUR.test(lw[i-1]))sc+=3;
+   if(mul)sc+=1;cand.push({v:Math.round(v*(mul||1)*100)/100,sc,i,e})}
+  cand.sort((a,b)=>b.sc-a.sc||b.v-a.v);
+  if(cand.length){const c=cand[0];r.amt=c.v;for(let k=c.i;k<=c.e;k++)use[k]='a'}
+  /* direction */
+  let g=0,rc=0,flip=0;
+  for(let i=0;i<n;i++){if(use[i])continue;const w=lw[i];
+   if(w==='ne'||w==='ने'){flip=1;use[i]='n';continue}
+   if(GIVE.has(w)){use[i]='v';let me=0;for(let k=i+1;k<=i+2&&k<n;k++)if(ME.has(lw[k])){me=1;use[k]='v'}me?rc++:g++}
+   else if(GOT.has(w)){use[i]='v';rc++}}
+  if(g&&!rc)r.dir='g';else if(rc&&!g)r.dir='r';
+  if(flip&&r.dir)r.dir=r.dir==='g'?'r':'g';
+  /* party */
+  if(parties&&parties.length){
+   const wd=lw.map((w,i)=>use[i]||STOP.has(w)||!/^[\p{L}\p{M}]{2,}$/u.test(w)?'':w),res=[];
+   parties.forEach(p=>{let sc=0;const hit=[],nw=String(p.n||p.rn||'').toLowerCase().split(/[\s.]+/).filter(x=>x.length>=2);
+    for(let i=0;i<n;i++){const w=wd[i];if(w){for(const x of nw){if(w===x){sc+=3;hit.push(i);break}if((w.length>=3&&x.startsWith(w))||(x.length>=3&&w.startsWith(x))||(w.length>=4&&x.length>=4&&ed1(w,x))){sc+=2;hit.push(i);break}}}
+     const d=tk[i].replace(/\D/g,'');if(d.length>=10&&p.ph&&d.slice(-10)===p.ph&&!use[i]){sc+=10;hit.push(i)}}
+    if(sc>=2)res.push({p,sc,hit})});
+   res.sort((a,b)=>b.sc-a.sc);
+   if(res.length){const top=res.filter(x=>x.sc===res[0].sc),f=fb&&top.find(x=>x.p.id===fb.id);
+    if(top.length===1||f){const t=f||top[0];r.party=t.p;t.hit.forEach(k=>{if(!use[k])use[k]='p'})}else r.cands=top.slice(0,5).map(x=>x.p)}
+   else if(fb)r.party=fb}
+  else if(fb)r.party=fb;
+  /* note: whatever is left */
+  r.note=tk.filter((w,i)=>!use[i]&&!STOP.has(lw[i])).join(' ');
+  r.note=(r.note.charAt(0).toUpperCase()+r.note.slice(1)).slice(0,60);
+  if(r.due&&r.due<(r.date||iso(T0)))r.due='';
+  return r}
+ return{parse}})();
+function qFill(p){const s=(i,v)=>{const e=$(i);if(e)e.value=v};s('#ea',String(p.amt));if(p.note)s('#en',p.note);if(p.date)s('#ed',p.date);if(p.due)s('#edd',p.due);if(V.sh&&V.sh.t==='e'&&p.dir&&V.sh.dir!==p.dir)K[p.dir==='g'?'dg':'dr']()}
+function qRun(p){const d=$('#qd');if(d)d.innerHTML='';msg('se','');
+ if(!p.party){if(p.cands.length&&d){d.innerHTML='<label>Which party?</label>'+p.cands.map(l=>'<button class="ghost w" data-k="qp" data-id="'+l.id+'">'+esc(nm(l))+'</button>').join('');return}return msg('se','Party not found. Check the spelling or add the party first.')}
+ if(!(p.amt>0))return msg('se','Amount not found. Add a number like 500 or 2k.');
+ if(!p.dir){V.qp=p;if(d)d.innerHTML='<label>Did you give or get?</label><div class="seg sp"><button class="g" data-k="qdr" data-v="g">You gave</button><button class="r" data-k="qdr" data-v="r">You got</button></div>';return}
+ const l=p.party;if(V.pid!==l.id)K.open({dataset:{id:String(l.id)}});entrySheet(p.dir);qFill(p)}
 let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem('bk_tab');return t==='l'||t==='a'||t==='s'?t:'k'}catch(e){return'k'}})(),lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}},PC=0,RG=false;try{A=JSON.parse(localStorage.getItem('bk_a'))}catch(e){}
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
 async function api(p,b,q){if(!q)spin(1);try{return await api0(p,b)}finally{if(!q)spin(0)}}   // q=true: background call, no spinner
@@ -275,7 +368,7 @@ const markSeen=l=>{if(!l)return;const m=seenMap();m[l.ph]=maxId(l);try{localStor
 let NEWV=0;
 function home(){let g=0,o=0;D.links.forEach(l=>{const b=bal(l.id);b>0?g+=b:o-=b});const q=V.q.trim().toLowerCase(),RQ=reqs(),L=D.links.filter(l=>(!q||nm(l).toLowerCase().includes(q)||l.ph.includes(q))&&(V.lf==='all'||(V.lf==='get'?bal(l.id)>0:V.lf==='give'?bal(l.id)<0:V.lf==='new'?!l.rn:V.lf==='stale'?staleP(l):bal(l.id)===0))),act=e=>Math.max(0,...ent(e.id).map(x=>x.id)),ab=e=>Math.abs(bal(e.id));L.sort(V.ls==='pending'?(a,b)=>pendCount(b)-pendCount(a)||act(b)-act(a):V.ls==='high'?(a,b)=>ab(b)-ab(a)||act(b)-act(a):V.ls==='name'?(a,b)=>nm(a).localeCompare(nm(b)):(a,b)=>act(b)-act(a));const fa=V.lf!=='all'||V.ls!=='recent';
  return '<div class="sum"><span class="sun"></span><small>Net '+(g>=o?'to get':'to give')+'</small><b>'+fmt(g-o)+'</b><div class="strip"><div class="box okb"><small>You\'ll get</small><b>'+fmt(g)+'</b></div><div class="box badb"><small>You\'ll give</small><b>'+fmt(o)+'</b></div></div></div>'+
- '<div class="sr"><input id="q" type="search" name="s_q" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile" value="'+esc(V.q)+'"><button class="ib'+(V.lf!=='all'?' on':'')+'" data-k="lfs" data-p="f" aria-label="Filter">'+ICO.flt+(V.lf!=='all'?'<i class="dot"></i>':'')+'</button><button class="ib'+(V.ls!=='recent'?' on':'')+'" data-k="lfs" data-p="s" aria-label="Sort">'+ICO.srt+(V.ls!=='recent'?'<i class="dot"></i>':'')+'</button></div>'+
+ '<div class="sr"><input id="q" type="search" name="s_q" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile" value="'+esc(V.q)+'"><button class="ib" data-k="qe" aria-label="Quick entry">'+QIC+'</button><button class="ib'+(V.lf!=='all'?' on':'')+'" data-k="lfs" data-p="f" aria-label="Filter">'+ICO.flt+(V.lf!=='all'?'<i class="dot"></i>':'')+'</button><button class="ib'+(V.ls!=='recent'?' on':'')+'" data-k="lfs" data-p="s" aria-label="Sort">'+ICO.srt+(V.ls!=='recent'?'<i class="dot"></i>':'')+'</button></div>'+
  '<!--S-->'+(L.length?'<div class="list">'+L.map(l=>{const rq=RQ.filter(e=>e.link===l.id).length;return '<div class="row tap'+(pendCount(l)?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pendCount(l)?' <span class="chip rd">New</span>':'')+'</small></div><div class="r">'+bt(bal(l.id))+'</div></div>'}).join('')+'</div>':'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">+ Add party</button>'}
 const byDate=(x,y)=>x.d<y.d?1:x.d>y.d?-1:y.id-x.id;
 const pm=e=>{const q=(V.pq||'').trim().toLowerCase().replace(/,/g,'');if(!q)return true;const a=String(e.amt/100),w=e.dir==='g'?'you gave gave given out':'you got got received in';return (e.note||'').toLowerCase().includes(q)||a.includes(q)||a.replace(/\.0+$/,'').includes(q)||dt(e.d).toLowerCase().includes(q)||String(e.d).includes(q)||w.includes(q)};
@@ -320,7 +413,7 @@ async function plook(m){const S=V.sh,pr=$('#pr'),btn=$('#psb');S.found=null;btn.
  if(r.found){S.found=1;pr.innerHTML='<div class="pr"><span class="av">'+esc(String(r.name).slice(0,2).toUpperCase())+'</span><div><b>'+esc(r.name)+'</b><small>On Bright Khata</small></div></div>';btn.textContent='Add party'}
  else{S.found=0;pr.innerHTML='<label for="pn">Name</label><input id="pn" maxlength="40" placeholder="Enter their name" autocomplete="off"><div class="note">Not on Bright Khata yet. They will see your entries when they sign up with this number.</div>';btn.textContent='Save party';setTimeout(()=>{const n=$('#pn');if(n)n.focus()},50)}
  btn.disabled=false}
-function entrySheet(d,x){const lac=LG().accts,ldv=lac.some(x=>x.id===V.la)||V.la===0?V.la:(lac.length?lac[0].id:0);V.sh={t:'e',dir:d,acc:ldv,an:''};const l=lk(V.pid);sheet(hd('New Khatabook entry')+ekField(l)+'<div class="seg sp"><button class="g '+(d==='g'?'on':'')+'" data-k="dg">You gave</button><button class="r '+(d==='r'?'on':'')+'" data-k="dr">You got</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" min="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><div id="lgbox"><label id="lal">'+(d==='g'?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="es">Save entry</button>')}
+function entrySheet(d,x){const lac=LG().accts,ldv=lac.some(x=>x.id===V.la)||V.la===0?V.la:(lac.length?lac[0].id:0);V.sh={t:'e',dir:d,acc:ldv,an:''};const l=lk(V.pid);sheet(hd('New Khatabook entry')+ekField(l)+QKI+'<div class="seg sp"><button class="g '+(d==='g'?'on':'')+'" data-k="dg">You gave</button><button class="r '+(d==='r'?'on':'')+'" data-k="dr">You got</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" min="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><div id="lgbox"><label id="lal">'+(d==='g'?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="es">Save entry</button>')}
 const ACR=['HDFC','ICICI','IDFC','HSBC','PNB','SBI','RBL','UPI','BOB','IDBI','AU','SC','BOI','CBI'],
 tc=n=>String(n||'').replace(/\S+/g,w=>ACR.indexOf(w.toUpperCase())>=0?w.toUpperCase():w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()),
 acTag=n=>' · '+esc(tc(n));
@@ -611,7 +704,12 @@ function pAct(){
  const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Push alerts are off for this device.';
  const btns=on?'':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
-const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
+const K={qe(){V.sh={t:'q'};sheet(hd('Quick entry')+'<p class="qh">Type it the way you say it, for example <b>Amit ko 500 diye kal chai ke</b></p><input id="qi" maxlength="120" autocomplete="off" enterkeyhint="go" placeholder="Party, amount, diye or liye, date, note" aria-label="Quick entry"><div class="err" id="se" role="alert"></div><div id="qd"></div><button class="pri w" data-k="qf">Fill entry</button><small class="hint" style="display:block;margin-top:8px">Read on your phone only. Nothing is saved until you press Save entry.</small>')},
+qf(){const v=(($('#qi')||{}).value||'').trim();if(!v)return msg('se','Type an entry first.');V.qr=v;qRun(QP.parse(v,D.links,V.pid&&lk(V.pid)||null))},
+qp(b){const l=lk(+b.dataset.id);if(l)qRun(QP.parse(V.qr,[l],l))},
+qdr(b){const p=V.qp;if(!p)return;p.dir=b.dataset.v;qRun(p)},
+qk(){const l=lk(V.pid),v=(($('#eq')||{}).value||'').trim();if(!l||!v)return;const p=QP.parse(v,[l],l);if(!(p.amt>0))return msg('se','Amount not found. Add a number like 500 or 2k.');qFill(p)},
+ async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
   sheet(hd('Turn on 2FA')+'<p style="margin:12px 0 0;color:var(--mute)">1. Tap <b>Open Google Authenticator</b>. If it does not open, install the app, then in it choose <b>Enter a setup key</b> and type the key below (Time based).</p><div class="tpc"><small>Setup key</small><b style="font-size:17px;letter-spacing:2px;word-break:break-all">'+esc(r.secret.match(/.{1,4}/g).join(' '))+'</b><button type="button" class="ghost" data-k="tfk">Copy key</button></div><button class="ghost w" data-k="tfo">Open Google Authenticator</button><p style="margin:12px 0 0;color:var(--mute)">2. Type the 6-digit code the app shows, and '+(goOn()?'confirm with Google':'your password')+'.</p><label for="tfc2">6-digit code</label><input id="tfc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code">'+proofHtml('tfp')+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="tfc">Turn on 2FA</button><button class="ghost w" data-k="x">Cancel</button>');if(goOn())setTimeout(()=>gBtnX(0),0)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  tfo(){if(V.tfu)location.href=V.tfu},
  async tfk(){try{await navigator.clipboard.writeText(V.tfk||'');msg('se','Key copied.',1)}catch(e){prompt('Copy this setup key',V.tfk||'')}},
@@ -735,7 +833,7 @@ lfs:lfSheet,asr:asSheet,aso(b){V.as=b.dataset.v;shut()},lff(b){V.lf=b.dataset.v;
  async pdfs(){if(V.pdf&&!(await shareP(V.pdf)))alert('Sharing is not available here. Use Download instead.')},pdfd(){if(V.pdf)dl(V.pdf)},pdfo(){if(V.pdf){const u=URL.createObjectURL(V.pdf.blob);open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),6e4)}}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&K[b.dataset.k])K[b.dataset.k](b);else if(e.target.id==='ov')shut()});
 const inp=e=>e.target.closest&&e.target.closest('input,textarea');document.addEventListener('contextmenu',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('copy',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('cut',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('dragstart',e=>e.preventDefault());
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.closest&&e.target.closest('.au')&&e.target.tagName==='INPUT'){const g=$('[data-k=auth]');if(g&&!g.disabled)K.auth(g)}if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target&&(e.target.id==='qi'||e.target.id==='eq')){e.preventDefault();K[e.target.id==='qi'?'qf':'qk']();return}if(e.key==='Enter'&&e.target.closest&&e.target.closest('.au')&&e.target.tagName==='INPUT'){const g=$('[data-k=auth]');if(g&&!g.disabled)K.auth(g)}if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
 document.addEventListener('input',e=>{if(e.target.id==='pm'&&V.sh&&V.sh.t==='p'){const m=e.target.value.replace(/\D/g,'').slice(0,10);if(e.target.value!==m)e.target.value=m;if(m.length===10)plook(m);else{V.sh.found=null;$('#pr').innerHTML='';msg('se','');const b=$('#psb');b.disabled=true;b.textContent='Save party'}return}if(e.target.id==='q'||e.target.id==='lq'||e.target.id==='aq'){const id=e.target.id;V[id]=e.target.value;clearTimeout(window.__qt);window.__qt=setTimeout(()=>{const el=$('#'+id),p=el?el.selectionStart:0;render();const q=$('#'+id);if(q){q.focus();q.setSelectionRange(p,p)}},90)}});
 setInterval(()=>{if(WS&&WS.readyState===1)Date.now()-WA>7e4?WS.close():WS.send('ping')},25000);
 const wo=()=>WS&&WS.readyState===1,lp=()=>{if(!document.hidden&&Date.now()-LSY>(wo()?3e5:15e3))sync();setTimeout(lp,wo()?3e4:8e3)};setTimeout(lp,8e3);
@@ -755,7 +853,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.37';
+const BUILD='1.1.1.38';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
