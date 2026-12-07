@@ -230,7 +230,7 @@ try{const c=JSON.parse(localStorage.getItem('bk_d'));if(c&&A&&c.u===A.phone){D=c
 const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='INPUT');
 function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R},R>0);LSY=Date.now();if(!j.same&&!OP){D=j;R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
 function ws(){if(!A||WP||(WS&&WS.readyState<2))return;WP=1;
- api('/ws/ticket',{}).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
+ api('/ws/ticket',{},true).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
  w.onopen=()=>{WB=1e3;WA=Date.now();sync()};
  w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{if(JSON.parse(e.data).r>R)sync(0,1)}catch(x){}};
  w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB);WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB);WB=Math.min(WB*2,15e3)}})}
