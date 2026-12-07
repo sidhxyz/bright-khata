@@ -250,9 +250,16 @@ const tfaGate=async(env,q,u,b)=>{const raw0=String(b.code||'').trim();if(!raw0)r
  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run();return{ok:1}};
 
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
+// flood guard: counts every request per IP in memory (free, touches no database). Generous on purpose: many phones on one mobile network share a single IP.
+const FL=new Map(),FLMAX=300,FLWIN=6e4;
+const flood=ip=>{const now=Date.now();let f=FL.get(ip);if(!f||now-f[1]>FLWIN){if(FL.size>5e3)FL.clear();f=[0,now];FL.set(ip,f)}return ++f[0]>FLMAX};
 const main=async(req,env,ctx)=>{WCTX=ctx;
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
+{const ip=req.headers.get('cf-connecting-ip')||'?';   // runs before any database work, so a flood costs almost nothing
+ if(String(env.BLOCKED_IPS||'').split(',').map(x=>x.trim()).filter(Boolean).includes(ip))return er('Blocked.',403);   // BLOCKED_IPS: optional, comma separated, set in Worker variables
+ if(flood(ip))return er('Too many requests. Please wait a minute and try again.',429);
+ if(+(req.headers.get('content-length')||0)>262144)return er('Request too large.',413)}
 await init(q,env);
 if(p==='/ws'){const w=(await q.prepare('DELETE FROM wst WHERE h=? AND exp>? RETURNING uid').bind(await th(url.searchParams.get('t')||''),Date.now()).all()).results[0];   // a ticket works once, for 60 seconds
  const u=w&&await q.prepare('SELECT id FROM users WHERE id=? AND dis=0').bind(w.uid).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
@@ -288,6 +295,8 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  if(!name)return er('Enter your name.');if(pw&&pw.length<6)return er('Password must be at least 6 characters.');   // the password is optional here: a Google account has none until it sets one
  if(!b.consent||b.consent.age!==1||b.consent.terms!==1)return er('Please confirm you are 18 or older and agree to the Terms and Privacy Policy.',400);
  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID();
+ {const sip='su:'+(req.headers.get('cf-connecting-ip')||'?');   // fake-account guard: only counts when an account is really about to be created
+  if(!await throttle(q,sip,+env.SIGNUP_IP_DAY||10,864e5)||!await throttle(q,'su:all',+env.SIGNUP_HOUR||100,36e5)){await lg(q,'user','signup_blocked',ph);return er('Too many new accounts right now. Please try again later.',429)}}
  await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem,gonly) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw||crypto.randomUUID()+crypto.randomUUID(),salt),await th(tok),Date.now(),Date.now(),g.sub,g.email,1).run();
  await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
@@ -645,7 +654,7 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
-async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error: '+String(e&&e.message||e).slice(0,140)}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
+async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
  return new Response(res.body,{status:res.status,headers:h})}};
