@@ -168,7 +168,8 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS sess(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,dev TEXT)",   // signed-in devices (token hash)
 "CREATE INDEX IF NOT EXISTS sess_uid ON sess(uid)",
 "CREATE TABLE IF NOT EXISTS wst(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,exp INTEGER NOT NULL)"];   // one-time 60-second tickets for the live (websocket) connection   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-const MIGV='22';   // bump this whenever you add a line to MIG
+MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN tpx INTEGER NOT NULL DEFAULT 0');   // admin temporary password (hash) and its expiry, only for linking Google
+const MIGV='23';   // bump this whenever you add a line to MIG
 let ready=0;const init=async(q,env)=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
@@ -283,13 +284,13 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
   if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
   if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
-   if(!safeEq(ex.pw,await hash(String(b.password||''),ex.salt))){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}}
+   if(!safeEq(ex.pw,await hash(String(b.password||''),ex.salt))&&!(ex.tpw&&ex.tpx>Date.now()&&safeEq(ex.tpw,await hash(String(b.password).trim().toUpperCase(),ex.salt)))){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}}
   if(ex.dis){await lg(q,'user','login_blocked',ph);return er('This account is disabled. Contact the admin.',403)}
   if(ex.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
    const tk='tfa:'+ex.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
    const st=await totpStep(b32d(await tfOpen(env,ex.tfs)),cd,ex.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ex.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
    await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,ex.id).run()}
-  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL,gonly=1 WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
+  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL,gonly=1,tpw=NULL,tpx=0 WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
  // new account (same rules as /signup)
  const name=String(b.name||g.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(!name)return er('Enter your name.');if(pw&&pw.length<6)return er('Password must be at least 6 characters.');   // the password is optional here: a Google account has none until it sets one
@@ -334,6 +335,9 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
   await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
   await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
+ if(b.act==='temppw'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,salt,gsub,gonly,dis FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+  if(x.gsub||x.gonly)return er('A temporary password is only for old accounts without Gmail.');if(x.dis)return er('Enable this account first.');
+  const pw=tcode(),exp=Date.now()+18e5;await q.prepare('UPDATE users SET tpw=?,tpx=? WHERE id=?').bind(await hash(pw,x.salt),exp,x.id).run();await lg(q,'admin','temp_pw',ph,'valid 30 min');return J({ok:1,pw,exp})}
  if(b.act==='gunlink'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,gsub FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(!x.gsub)return er('No Google account is linked to this user.');
   await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=NULL,gonly=1 WHERE id=?').bind(Date.now()+18e5,x.id).run();await killSess(q,x.id);   // signed out everywhere; for 30 minutes the user can link ANY Gmail with the registered mobile + name

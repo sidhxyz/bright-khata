@@ -407,33 +407,35 @@ async function mkPdf(l){await loadPdf();const r=rng(V.f),on=fOn(),doc=new window
   if(lat(s)){fnt(o);doc.setTextColor(col[0],col[1],col[2]);doc.text(s,x0,y)}
   else{cx.font=cf(o);const wp=Math.ceil(cx.measureText(s).width)+4,hp=Math.ceil((o.s||9)*4*1.5);cv.width=wp;cv.height=hp;cx.font=cf(o);cx.fillStyle='rgb('+col.join(',')+')';cx.textBaseline='alphabetic';cx.fillText(s,2,hp*.72);doc.addImage(cv.toDataURL('image/png'),'PNG',x0-2*PX,y-hp*.72*PX,wp*PX,hp*PX)}return w},
  fill=c=>doc.setFillColor(c[0],c[1],c[2]);
- const ents=ent(l.id).filter(e=>e.st==='a').sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:x.id-y.id);let run=0,open=0,tg=0,tr=0;const rows=[];
+ const kh=V.khp===l.id?V.kh:'';const ents=ent(l.id).filter(e=>e.st==='a'&&(!kh||khN(e)===kh)).sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:x.id-y.id);let run=0,open=0,tg=0,tr=0;const rows=[];
  ents.forEach(e=>{if(r&&r[1]&&e.d>r[1])return;run+=e.dir==='g'?e.amt:-e.amt;if(r&&r[0]&&e.d<r[0]){open=run;return}rows.push({e,run});if(e.dir==='g')tg+=e.amt;else tr+=e.amt});
  const per=on?(r[0]&&r[1]?dt(r[0])+' to '+dt(r[1]):r[0]?'From '+dt(r[0]):'Until '+dt(r[1])):'All transactions',showOpen=on&&r[0];
+ const first=n=>{const w=String(n).trim().split(/\s+/),x=w.length>1&&/^kumar$/i.test(w[0])?w[1]:w[0];return fit(x.charAt(0).toUpperCase()+x.slice(1).toLowerCase(),18,{s:8,b:1})},me=first(A.name),pt=first(nm(l)),
+ gL=me+' gave',rL=pt+' paid',due=run>0?pt+' to pay':run<0?me+' to pay':'Settled';
  /* page header */
  fill(C.pri);doc.rect(0,0,W,28,'F');fill([255,201,51]);doc.circle(W,0,14,'F');T('Bright Khata',M,13,{s:18,b:1,c:C.wh});T('Khatabook statement',M,20,{s:10,c:[223,228,255]});T('Generated '+dt(tod()),W-M,20,{s:8.5,c:[223,228,255],a:'r'});
  T('ACCOUNT',M,38,{s:7.5,b:1,c:C.mute});T(A.name,M,44,{s:11,b:1,w:84});T('+91 '+A.phone,M,49.5,{s:9,c:C.mute});
- T('PARTY',W/2+4,38,{s:7.5,b:1,c:C.mute});T(nm(l),W/2+4,44,{s:11,b:1,w:82});T('+91 '+l.ph,W/2+4,49.5,{s:9,c:C.mute});T('Period: '+per,M,58,{s:9,c:C.mute});
+ T('PARTY',W/2+4,38,{s:7.5,b:1,c:C.mute});T(nm(l),W/2+4,44,{s:11,b:1,w:82});T('+91 '+l.ph,W/2+4,49.5,{s:9,c:C.mute});T('Period: '+per,M,58,{s:9,c:C.mute});T('Khata: '+(kh||'All khata'),W/2+4,58,{s:9,b:1,c:C.pri,w:82});
  /* summary boxes */
- const bw=(W-2*M-8)/3,bx=[[ 'You gave',pf(tg),[255,232,228],C.bad],['You got',pf(tr),[224,246,236],C.ok],[run>0?"You'll get":run<0?"You'll give":'Settled',pf(Math.abs(run)),C.tint,run>0?C.ok:run<0?C.bad:C.pri]];
+ const bw=(W-2*M-8)/3,bx=[[gL,pf(tg),[255,232,228],C.bad],[rL,pf(tr),[224,246,236],C.ok],[due,pf(Math.abs(run)),C.tint,run>0?C.ok:run<0?C.bad:C.pri]];
  bx.forEach((b,i)=>{const x=M+i*(bw+4);fill(b[2]);doc.roundedRect(x,63,bw,18,3,3,'F');T(b[0],x+4,70,{s:8,b:1,c:b[3]});T(b[1],x+4,77,{s:12.5,b:1,c:b[3],w:bw-6})});
  /* table */
  const X={d:M+2,n:M+30,g:M+126-2,t:M+154-2,b:W-M-2};let y=92;
- const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T('You gave',X.g,y,{s:8,b:1,c:C.mute,a:'r'});T('You got',X.t,y,{s:8,b:1,c:C.mute,a:'r'});T('Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
+ const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T(gL,X.g,y,{s:8,b:1,c:C.mute,a:'r'});T(rL,X.t,y,{s:8,b:1,c:C.mute,a:'r'});T('Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
  const need=h=>{if(y+h>H-24){doc.addPage();y=20;th()}},ln=()=>{doc.setDrawColor(C.line[0],C.line[1],C.line[2]);doc.setLineWidth(.2);doc.line(M,y,W-M,y)};
  const balT=(v,yy,o)=>T(pf(v),X.b,yy,Object.assign({s:9,a:'r',c:v>0?C.ok:v<0?C.bad:C.ink},o));
  th();
  if(showOpen){need(8);T('Opening balance',X.n,y+4.4,{s:9,b:1});balT(open,y+4.4,{b:1});y+=7;ln()}
  if(!rows.length){need(10);T('No entries in this period.',X.n,y+5,{s:9,c:C.mute});y+=10;ln()}
- rows.forEach(o=>{const e=o.e,Ls=wrap(e.note||(e.dir==='g'?'You gave':'You got'),66,{s:9},2),h=Ls.length>1?11:7;need(h);
-  T(dt(e.d),X.d,y+4.4,{s:8.5});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
+ rows.forEach(o=>{const e=o.e,Ls=wrap(e.note||(e.dir==='g'?gL:rL),66,{s:9},2),h=Ls.length>1||e.due?11:7;need(h);
+  T(dt(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+dt(e.due),X.d,y+8.4,{s:7,c:C.mute});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
   if(e.dir==='g')T(pf(e.amt),X.g,y+4.4,{s:9,a:'r',c:C.bad});else T(pf(e.amt),X.t,y+4.4,{s:9,a:'r',c:C.ok});balT(o.run,y+4.4);y+=h;ln()});
  need(18);fill(C.tint);doc.rect(M,y,W-2*M,8,'F');T('Total',X.n,y+5.3,{s:9,b:1});T(pf(tg),X.g,y+5.3,{s:9,b:1,a:'r',c:C.bad});T(pf(tr),X.t,y+5.3,{s:9,b:1,a:'r',c:C.ok});y+=8;
- need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T('Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(run>0?"You'll get":run<0?"You'll give":'Settled',X.t,y+6,{s:8.5,b:1,c:C.wh,a:'r'});T(pf(Math.abs(run)),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
- const note="Balance: positive means you'll get, minus (-) means you'll give.";need(14);wrap(note,W-2*M,{s:8},2).forEach((t,i)=>T(t,M,y+i*4,{s:8,c:C.mute}));y+=10;
+ need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T('Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(due,X.t,y+6,{s:8.5,b:1,c:C.wh,a:'r'});T(pf(Math.abs(run)),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
+ const note='Balance: positive means '+pt+' has to pay '+me+', minus (-) means '+me+' has to pay '+pt+'.';need(14);wrap(note,W-2*M,{s:8},2).forEach((t,i)=>T(t,M,y+i*4,{s:8,c:C.mute}));y+=10;
  if(myU()&&run>0){need(14);fill(C.tint);doc.roundedRect(M,y,W-2*M,11,3,3,'F');T('Pay to UPI ID:',M+4,y+7,{s:9,c:C.mute});T(myU(),M+34,y+7,{s:10.5,b:1,c:C.pri,w:W-2*M-40})}
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
- return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+'-'+tod()+'.pdf'}}
+ return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+(kh?'-'+(kh.replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'khata'):'')+'-'+tod()+'.pdf'}}
 async function mkLPdf(){await loadPdf();const r=rng(V.f),on=fOn(),doc=new window.jspdf.jsPDF({unit:'mm',format:'a4'}),W=210,H=297,M=14,PX=0.3528/4,
  C={ink:[20,23,59],mute:[90,95,134],pri:[27,54,93],ok:[11,122,83],bad:[191,51,38],line:[225,228,247],tint:[233,236,255],wh:[255,255,255]},cv=document.createElement('canvas'),cx=cv.getContext('2d'),
  lat=s=>/^[\x20-\x7e\xa0-\xff]*$/.test(s),fnt=o=>{doc.setFont('helvetica',o.b?'bold':'normal');doc.setFontSize(o.s||9)},cf=o=>(o.b?'700 ':'500 ')+((o.s||9)*4)+'px system-ui,"Noto Sans","Noto Sans Devanagari",sans-serif',
@@ -964,7 +966,7 @@ function gSheet(j){V.sh={t:'gf'};V.gtf=0;
  +'<p style="margin:12px 0 0;color:var(--mute)">Enter your mobile number. If this number already has an account, you will be asked for its password once to link Google.</p>'
  +'<label for="gm">Mobile number</label><input id="gm" type="tel" inputmode="numeric" maxlength="10" autocomplete="tel">'
  +'<label for="gn">Your name</label><input id="gn" maxlength="40" autocomplete="name" value="'+esc(j.name||'')+'">'
- +'<div id="gpw" hidden><label for="gp">Password of this account</label><input id="gp" type="password" autocomplete="current-password"></div>'
+ +'<div id="gpw" hidden><label for="gp">Password or temporary password</label><input id="gp" type="password" autocomplete="current-password"></div>'
  +'<div id="gtw" hidden><label for="gtc">Google Authenticator code</label><input id="gtc" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"></div>'
  +'<div class="cons"><input type="checkbox" id="gc18"><span>I am 18 years or older.</span></div>'
  +'<div class="cons"><input type="checkbox" id="gct"><span>I agree to the <button class="lnk" data-k="legal" data-v="t">Terms</button> and <button class="lnk" data-k="legal" data-v="p">Privacy Policy</button>.</span></div>'
@@ -973,7 +975,7 @@ Object.assign(K,{async gfin(b){const ph=($('#gm').value||'').replace(/\D/g,'').s
  if(ph.length!==10)return msg('se','Enter a 10-digit mobile number.');
  const ok=$('#gc18').checked&&$('#gct').checked;b.disabled=true;
  try{const r=await api('/google/finish',{cred:V.gc,phone:ph,password:pw,name:$('#gn').value,consent:ok?{age:1,terms:1,v:'2026-12-05'}:undefined,code:(($('#gtc')||{}).value||'').trim()});
-  if(r.pw){$('#gpw').hidden=false;msg('se','This mobile already has an account. Enter its password to link Google.');$('#gp').focus();b.disabled=false;return}
+  if(r.pw){$('#gpw').hidden=false;msg('se','This mobile already has an account. Enter its password or temporary password to link Google.');$('#gp').focus();b.disabled=false;return}
   if(r.tfa){V.gtf=1;$('#gtw').hidden=false;msg('se','Enter the 6-digit code from Google Authenticator.');$('#gtc').focus();b.disabled=false;return}
   gOk(r)}catch(e){msg('se',e.message);b.disabled=false}}});
 
