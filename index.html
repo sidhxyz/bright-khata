@@ -172,31 +172,6 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .kmenu>button.mrow{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;margin:0;padding:6px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:var(--ink);text-align:left;font-size:15px}.kmenu>button.mrow .mi{flex:none;width:36px;height:36px;border-radius:11px;background:var(--tint);color:var(--pri);display:grid;place-items:center}.kmenu>button.mrow .mi svg{width:18px;height:18px}.kmenu>button.mrow .ml{flex:1;font-weight:600}.kmenu>button.mrow .ch{color:var(--mute);font-size:20px;line-height:1}.kmenu>button.mrow.mdel .mi{background:var(--badbg);color:var(--bad)}.kmenu>button.mrow.mdel .ml{color:var(--bad)}
 .pq{display:flex;gap:8px;margin:10px 0 0}.pq button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;margin:0;padding:6px 2px;font-size:12px;font-weight:700;white-space:nowrap}.pq button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.pq svg{width:20px;height:20px;flex:none}.pq .dl{background:var(--badbg);color:var(--bad)}#pactbox:empty{display:none}#pactbox .pact{margin-top:0}
 .cons{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;font-size:13.5px;line-height:1.5}.cons input{width:auto;min-height:0;margin-top:4px;flex:none}.cons .lnk{min-height:0;padding:0;font-size:13.5px}.legal{font-size:14px;line-height:1.6}.legal h3{font-size:15px;margin:18px 0 6px;color:var(--ink)}.legal p{margin:0 0 10px;color:var(--ink)}
-/* ===== Clean UI override: flat, neutral, no decoration ===== */
-:root{--bg:#f7f8fa;--line:#e7e9ee;--mute:#667085;--ink:#101828;--tint:#eef1f6;--okbg:#ecf8f2;--badbg:#fdeeec}
-.sun,.logo:after,.au::before{display:none!important}
-.logo,.au .logo{background:var(--pri);box-shadow:none}
-body .sum,body .sum.gv,body .sum.gr{background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:16px 16px 14px}
-body .sum small,body.lt .sum>small{color:var(--mute);font-weight:600}
-body .sum>b{font-size:30px;letter-spacing:-.6px;margin:2px 0 12px}
-.box{border-radius:12px;padding:9px 12px}
-.okb,.badb{background:var(--bg)}
-.list,.upi,.empty{border-color:var(--line);box-shadow:none}
-.empty{border:1px dashed #d5d9e1}
-.row{padding:14px 0}
-.dfb,.fb,.sr .ib,input,.seg button,.chipb{box-shadow:none;border:1px solid var(--line)}
-input:focus,.au input:focus{outline:0;border-color:var(--pri);box-shadow:0 0 0 3px rgba(27,54,93,.1)}
-.sr .ib i.dot{background:var(--pri);box-shadow:0 0 0 2px #fff}
-.au .pri.w,.dock button{background:var(--pri);box-shadow:none}
-.dock .g{background:var(--bad)}.dock .r{background:var(--ok)}
-.dock{box-shadow:none;border-top:1px solid var(--line)}
-.fab{box-shadow:0 4px 14px rgba(16,24,40,.16)}
-.nav{border-top:1px solid var(--line)}
-.au .tabs .on{box-shadow:none;border:1px solid var(--line)}
-.dfm,#upd{box-shadow:0 8px 24px rgba(16,24,40,.14)}
-#sp i{box-shadow:none;border-color:var(--line);border-top-color:var(--pri)}
-#ov{background:rgba(16,24,40,.4)}
-.sh{border-radius:20px 20px 0 0}
 </style></head>
 <body><div id="app"></div><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
