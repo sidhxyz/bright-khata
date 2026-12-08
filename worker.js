@@ -61,7 +61,7 @@ const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT n FROM p
 // the same wording as the bell, as a push
 async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)return;let c={};try{c=JSON.parse(info||'{}')}catch(e){}
  const w=['msg','acdue','ldue'].includes(kind)?name:await pName(env,uid,ph,kind==='due'?'':name),a=inr(amt);let t;
- if(kind==='msg')t=name;else if(kind==='due')t=name==='get'?'Due today: collect '+a+' from '+w+'.':'Due today: pay '+a+' to '+w+'.';
+ if(kind==='msg')t=name;else if(kind==='due'){const s0=c.s||'d0',n0=+c.n||0,lead=s0==='od'?'Overdue'+(n0>0?' by '+n0+(n0===1?' day':' days'):''):s0==='d1'?'Due tomorrow':s0==='d7'?'Due in '+n0+' days':'Due today';t=lead+': '+(name==='get'?'collect '+a+' from '+w:'pay '+a+' to '+w)+(c.k&&c.k!=='Personal'?' ('+c.k+')':'')+'.'}
  else if(kind==='ldue')t=name==='i'?'Ledger due: '+a+' money in.':'Ledger due: '+a+' money out.';
  else if(kind==='acdue')t='Payment due for '+w+': '+a+'.';
  else if(kind==='kmove')t=w+' moved an entry of '+a+' from khata “'+(c.f||'')+'” to “'+(c.t||'')+'”.';
@@ -81,15 +81,37 @@ const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INS
  if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}})();if(WCTX)WCTX.waitUntil(p);else await p};
 
 // ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
-// due-date notices: when an accepted entry reaches its due date (IST), both users get a bell notice once.
-// Runs on every /sync (for that user) and, if you add a cron trigger, from scheduled() for everyone.
-async function dueCheck(env,q,ph){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
- const r=await q.prepare("SELECT id,a,b,dir,amt FROM entries WHERE due IS NOT NULL AND due<=?1 AND st='a' AND del IS NULL AND (?2 IS NULL OR a=?2 OR b=?2) AND id NOT IN (SELECT eid FROM dues) LIMIT 50").bind(today,ph||null).all();let n=0;
- for(const e of r.results){const ins=await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();if(!(ins.meta&&ins.meta.changes))continue;
-  for(const p of [e.a,e.b]){const us=await q.prepare('SELECT id FROM users WHERE ph=?').bind(p).first();if(!us)continue;
-   const md=p===e.a?e.dir:(e.dir==='g'?'r':'g');   // my side: g = I gave (they owe me), r = I got (I owe them)
-   await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id);await bg(pushNote(env,us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt))}
-  n++}
+// ---- Khata dues: tags + notices at 4 stages (7 days, tomorrow, today, overdue) ----
+// A payment settles the OLDEST due first (dated dues by due date, undated last). Notices carry only the unpaid rest.
+const dDiff=(s,t)=>Math.round((Date.parse(s+'T00:00:00Z')-Date.parse(t+'T00:00:00Z'))/864e5);
+// due date of a credit-card entry made on date d: the bill date it falls in, then the card's own due rule (same maths as the app)
+const dueFrom=(a,d)=>{if(!a||a.kind!=='c'||!(a.bday>0)||!/^\d{4}-\d\d-\d\d$/.test(d||''))return null;
+ const dim=(y,m)=>new Date(Date.UTC(y,m+1,0)).getUTCDate(),mk=(y,m,x)=>new Date(Date.UTC(y,m,Math.min(x,dim(y,m)))).toISOString().slice(0,10);
+ const y=+d.slice(0,4),m=+d.slice(5,7)-1;let bill=mk(y,m,a.bday);if(d>bill)bill=mk(y,m+1,a.bday);
+ if(a.dmode==='date'){const by=+bill.slice(0,4),bm=+bill.slice(5,7)-1;let x=mk(by,bm,a.dval||1);if(x<=bill)x=mk(by,bm+1,a.dval||1);return x}
+ return new Date(Date.parse(bill+'T00:00:00Z')+(a.dval||0)*864e5).toISOString().slice(0,10)};
+// es: accepted entries of ONE pair + khata. Returns who owes (dd='g': the lower number gave, so the higher owes) and the debts with what is still unpaid (rem)
+function dueFifo(es,p1){let G=0,R=0;const n=es.map(e=>{const nd=e.a===p1?e.dir:(e.dir==='g'?'r':'g');if(nd==='g')G+=e.amt;else R+=e.amt;return{id:e.id,nd,amt:e.amt,due:e.due||'',del:e.del,rem:0}});
+ const dd=G>=R?'g':'r';let pay=Math.min(G,R);
+ const debts=n.filter(x=>x.nd===dd).sort((x,y)=>(x.due?0:1)-(y.due?0:1)||(x.due<y.due?-1:x.due>y.due?1:0)||x.id-y.id);
+ for(const x of debts){const t=Math.min(x.amt,pay);pay-=t;x.rem=x.amt-t}
+ return{dd,debts}}
+// Runs on every /sync (for that user) and, with a cron trigger, from scheduled() for everyone.
+// Each entry + due date + stage is claimed once in dstage, so refresh, repeated calls, two devices or two requests at once never repeat a notice.
+async function dueCheck(env,q,ph){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),tom=new Date(now.getTime()+864e5).toISOString().slice(0,10),lim=new Date(now.getTime()+7*864e5).toISOString().slice(0,10);
+ const ST="(CASE WHEN e.due<?3 THEN 'od' WHEN e.due=?3 THEN 'd0' WHEN e.due=?4 THEN 'd1' ELSE 'd7' END)";
+ const g=await q.prepare("SELECT DISTINCT CASE WHEN e.a<e.b THEN e.a ELSE e.b END p1,CASE WHEN e.a<e.b THEN e.b ELSE e.a END p2,COALESCE(NULLIF(e.kh,''),'Personal') k FROM entries e WHERE e.due IS NOT NULL AND e.due<=?1 AND e.st='a' AND e.del IS NULL AND (?2 IS NULL OR e.a=?2 OR e.b=?2) AND NOT EXISTS(SELECT 1 FROM dstage s WHERE s.eid=e.id AND s.due=e.due AND s.s="+ST+") LIMIT 30").bind(lim,ph||null,today,tom).all();let n=0;
+ const stg=d=>d<today?'od':d===today?'d0':d===tom?'d1':'d7',claim=async(id,d,s)=>{const c=await q.prepare('INSERT OR IGNORE INTO dstage(eid,due,s) VALUES(?,?,?)').bind(id,d,s).run();return !!(c.meta&&c.meta.changes)};
+ for(const gr of g.results){
+  const es=(await q.prepare("SELECT id,a,b,dir,amt,due,del FROM entries WHERE "+KPR+" AND "+KNM+"=?3 AND st='a'").bind(gr.p1,gr.p2,gr.k).all()).results,{dd,debts}=dueFifo(es,gr.p1),bk={},ids=new Set(debts.map(x=>x.id));
+  for(const x of debts){if(!x.due||x.due>lim||x.del)continue;const s=stg(x.due);if(!(await claim(x.id,x.due,s)))continue;if(x.rem>0){const key=x.due+'|'+s;(bk[key]=bk[key]||{due:x.due,s,amt:0}).amt+=x.rem}}   // fully paid dues are marked but send nothing
+  for(const e of es){if(!e.due||e.due>lim||e.del||ids.has(e.id))continue;await claim(e.id,e.due,stg(e.due))}   // dated entries on the paying side: marked, no notice
+  for(const b of Object.values(bk).sort((x,y)=>x.due<y.due?-1:1)){const days=b.s==='od'?dDiff(today,b.due):dDiff(b.due,today),info=JSON.stringify({s:b.s,n:days,k:gr.k});
+   for(const p of [gr.p1,gr.p2]){const us=await q.prepare('SELECT id FROM users WHERE ph=?').bind(p).first();if(!us)continue;
+    const mine=((p===gr.p1)===(dd==='g'))?'get':'give';   // get = they owe me, give = I owe them
+    await note(env,us.id,'due',p===gr.p1?gr.p2:gr.p1,mine,b.amt,info)}
+   n++}}
+ if(Math.random()<.02){try{await q.prepare('DELETE FROM dstage WHERE eid NOT IN (SELECT id FROM entries)').run()}catch(e){}}
  return n}
 
 // card / loan bill reminders: bell notice once per cycle, from 3 days before the due date up to the due date (IST)
@@ -168,14 +190,26 @@ const MIG=[
 "CREATE TABLE IF NOT EXISTS sess(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,dev TEXT)",   // signed-in devices (token hash)
 "CREATE INDEX IF NOT EXISTS sess_uid ON sess(uid)",
 "CREATE TABLE IF NOT EXISTS wst(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,exp INTEGER NOT NULL)"];   // one-time 60-second tickets for the live (websocket) connection   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
-MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN tpx INTEGER NOT NULL DEFAULT 0');   // admin temporary password (hash) and its expiry, only for linking Google
-const MIGV='23';   // bump this whenever you add a line to MIG
+MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN tpx INTEGER NOT NULL DEFAULT 0');
+MIG.push('CREATE TABLE IF NOT EXISTS dstage(eid INTEGER NOT NULL,due TEXT NOT NULL,s TEXT NOT NULL,PRIMARY KEY(eid,due,s))',   // due notices already sent: one row per entry + due date + stage
+ "INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND (e.due<date('now') OR e.id IN (SELECT eid FROM dues))");   // dues the old system already noticed (and old overdue ones) stay quiet: no flood of new notices   // admin temporary password (hash) and its expiry, only for linking Google
+const MIGV='24';   // bump this whenever you add a line to MIG
 let ready=0;const init=async(q,env)=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
  try{const f=await q.prepare("SELECT v FROM meta WHERE k='tokh'").first();if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
  try{const f=await q.prepare("SELECT v FROM meta WHERE k='sess1'").first();if(!f){await q.prepare("INSERT OR IGNORE INTO sess(h,uid,at,seen) SELECT tok,id,?1,?1 FROM users WHERE tok IS NOT NULL AND length(tok)=64").bind(Date.now()).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('sess1','1')").run()}}catch(e){}   // everyone already signed in stays signed in
+try{const f=await q.prepare("SELECT v FROM meta WHERE k='duredo'").first();if(!f){   // ONE TIME: every old due date is replaced by the new rule. Card entries get their date from the card; all other entries have none. Old dates are kept in duebak.
+  await q.prepare("CREATE TABLE IF NOT EXISTS dstage(eid INTEGER NOT NULL,due TEXT NOT NULL,s TEXT NOT NULL,PRIMARY KEY(eid,due,s))").run();
+  await q.prepare("CREATE TABLE IF NOT EXISTS duebak(eid INTEGER PRIMARY KEY,due TEXT)").run();
+  await q.prepare("INSERT OR IGNORE INTO duebak(eid,due) SELECT id,due FROM entries WHERE due IS NOT NULL").run();
+  await q.prepare("UPDATE entries SET due=NULL WHERE due IS NOT NULL").run();
+  const rs=await q.prepare("SELECT e.id,e.d,a.kind,a.bday,a.dmode,a.dval FROM entries e JOIN lentries l ON l.eid=e.id AND l.dir='o' JOIN laccts a ON a.id=l.acc AND a.uid=l.uid WHERE a.kind='c' AND a.bday>0").all(),ups=[];
+  for(const r of rs.results){const d=dueFrom(r,r.d);if(d)ups.push([r.id,d])}
+  for(let i=0;i<ups.length;i+=50)await q.batch(ups.slice(i,i+50).map(u=>q.prepare('UPDATE entries SET due=?1 WHERE id=?2').bind(u[1],u[0])));
+  await q.prepare("INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND e.due<?1").bind(new Date(Date.now()+19800000).toISOString().slice(0,10)).run();   // dues already past are not announced again
+  await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('duredo','1')").run();await q.prepare('UPDATE users SET rev=rev+1').run()}}catch(e){}
  if(env&&env.TFA_KEY){try{const f=await q.prepare("SELECT v FROM meta WHERE k='tfseal'").first();if(!f){const rs=await q.prepare("SELECT id,tfs FROM users WHERE tfs LIKE 'p:%'").all();for(const x of rs.results)await q.prepare('UPDATE users SET tfs=? WHERE id=?').bind(await tfSeal(env,x.tfs.slice(2)),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tfseal','1')").run()}}catch(e){}}   // once TFA_KEY is set, old plain 2FA secrets get encrypted
  ready=1};
 const admSign=async(env,exp)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode('adm-session|'+env.ADMIN_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64u(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode('adm|'+exp)))};
@@ -365,7 +399,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
    try{const i1=await q.prepare('INSERT OR IGNORE INTO entries('+ks.join(',')+') VALUES('+ph(ks)+')').bind(...ks.map(c=>e[c])).run();ok=i1.meta&&i1.meta.changes}catch(x){}
    if(!ok){const k2=ks.filter(c=>c!=='id');await q.prepare('INSERT INTO entries('+k2.join(',')+') VALUES('+ph(k2)+')').bind(...k2.map(c=>e[c])).run()}   // old id already taken: save under a new id
    n++;
-   if(e.id&&e.due&&e.due<today){try{await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run()}catch(x){}}}   // a past due date must not send an old notice again
+   if(e.id&&e.due&&e.due<today){try{await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();await q.prepare("INSERT OR IGNORE INTO dstage(eid,due,s) VALUES(?,?,'od')").bind(e.id,e.due).run()}catch(x){}}}   // a past due date must not send an old notice again
   const pa=await q.prepare('SELECT 1 FROM parties WHERE (uid=(SELECT id FROM users WHERE ph=?1) AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1)').bind(r.a,r.b).first();
   await q.prepare('DELETE FROM khbin WHERE id=?').bind(r.id).run();await bump(env,'ph IN (?,?)',r.a,r.b);await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);return J({ok:1,n,orphan:pa?0:1})}
  if(b.act==='fuget'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}
@@ -602,7 +636,8 @@ if(p==='/entry'){if(!await throttle(q,'en:'+u.id,200,36e5))return er('Too many e
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
  let lacc=b.lacc===undefined?-1:Math.max(0,Math.floor(+b.lacc||0));
  if(lacc>0&&!await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first())lacc=0;   // that account is gone: use Cash, do not drop the Ledger row
- const st=[q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due)];
+ let due2=due;if(!due2&&b.dir!=='r'&&lacc>0){const ca=await q.prepare('SELECT kind,bday,dmode,dval FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first();due2=dueFrom(ca,d)}   // given from a credit card: due = the card's billing cycle
+ const st=[q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
  await q.batch(st);   // khata entry + my Ledger row are saved together or not at all
  await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
