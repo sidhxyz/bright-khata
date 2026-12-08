@@ -81,57 +81,16 @@ const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INS
  if(Math.random()<.05)await q.prepare('DELETE FROM logs WHERE id<(SELECT MAX(id)-5000 FROM logs)').run()}catch(e){}})();if(WCTX)WCTX.waitUntil(p);else await p};
 
 // ---- Auto-migration: runs once per Worker start, safe to repeat (errors for "already exists" are ignored) ----
-// ---- FIFO payment allocation -------------------------------------------------------------------------------
-// Nothing is stored: the allocation is a pure function of the accepted entries, so it can never drift, never
-// be applied twice, and a deleted / edited / moved payment is "reversed" simply by the next calculation.
-// One ledger = one pair of people + one khata. rows = accepted entries in creation order (id asc), {id,s,m}:
-// s = +1 / -1 is the direction seen from one fixed side, m = amount in paise (integer, so no rounding).
-// The open dues always share one sign. An entry of the OTHER sign is a payment: it settles the oldest open due
-// first, then the next one, and so on. What is left after every due is settled becomes a new open item in the
-// other direction (an advance). Returns {entryId: remaining}; 0 = fully paid; a pure payment has no key.
-function fifoAlloc(rows){const rem={},q=[];let qs=0;
- for(const r of rows){let m=r.m;
-  if(q.length&&qs!==r.s){while(m>0&&q.length){const f=q[0],t=Math.min(f[1],m);f[1]-=t;rem[f[0]]=f[1];m-=t;if(!f[1])q.shift()}}
-  if(m>0){if(!q.length)qs=r.s;q.push([r.id,m]);rem[r.id]=m}}
- return rem}
-const khOf=e=>(e.kh==null||e.kh==='')?'Personal':e.kh;   // same rule as KNM in SQL
-// remaining of every due as ONE person sees it: rows = the entries that person can see, id asc; me = their number
-function remFor(rows,me){const g={};
- for(const e of rows){if(e.st!=='a')continue;const k=(e.a===me?e.b:e.a)+'|'+khOf(e);(g[k]||(g[k]=[])).push({id:e.id,s:(e.a===me?1:-1)*(e.dir==='g'?1:-1),m:e.amt})}
- const out={};for(const k in g)Object.assign(out,fifoAlloc(g[k]));return out}
-
-// due-date notices: when an accepted entry reaches its due date (IST), both people get a bell notice once, for the
-// amount STILL UNPAID by FIFO (a fully paid due sends nothing). Runs on every /sync (for that user) and from scheduled().
-// One atomic batch per entry: claim it (dues row) and write the bell notices only if this run won the claim, so two
-// overlapping runs can never both notify, and a crash can never claim without notifying. Each person gets ONE push per run.
+// due-date notices: when an accepted entry reaches its due date (IST), both users get a bell notice once.
+// Runs on every /sync (for that user) and, if you add a cron trigger, from scheduled() for everyone.
 async function dueCheck(env,q,ph){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
- const r=await q.prepare("SELECT id,a,b,dir,amt FROM entries WHERE due IS NOT NULL AND due<=?1 AND st='a' AND del IS NULL AND (?2 IS NULL OR a=?2 OR b=?2) AND id NOT IN (SELECT eid FROM dues) LIMIT 200").bind(today,ph||null).all();
- const rows=r.results;if(!rows.length)return 0;
- const phs=[...new Set(rows.flatMap(e=>[e.a,e.b]))],uid={};
- for(let i=0;i<phs.length;i+=50){const c=phs.slice(i,i+50),u=await q.prepare('SELECT id,ph FROM users WHERE ph IN ('+c.map(()=>'?').join(',')+')').bind(...c).all();for(const x of u.results)uid[x.ph]=x.id}
- const PR={},run=crypto.randomUUID(),now=Date.now(),blocks=[];   // PR: per pair, its entries + each side's cut + each side's FIFO view
- for(const e of rows){const pk=e.a<e.b?e.a+'|'+e.b:e.b+'|'+e.a;let P=PR[pk];
-  if(!P){const lo=e.a<e.b?e.a:e.b,hi=e.a<e.b?e.b:e.a;
-   const all=(await q.prepare("SELECT id,a,b,dir,amt,kh,st FROM entries WHERE st='a' AND "+KPR+" ORDER BY id").bind(lo,hi).all()).results;
-   const cu=(await q.prepare('SELECT y.ph uph,c.cut FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph IN (?1,?2) AND c.ph=(CASE WHEN y.ph=?1 THEN ?2 ELSE ?1 END)').bind(lo,hi).all()).results,cut={};for(const x of cu)cut[x.uph]=x.cut||0;
-   P=PR[pk]={all,cut,rem:{}}}
-  const to=[];   // people who still have something unpaid on this due
-  for(const p of [e.a,e.b]){const id=uid[p];if(!id)continue;const ct=P.cut[p]||0;if(e.id<=ct)continue;   // this entry is hidden from them
-   const R=P.rem[p]||(P.rem[p]=remFor(P.all.filter(x=>x.id>ct),p)),left=R[e.id];if(!(left>0))continue;   // fully paid (or only a payment): no notice
-   to.push({id,o:p===e.a?e.b:e.a,k:(p===e.a?e.dir:(e.dir==='g'?'r':'g'))==='g'?'get':'give',rem:left})}   // g = I gave (they owe me), r = I got (I owe them)
-  const st=[q.prepare('INSERT OR IGNORE INTO dues(eid,run,sk) VALUES(?,?,?)').bind(e.id,run,to.length?0:1)];
-  for(const t of to)st.push(q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT ?1,'due',?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM dues WHERE eid=?6 AND run=?7)").bind(t.id,t.o,t.k,t.rem,now,e.id,run));
-  blocks.push({to,st})}
- const won=[];   // batches of whole blocks only; a failed batch rolls back completely and is retried by the next run
- for(let i=0;i<blocks.length;){const st=[],bs=[];while(i<blocks.length&&(!bs.length||st.length+blocks[i].st.length<=60)){bs.push(blocks[i]);st.push(...blocks[i].st);i++}
-  const res=await q.batch(st);let pos=0;for(const b of bs){if(res[pos]&&res[pos].meta&&res[pos].meta.changes)won.push(b);pos+=b.st.length}}
- const G={};for(const b of won)for(const t of b.to){const g=G[t.id]||(G[t.id]={n:0,get:0,give:0,o:t.o,k:t.k,amt:t.rem});g.n++;g[t.k]+=t.rem}
- const ids=Object.keys(G).map(Number);
- for(let i=0;i<ids.length;i+=50){const c=ids.slice(i,i+50);await bump(env,'id IN ('+c.map(()=>'?').join(',')+')',...c)}
- await bg(Promise.all(ids.map(id=>{const g=G[id];if(g.n===1)return pushNote(env,id,'due',g.o,g.k,g.amt);
-  const t=[g.get?'collect '+inr(g.get):'',g.give?'pay '+inr(g.give):''].filter(Boolean).join(' · ');
-  return pushSend(env,'uid=?',[id],{title:'Bright Khata',body:g.n+' dues today: '+t+'.'})}).map(p=>p.catch(()=>0))));
- return won.filter(b=>b.to.length).length}
+ const r=await q.prepare("SELECT id,a,b,dir,amt FROM entries WHERE due IS NOT NULL AND due<=?1 AND st='a' AND del IS NULL AND (?2 IS NULL OR a=?2 OR b=?2) AND id NOT IN (SELECT eid FROM dues) LIMIT 50").bind(today,ph||null).all();let n=0;
+ for(const e of r.results){const ins=await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();if(!(ins.meta&&ins.meta.changes))continue;
+  for(const p of [e.a,e.b]){const us=await q.prepare('SELECT id FROM users WHERE ph=?').bind(p).first();if(!us)continue;
+   const md=p===e.a?e.dir:(e.dir==='g'?'r':'g');   // my side: g = I gave (they owe me), r = I got (I owe them)
+   await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at) VALUES(?,?,?,?,?,?)').bind(us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt,Date.now()).run();await bump(env,'id=?',us.id);await bg(pushNote(env,us.id,'due',p===e.a?e.b:e.a,md==='g'?'get':'give',e.amt))}
+  n++}
+ return n}
 
 // card / loan bill reminders: bell notice once per cycle, from 3 days before the due date up to the due date (IST)
 async function acctDueCheck(env,q,uid){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),y=now.getUTCFullYear(),m=now.getUTCMonth();
@@ -210,8 +169,7 @@ const MIG=[
 "CREATE INDEX IF NOT EXISTS sess_uid ON sess(uid)",
 "CREATE TABLE IF NOT EXISTS wst(h TEXT PRIMARY KEY,uid INTEGER NOT NULL,exp INTEGER NOT NULL)"];   // one-time 60-second tickets for the live (websocket) connection   // 2FA-off requests: the admin turns 2FA off after checking the user   // deleted khatas kept 15 days so the admin can restore them   // a asked b to share the old khata   // pending khata rename requests (a asked b to agree: f -> t)   // info: what changed in an edited entry (JSON)   // khata (ledger) name inside a party; empty = Personal   // 1 = accepted automatically from the admin phone's SMS forwarder   // 1 = signed in with a temporary password, must set a new one   // acc 0 = Cash / Other (the old single existing balance)   // uid has blocked ph
 MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN tpx INTEGER NOT NULL DEFAULT 0');   // admin temporary password (hash) and its expiry, only for linking Google
-MIG.push('ALTER TABLE dues ADD COLUMN sk INTEGER NOT NULL DEFAULT 0','ALTER TABLE dues ADD COLUMN run TEXT');   // sk=1: reached its due date but was already fully paid (no notice); run: which dueCheck run claimed it
-const MIGV='24';   // bump this whenever you add a line to MIG
+const MIGV='23';   // bump this whenever you add a line to MIG
 let ready=0;const init=async(q,env)=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
@@ -242,7 +200,6 @@ const khPurge=async(q,x,y,k)=>{await khSave(q,x,y,k);try{await q.prepare('DELETE
  await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3').bind(x,y,k).run();
  await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(x,y,k).run()};
 // erase EVERYTHING between two numbers for good (used once both sides have deleted the party)
-const reeval=async(q,x,y)=>{try{await q.prepare('DELETE FROM dues WHERE sk=1 AND eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}};   // a payment was deleted / edited / moved: dues that were skipped as fully paid get looked at again
 const pairPurge=async(q,x,y)=>{try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR).bind(x,y).run();
  await q.prepare('DELETE FROM khren WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
@@ -410,7 +367,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
    n++;
    if(e.id&&e.due&&e.due<today){try{await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run()}catch(x){}}}   // a past due date must not send an old notice again
   const pa=await q.prepare('SELECT 1 FROM parties WHERE (uid=(SELECT id FROM users WHERE ph=?1) AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1)').bind(r.a,r.b).first();
-  await q.prepare('DELETE FROM khbin WHERE id=?').bind(r.id).run();await reeval(q,r.a,r.b);await bump(env,'ph IN (?,?)',r.a,r.b);await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);return J({ok:1,n,orphan:pa?0:1})}
+  await q.prepare('DELETE FROM khbin WHERE id=?').bind(r.id).run();await bump(env,'ph IN (?,?)',r.a,r.b);await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);return J({ok:1,n,orphan:pa?0:1})}
  if(b.act==='fuget'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}
  if(b.act==='fuclear'){await q.prepare("DELETE FROM meta WHERE k='fu'").run();await lg(q,'admin','fu_clear');return J({ok:1})}
  if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0,mn=String(b.min||'').trim(),mv=/^\d+(\.\d+)*$/.test(mn)&&mn.length<=20?mn:'';   // min = target BUILD; users on it or newer stop getting the popup by themselves
@@ -628,8 +585,8 @@ if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT
   P('SELECT id,a,b,k FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
   P("SELECT e.* FROM entries e JOIN cuts c ON c.uid=?2 AND c.old=1 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.st='a' AND e.id<=c.cut ORDER BY e.id").bind(u.ph,u.id),   // old (deleted) khata shared back by the other side: view only
   P('SELECT id,a,b FROM oldreq WHERE a=?1 OR b=?1').bind(u.ph)]),
- L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);const REM=remFor(E,u.ph);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',rm:e.due?REM[e.id]:undefined,mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
+ return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
@@ -657,7 +614,7 @@ if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? 
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
- await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();await reeval(q,e.a,e.b);   // the Ledger row is NOT touched: the user edits their Ledger by hand
+ await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();   // the Ledger row is NOT touched: the user edits their Ledger by hand
  if(ch.some(c=>c[0]==='due'))await q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id).run();   // a new due date gets its own bell notice
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'edit',u.ph,u.name,amt,JSON.stringify(ch));   // no approval needed: the other side is only informed
  await lg(q,'user','entry_edit',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
@@ -671,7 +628,7 @@ if(p==='/entry/khata'){const e=await q.prepare('SELECT * FROM entries WHERE id=?
  t=ex.find(n=>n.toLowerCase()===t.toLowerCase())||t;const f=e.kh||'Personal';
  if(t.toLowerCase()===f.toLowerCase())return er('Pick a different khata.');
  const st=t.toLowerCase()==='personal'?null:t;
- if(mv){await q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id).run();await reeval(q,e.a,e.b);   // same entry, new khata: balances stay right, no approval needed
+ if(mv){await q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id).run();   // same entry, new khata: balances stay right, no approval needed
   const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t}))}
  else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
@@ -697,7 +654,6 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
   if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' did not accept your change.'})})())}
  else return er('That action is not allowed.');
  if(b.act==='delete'&&!await q.prepare('SELECT 1 FROM entries WHERE id=?').bind(id).first())await x('DELETE FROM lentries WHERE eid=?',id);   // entry is gone: its linked Ledger row goes too
- if(b.act==='delete'||b.act==='eacc')await reeval(q,e.a,e.b);
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
