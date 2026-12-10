@@ -9,28 +9,34 @@ const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
 const SIDLE=30*864e5,SMAX=180*864e5;
 const newSess=async(q,uid,req)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
  await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) VALUES(?,?,?,?,?)').bind(h,uid,now,now,dev),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return t};
-const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now(),s=await q.prepare('SELECT uid,at,seen FROM sess WHERE h=?').bind(h).first();if(!s)return null;
- if(s.seen<now-SIDLE||s.at<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
- if(s.seen<now-36e5){await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run()}
- const u=await q.prepare('SELECT * FROM users WHERE id=?').bind(s.uid).first();if(u)u._h=h;return u||null};
+const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now(),u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
+ if(!u)return null;
+ if(u._sseen<now-SIDLE||u._sat<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
+ if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run()})());   // after the reply, not before it
+ delete u._sat;delete u._sseen;u._h=h;return u};
 const killSess=async(q,uid)=>{await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
 const killOthers=(q,uid,h)=>q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run();   // sign out every device except this one
 // brute-force guard: counts only FAILED attempts per key (phone or IP) in a rolling window
 const WIN15=9e5;
 const rlOk=async(q,k,max,win)=>{const r=await q.prepare('SELECT n,t FROM rl WHERE k=?').bind(k).first();return !r||r.t<Date.now()-win||r.n<max};
 const rlFail=async(q,k,win)=>{const now=Date.now();await q.prepare("INSERT INTO rl(k,n,t) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=CASE WHEN t<? THEN 1 ELSE n+1 END, t=CASE WHEN t<? THEN ? ELSE t END").bind(k,now,now-win,now-win,now).run()};
-const throttle=async(q,k,max,win)=>{if(!await rlOk(q,k,max,win))return false;await rlFail(q,k,win);return true};   // counts EVERY call in a rolling window: false = over the limit
+const thrStmt=(q,k,max,win)=>{const now=Date.now();return q.prepare('INSERT INTO rl(k,n,t) VALUES(?1,1,?2) ON CONFLICT(k) DO UPDATE SET n=CASE WHEN t<?3 THEN 1 WHEN n<=?4 THEN n+1 ELSE n END, t=CASE WHEN t<?3 THEN ?2 ELSE t END RETURNING n').bind(k,now,now-win,max)};
+const thrOk=(res,max)=>{const r=res&&res.results&&res.results[0];return !!r&&r.n<=max};
+const throttle=async(q,k,max,win)=>thrOk(await thrStmt(q,k,max,win).all(),max);   // check + count in ONE database trip
 const hash=async(p,s)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(s),iterations:100000},k,256))};
 const ph10=v=>String(v||'').replace(/\D/g,'').slice(-10);
 const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 // bump revision of the users matching `where`, then ping each of their open devices
-async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();const p=Promise.all(r.results.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p}
+const pingRows=async(env,rows)=>{const p=Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p};   // tell the open apps to refresh (never blocks the reply)
+async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await pingRows(env,r.results)}
 
 // balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
 const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
 // in-app notification for a user (shows in the bell), then ping their devices
-const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB;await q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null).run();
- await q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid).run();await bump(env,'id=?',uid);await bg(pushNote(env,uid,kind,ph,name,amt,info))};
+const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB,r=await q.batch([q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null),
+ q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid),
+ q.prepare('UPDATE users SET rev=rev+1 WHERE id=? RETURNING id,rev').bind(uid)]);   // save + trim + refresh signal: ONE database trip (was three)
+ await pingRows(env,r[2].results);await bg(pushNote(env,uid,kind,ph,name,amt,info))};
 
 // ---- Web Push (VAPID + RFC 8291 aes128gcm). Secrets: VAPID_PUBLIC, VAPID_PRIVATE, optional VAPID_SUBJECT ----
 const b64u=b=>{let s='';new Uint8Array(b).forEach(c=>s+=String.fromCharCode(c));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
@@ -57,7 +63,8 @@ async function pushSend(env,where,binds,msg){if(!env.VAPID_PUBLIC||!env.VAPID_PR
  return n}
 const bg=async p=>{const x=p.catch(()=>0);if(WCTX)WCTX.waitUntil(x);else await x};   // run in the background after the reply when we can
 const inr=a=>'₹'+((+a||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
-const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT n FROM parties WHERE uid=? AND ph=?').bind(uid,ph).first();return (r&&r.n)||fb||('+91 '+ph)};
+const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT p.n,x.name rn FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=? AND p.ph=?').bind(uid,ph).first();if(r&&(r.n||r.rn))return r.n||r.rn;   // same order as the app: the name I saved, then their profile name, then the number
+ const x=await env.DB.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return (x&&x.name)||fb||('+91 '+ph)};
 // the same wording as the bell, as a push
 async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)return;let c={};try{c=JSON.parse(info||'{}')}catch(e){}
  const w=['msg','acdue','ldue'].includes(kind)?name:await pName(env,uid,ph,kind==='due'?'':name),a=inr(amt);let t;
@@ -124,14 +131,14 @@ async function acctDueCheck(env,q,uid){const now=new Date(Date.now()+19800000),t
    const due=a.dmode==='date'?iso(y,m+k,a.dval||1):new Date(Date.parse(bill+'T00:00:00Z')+a.dval*864e5).toISOString().slice(0,10);
    if(due<=today&&due>=floor&&(!best||due>best))best=due}
   if(!best||best===a.dued)continue;
-  await note(env,uid,'acdue','',a.name,Math.abs(a.ob));
-  await env.DB.prepare('UPDATE laccts SET dued=? WHERE id=?').bind(best,a.id).run();n++}
+  const c=await env.DB.prepare('UPDATE laccts SET dued=?1 WHERE id=?2 AND dued IS NOT ?1').bind(best,a.id).run();if(!(c.meta&&c.meta.changes))continue;   // claimed first: two devices or the cron cannot both send it
+  await note(env,uid,'acdue','',a.name,Math.abs(a.ob));n++}
  return n}
 
 // ledger (my own ledger) due dates: one bell notice per entry on its due date (IST); a changed due date gets a new notice
 async function ledgerDueCheck(env,q,uid){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
  const r=await q.prepare('SELECT id,dir,amt FROM lentries WHERE uid=? AND due IS NOT NULL AND due<=? AND dued=0 LIMIT 50').bind(uid,today).all();let n=0;
- for(const e of r.results){await q.prepare('UPDATE lentries SET dued=1 WHERE id=?').bind(e.id).run();await note(env,uid,'ldue','',e.dir,e.amt);n++}
+ for(const e of r.results){const c=await q.prepare('UPDATE lentries SET dued=1 WHERE id=? AND dued=0').bind(e.id).run();if(!(c.meta&&c.meta.changes))continue;await note(env,uid,'ldue','',e.dir,e.amt);n++}
  return n}
 
 const MIG=[
@@ -193,14 +200,15 @@ const MIG=[
 MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN tpx INTEGER NOT NULL DEFAULT 0');
 MIG.push('CREATE TABLE IF NOT EXISTS dstage(eid INTEGER NOT NULL,due TEXT NOT NULL,s TEXT NOT NULL,PRIMARY KEY(eid,due,s))',   // due notices already sent: one row per entry + due date + stage
  "INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND (e.due<date('now') OR e.id IN (SELECT eid FROM dues))");   // dues the old system already noticed (and old overdue ones) stay quiet: no flood of new notices   // admin temporary password (hash) and its expiry, only for linking Google
-const MIGV='24';   // bump this whenever you add a line to MIG
-let ready=0;const init=async(q,env)=>{if(ready)return;let m0=null;try{m0=await q.prepare("SELECT v FROM meta WHERE k='mig'").first()}catch(e){}
+MIG.push('CREATE INDEX IF NOT EXISTS entries_ab ON entries(a,b)','CREATE INDEX IF NOT EXISTS entries_ba ON entries(b,a)','CREATE INDEX IF NOT EXISTS notes_uid ON notes(uid,id)','CREATE INDEX IF NOT EXISTS parties_ph ON parties(ph)','CREATE INDEX IF NOT EXISTS users_ph ON users(ph)','CREATE INDEX IF NOT EXISTS blocks_ph ON blocks(ph)');   // the lookups every screen load does were scanning whole tables
+const MIGV='25';   // bump this whenever you add a line to MIG
+let ready=0;const init=async(q,env)=>{if(ready)return;const M={};try{for(const r of (await q.prepare('SELECT k,v FROM meta').all()).results)M[r.k]=r.v}catch(e){}const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
- try{const f=await q.prepare("SELECT v FROM meta WHERE k='tokh'").first();if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
- try{const f=await q.prepare("SELECT v FROM meta WHERE k='sess1'").first();if(!f){await q.prepare("INSERT OR IGNORE INTO sess(h,uid,at,seen) SELECT tok,id,?1,?1 FROM users WHERE tok IS NOT NULL AND length(tok)=64").bind(Date.now()).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('sess1','1')").run()}}catch(e){}   // everyone already signed in stays signed in
-try{const f=await q.prepare("SELECT v FROM meta WHERE k='duredo'").first();if(!f){   // ONE TIME: every old due date is replaced by the new rule. Card entries get their date from the card; all other entries have none. Old dates are kept in duebak.
+ try{const f=mf('tokh');if(!f){const rs=await q.prepare("SELECT id,tok FROM users WHERE length(tok)=72").all();for(const x of rs.results)await q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(x.tok),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tokh','1')").run()}}catch(e){}
+ try{const f=mf('sess1');if(!f){await q.prepare("INSERT OR IGNORE INTO sess(h,uid,at,seen) SELECT tok,id,?1,?1 FROM users WHERE tok IS NOT NULL AND length(tok)=64").bind(Date.now()).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('sess1','1')").run()}}catch(e){}   // everyone already signed in stays signed in
+try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced by the new rule. Card entries get their date from the card; all other entries have none. Old dates are kept in duebak.
   await q.prepare("CREATE TABLE IF NOT EXISTS dstage(eid INTEGER NOT NULL,due TEXT NOT NULL,s TEXT NOT NULL,PRIMARY KEY(eid,due,s))").run();
   await q.prepare("CREATE TABLE IF NOT EXISTS duebak(eid INTEGER PRIMARY KEY,due TEXT)").run();
   await q.prepare("INSERT OR IGNORE INTO duebak(eid,due) SELECT id,due FROM entries WHERE due IS NOT NULL").run();
@@ -210,7 +218,7 @@ try{const f=await q.prepare("SELECT v FROM meta WHERE k='duredo'").first();if(!f
   for(let i=0;i<ups.length;i+=50)await q.batch(ups.slice(i,i+50).map(u=>q.prepare('UPDATE entries SET due=?1 WHERE id=?2').bind(u[1],u[0])));
   await q.prepare("INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND e.due<?1").bind(new Date(Date.now()+19800000).toISOString().slice(0,10)).run();   // dues already past are not announced again
   await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('duredo','1')").run();await q.prepare('UPDATE users SET rev=rev+1').run()}}catch(e){}
- if(env&&env.TFA_KEY){try{const f=await q.prepare("SELECT v FROM meta WHERE k='tfseal'").first();if(!f){const rs=await q.prepare("SELECT id,tfs FROM users WHERE tfs LIKE 'p:%'").all();for(const x of rs.results)await q.prepare('UPDATE users SET tfs=? WHERE id=?').bind(await tfSeal(env,x.tfs.slice(2)),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tfseal','1')").run()}}catch(e){}}   // once TFA_KEY is set, old plain 2FA secrets get encrypted
+ if(env&&env.TFA_KEY){try{const f=mf('tfseal');if(!f){const rs=await q.prepare("SELECT id,tfs FROM users WHERE tfs LIKE 'p:%'").all();for(const x of rs.results)await q.prepare('UPDATE users SET tfs=? WHERE id=?').bind(await tfSeal(env,x.tfs.slice(2)),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tfseal','1')").run()}}catch(e){}}   // once TFA_KEY is set, old plain 2FA secrets get encrypted
  ready=1};
 const admSign=async(env,exp)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode('adm-session|'+env.ADMIN_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64u(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode('adm|'+exp)))};
 const admTok=async env=>{const exp=Date.now()+18e5;return exp+'.'+await admSign(env,exp)};   // the key itself is only used to sign in; every other admin call carries this 30-minute token
@@ -284,6 +292,10 @@ const tfaGate=async(env,q,u,b)=>{const raw0=String(b.code||'').trim();if(!raw0)r
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return{err:er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}}
  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run();return{ok:1}};
 
+// at most once a minute per user per server instance; the new notice pings the app by itself
+const DUEAT=new Map();
+const dueBg=(env,q,u)=>{const n=Date.now();if(n-(DUEAT.get(u.id)||0)<6e4)return;if(DUEAT.size>5e3)DUEAT.clear();DUEAT.set(u.id,n);
+ return bg((async()=>{try{await dueCheck(env,q,u.ph)}catch(e){}try{await acctDueCheck(env,q,u.id)}catch(e){}try{await ledgerDueCheck(env,q,u.id)}catch(e){}})())};
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 // flood guard: counts every request per IP in memory (free, touches no database). Generous on purpose: many phones on one mobile network share a single IP.
 const FL=new Map(),FLMAX=300,FLWIN=6e4;
@@ -604,7 +616,7 @@ if(p==='/old/act'){const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND 
  else return er('That action is not allowed.');
  await lg(q,'user','old_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
-if(p==='/sync'){try{if(await dueCheck(env,q,u.ph))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await acctDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}try{if(await ledgerDueCheck(env,q,u.id))u.rev=(await q.prepare('SELECT rev FROM users WHERE id=?').bind(u.id).first()).rev}catch(e){}
+if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked after the reply, so they never slow the sync down
  if(b.rev===u.rev)return J({same:1,rev:u.rev});
  const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
   P('SELECT 1').bind(),
@@ -627,20 +639,24 @@ if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many r
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
  const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await lg(q,'user','party_add',u.ph,ph);await bump(env,'id=?',u.id);return J({id:r.id})}
 
-if(p==='/entry'){if(!await throttle(q,'en:'+u.id,200,36e5))return er('Too many entries. Try again in a while.',429);const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
+if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10);
  if(due&&due<d)return er('Due date cannot be before the entry date.');
- const bk=await q.prepare('SELECT uid FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,ph,u.ph).first();
- if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
- 
- await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null).run();
  let lacc=b.lacc===undefined?-1:Math.max(0,Math.floor(+b.lacc||0));
- if(lacc>0&&!await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first())lacc=0;   // that account is gone: use Cash, do not drop the Ledger row
- let due2=due;if(!due2&&b.dir!=='r'&&lacc>0){const ca=await q.prepare('SELECT kind,bday,dmode,dval FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id).first();due2=dueFrom(ca,d)}   // given from a credit card: due = the card's billing cycle
- const st=[q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
+ // trip 1: rate limit + blocked check + the Ledger account (and its card rules), all together
+ const R1=await q.batch([thrStmt(q,'en:'+u.id,200,36e5),
+  q.prepare('SELECT uid FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,ph,u.ph),
+  lacc>0?q.prepare('SELECT kind,bday,dmode,dval FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id):q.prepare('SELECT 1 WHERE 0')]);
+ if(!thrOk(R1[0],200))return er('Too many entries. Try again in a while.',429);
+ const bk=R1[1].results[0];if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
+ const ca=lacc>0?R1[2].results[0]:null;if(lacc>0&&!ca)lacc=0;   // that account is gone: use Cash, do not drop the Ledger row
+ let due2=due;if(!due2&&b.dir!=='r'&&lacc>0)due2=dueFrom(ca,d);   // given from a credit card: due = the card's billing cycle
+ // trip 2: party + khata entry + my Ledger row + refresh signal, saved together or not at all
+ const st=[q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null),
+  q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
- await q.batch(st);   // khata entry + my Ledger row are saved together or not at all
- await lg(q,'user','entry',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1})}
+ st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
+ const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);await pingRows(env,R2[R2.length-1].results);return J({ok:1})}
 
 if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
  if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
@@ -692,7 +708,10 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
-export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}},
+export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}
+ // card bill + Ledger reminders also go out with the app closed (each one is marked done once, so no repeats)
+ try{const us=await env.DB.prepare('SELECT DISTINCT uid FROM laccts WHERE bday>0 AND ob<0 LIMIT 500').all();for(const x of us.results){try{await acctDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}
+ try{const today=new Date(Date.now()+19800000).toISOString().slice(0,10),us=await env.DB.prepare('SELECT DISTINCT uid FROM lentries WHERE due IS NOT NULL AND due<=? AND dued=0 LIMIT 500').bind(today).all();for(const x of us.results){try{await ledgerDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}},
 async fetch(req,env,ctx){let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
