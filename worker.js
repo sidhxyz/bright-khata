@@ -1,5 +1,5 @@
 // Bright Khata API: Cloudflare Worker + D1 (data) + Durable Object "Hub" (realtime pings)
-const H={'content-type':'application/json','access-control-allow-origin':'*','x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS'};
+const H={'content-type':'application/json','access-control-allow-origin':'*','x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS','access-control-max-age':'86400','access-control-expose-headers':'server-timing'};
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:H}),er=(m,s=400)=>J({error:m},s);
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 // session tokens are stored only as SHA-256 hashes, so a database leak cannot be used to sign in
