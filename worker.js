@@ -9,13 +9,16 @@ const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
 const SIDLE=30*864e5,SMAX=180*864e5;
 const newSess=async(q,uid,req)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
  await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) VALUES(?,?,?,?,?)').bind(h,uid,now,now,dev),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return t};
-const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now(),u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
+const UC=new Map(),UCMS=15e3,ucDrop=(uid,keep)=>{for(const [k,v] of UC)if(v.u.id===uid&&k!==keep)UC.delete(k)};   // a 15-second copy of a checked sign-in for the hot WRITE routes only (never /sync, so its rev check stays exact); signing out or deleting in THIS server instance clears it at once
+const FASTR=new Set(['/entry','/entry/act','/entry/edit','/entry/khata','/party','/party/rename','/party/block','/khata/delete','/khata/delete/act','/khata/rename','/khata/rename/act','/old/request','/old/share','/old/check','/old/act','/pay/request','/note','/ledger/open','/ledger/add','/ledger/acc','/ledger/del']);
+const authTok=async(q,t,fast)=>{if(!t)return null;const h=await th(t),now=Date.now();if(fast){const c=UC.get(h);if(c&&c.x>now)return Object.assign({},c.u);if(c)UC.delete(h)}
+ const u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
  if(!u)return null;
  if(u._sseen<now-SIDLE||u._sat<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
  if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run()})());   // after the reply, not before it
- delete u._sat;delete u._sseen;u._h=h;return u};
-const killSess=async(q,uid)=>{await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
-const killOthers=(q,uid,h)=>q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run();   // sign out every device except this one
+ delete u._sat;delete u._sseen;u._h=h;if(UC.size>300)UC.clear();UC.set(h,{u:Object.assign({},u),x:now+UCMS});return u};
+const killSess=async(q,uid)=>{ucDrop(uid);await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
+const killOthers=(q,uid,h)=>{ucDrop(uid,h);return q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run()};   // sign out every device except this one
 // brute-force guard: counts only FAILED attempts per key (phone or IP) in a rolling window
 const WIN15=9e5;
 const rlOk=async(q,k,max,win)=>{const r=await q.prepare('SELECT n,t FROM rl WHERE k=?').bind(k).first();return !r||r.t<Date.now()-win||r.n<max};
@@ -76,8 +79,10 @@ async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)retu
  else if(kind==='krno')t=w+' kept the name of khata “'+(c.f||'')+'”. The rename was not approved.';
  else if(kind==='kdok')t=w+' agreed. Khata “'+(c.k||'')+'” was deleted.';
  else if(kind==='kdno')t=w+' kept khata “'+(c.k||'')+'”. The delete was not approved.';
- else if(kind==='orok')t=w+' shared the old khata with you. It is read-only.';
- else if(kind==='orno')t=w+' did not share the old khata.';
+ else if(kind==='orok')t=w+(c.k?' shared khata “'+c.k+'” with you.':' shared the old khata with you.')+' It is a normal khata again.';
+ else if(kind==='orno')t=w+(c.k?' did not share khata “'+c.k+'”.':' did not share the old khata.');
+ else if(kind==='osok')t=w+' accepted the old khata you shared.';
+ else if(kind==='osno')t=w+' did not accept the old khata you shared.';
  else if(kind==='edit')t=w+' edited an entry ('+a+').';
  else if(kind==='pay')t=w+' requests payment of '+a+'. Please clear it.';
  else t=w+' deleted you from their khata.';
@@ -201,8 +206,22 @@ MIG.push('ALTER TABLE users ADD COLUMN tpw TEXT','ALTER TABLE users ADD COLUMN t
 MIG.push('CREATE TABLE IF NOT EXISTS dstage(eid INTEGER NOT NULL,due TEXT NOT NULL,s TEXT NOT NULL,PRIMARY KEY(eid,due,s))',   // due notices already sent: one row per entry + due date + stage
  "INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND (e.due<date('now') OR e.id IN (SELECT eid FROM dues))");   // dues the old system already noticed (and old overdue ones) stay quiet: no flood of new notices   // admin temporary password (hash) and its expiry, only for linking Google
 MIG.push('CREATE INDEX IF NOT EXISTS entries_ab ON entries(a,b)','CREATE INDEX IF NOT EXISTS entries_ba ON entries(b,a)','CREATE INDEX IF NOT EXISTS notes_uid ON notes(uid,id)','CREATE INDEX IF NOT EXISTS parties_ph ON parties(ph)','CREATE INDEX IF NOT EXISTS users_ph ON users(ph)','CREATE INDEX IF NOT EXISTS blocks_ph ON blocks(ph)');   // the lookups every screen load does were scanning whole tables
-const MIGV='25';   // bump this whenever you add a line to MIG
-let ready=0;const init=async(q,env)=>{if(ready)return;const M={};try{for(const r of (await q.prepare('SELECT k,v FROM meta').all()).results)M[r.k]=r.v}catch(e){}const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
+MIG.push('ALTER TABLE oldreq ADD COLUMN t INTEGER NOT NULL DEFAULT 0','ALTER TABLE oldreq ADD COLUMN k TEXT',   // t: 0 = the deleted side asked to get the old khata, 1 = the side that still has it offered to share; k: one khata name (empty = the whole party)
+ 'CREATE TABLE IF NOT EXISTS cutk(uid INTEGER NOT NULL,ph TEXT NOT NULL,k TEXT NOT NULL,lo INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(uid,ph,k))',   // one khata given back after a party delete: entries of khata k above lo (and up to the cut) are visible again
+ 'CREATE INDEX IF NOT EXISTS oldreq_a ON oldreq(a)','CREATE INDEX IF NOT EXISTS oldreq_b ON oldreq(b)',
+ 'UPDATE cuts SET cut=MIN(cut,COALESCE((SELECT c2.cut FROM cuts c2 WHERE c2.uid=(SELECT id FROM users WHERE ph=cuts.ph) AND c2.ph=(SELECT ph FROM users WHERE id=cuts.uid)),0)),old=0 WHERE old=1',   // view-only copies become normal khatas
+ 'ALTER TABLE users ADD COLUMN lrev INTEGER NOT NULL DEFAULT 1',   // goes up on every Ledger change (by triggers), so /sync can skip an unchanged Ledger
+ 'CREATE TRIGGER IF NOT EXISTS lr_le_i AFTER INSERT ON lentries BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_le_u AFTER UPDATE OF dir,amt,cat,note,d,acc,due,eid ON lentries BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_le_d AFTER DELETE ON lentries BEGIN UPDATE users SET lrev=lrev+1 WHERE id=OLD.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_la_i AFTER INSERT ON laccts BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_la_u AFTER UPDATE ON laccts BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_la_d AFTER DELETE ON laccts BEGIN UPDATE users SET lrev=lrev+1 WHERE id=OLD.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_lg_i AFTER INSERT ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_lg_u AFTER UPDATE ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
+ 'CREATE TRIGGER IF NOT EXISTS lr_lg_d AFTER DELETE ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=OLD.uid; END');
+const MIGV='26';   // bump this whenever you add a line to MIG
+let LTOK=0;let ready=0;const init=async(q,env)=>{if(ready)return;const M={};try{for(const r of (await q.prepare('SELECT k,v FROM meta').all()).results)M[r.k]=r.v}catch(e){}const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
@@ -219,6 +238,7 @@ try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced b
   await q.prepare("INSERT OR IGNORE INTO dstage(eid,due,s) SELECT e.id,e.due,x.s FROM entries e JOIN (SELECT 'd0' s UNION ALL SELECT 'od' UNION ALL SELECT 'd1' UNION ALL SELECT 'd7') x WHERE e.due IS NOT NULL AND e.due<?1").bind(new Date(Date.now()+19800000).toISOString().slice(0,10)).run();   // dues already past are not announced again
   await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('duredo','1')").run();await q.prepare('UPDATE users SET rev=rev+1').run()}}catch(e){}
  if(env&&env.TFA_KEY){try{const f=mf('tfseal');if(!f){const rs=await q.prepare("SELECT id,tfs FROM users WHERE tfs LIKE 'p:%'").all();for(const x of rs.results)await q.prepare('UPDATE users SET tfs=? WHERE id=?').bind(await tfSeal(env,x.tfs.slice(2)),x.id).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('tfseal','1')").run()}}catch(e){}}   // once TFA_KEY is set, old plain 2FA secrets get encrypted
+ try{LTOK=(await q.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name GLOB 'lr_*'").first()).n>=9?1:0}catch(e){LTOK=0}   // the light Ledger sync is used only when all nine triggers really exist
  ready=1};
 const admSign=async(env,exp)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode('adm-session|'+env.ADMIN_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64u(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode('adm|'+exp)))};
 const admTok=async env=>{const exp=Date.now()+18e5;return exp+'.'+await admSign(env,exp)};   // the key itself is only used to sign in; every other admin call carries this 30-minute token
@@ -247,10 +267,16 @@ const pairPurge=async(q,x,y)=>{try{await q.prepare('DELETE FROM dues WHERE eid I
  await q.prepare('DELETE FROM khren WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
  await q.prepare('DELETE FROM khdel WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
  await q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
- await q.prepare('DELETE FROM cuts WHERE (ph=?1 AND uid IN (SELECT id FROM users WHERE ph=?2)) OR (ph=?2 AND uid IN (SELECT id FROM users WHERE ph=?1))').bind(x,y).run()};
+ await q.prepare('DELETE FROM cuts WHERE (ph=?1 AND uid IN (SELECT id FROM users WHERE ph=?2)) OR (ph=?2 AND uid IN (SELECT id FROM users WHERE ph=?1))').bind(x,y).run();
+ await q.prepare('DELETE FROM cutk WHERE (ph=?1 AND uid IN (SELECT id FROM users WHERE ph=?2)) OR (ph=?2 AND uid IN (SELECT id FROM users WHERE ph=?1))').bind(x,y).run()};
 // true when the other side can never see entry `id` (not on Bright Khata, or they deleted the party after it): nothing to ask them, so deletes are direct
-const peerGone=async(q,ph,me,id)=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!o)return true;
- const c=await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(o.id,me).first();return !!c&&c.cut>=id};
+const peerGone=async(q,ph,me,id,kh)=>{const r=await q.prepare('SELECT c.cut,(SELECT 1 FROM cutk z WHERE z.uid=u.id AND z.ph=?2 AND z.k=?3 AND ?4>z.lo) rv FROM users u LEFT JOIN cuts c ON c.uid=u.id AND c.ph=?2 WHERE u.ph=?1').bind(ph,me,String(kh||'Personal').toLowerCase(),id).first();   // ONE trip; a khata they got back counts as visible to them
+ if(!r)return true;return r.cut!=null&&r.cut>=id&&!r.rv};
+// ---- old khata ----
+// A deleted party B: A's cut hides every entry up to it. B (who still has them) can give them back: the whole party (A's cut drops to B's own cut) or one khata (a cutk row). Entries B can no longer see (<= B's own cut) are never given back.
+const KL="lower(COALESCE(NULLIF(e.kh,''),'Personal'))";
+const oldN=(q,holdPh,delPh,delId,cut,hc,k)=>q.prepare("SELECT COUNT(*) n FROM entries e WHERE ((e.a=?1 AND e.b=?2) OR (e.a=?2 AND e.b=?1)) AND e.st='a' AND e.id<=?3 AND e.id>?4"+(k?" AND "+KL+"=?5":"")+" AND NOT EXISTS(SELECT 1 FROM cutk z WHERE z.uid=?6 AND z.ph=?1 AND z.k="+KL+" AND e.id>z.lo)").bind(holdPh,delPh,cut,hc,k||'',delId).first();
+const oldRestore=(q,delId,holdPh,hc,k)=>k?q.prepare('INSERT INTO cutk(uid,ph,k,lo) VALUES(?,?,?,?) ON CONFLICT(uid,ph,k) DO UPDATE SET lo=excluded.lo').bind(delId,holdPh,k,hc).run():q.batch([q.prepare('UPDATE cuts SET cut=MIN(cut,?3) WHERE uid=?1 AND ph=?2').bind(delId,holdPh,hc),q.prepare('DELETE FROM cutk WHERE uid=?1 AND ph=?2').bind(delId,holdPh)]);
 const UPI=/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/;
 
 // ---- 2FA with Google Authenticator (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds) ----
@@ -428,12 +454,12 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT id,at,kind,ph,info FROM logs WHERE who=?1 AND (?2='' OR ph=?2) ORDER BY id DESC LIMIT 100 OFFSET ?3").bind(w,ph,off).all();return J({rows:r.results})}
  return er('Unknown action.')}
-const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t);
+const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t,FASTR.has(p));
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 
 if(p==='/ws/ticket'){if(!await throttle(q,'wst:'+u.id,300,36e5))return er('Too many connections. Try again later.',429);const t2=newTok();await q.prepare('DELETE FROM wst WHERE exp<?').bind(Date.now()).run();await q.prepare('INSERT INTO wst(h,uid,exp) VALUES(?,?,?)').bind(await th(t2),u.id,Date.now()+6e4).run();return J({t:t2})}
-if(p==='/logout'){await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
+if(p==='/logout'){UC.delete(u._h);await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
 if(p==='/logout/all'){await killSess(q,u.id);return J({ok:1})}
 if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
 if(p==='/push/sub'){if(!await throttle(q,'ps:'+u.id,20,36e5))return er('Too many requests. Try again in a while.',429);const sb=b.sub||{},k=sb.keys||{},ep=String(sb.endpoint||'');if(!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
@@ -447,7 +473,7 @@ if(p==='/lookup'){if(!await throttle(q,'lk:'+u.id,60,36e5))return er('Too many l
 if(p==='/account/delete'){const dk='del:'+u.ph;if(!await rlOk(q,dk,5,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);if(!await proof(env,u,b)){await rlFail(q,dk,WIN15);return er(u.gonly?GFAIL:'Password is wrong.',400)}
  const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',u.ph);   // other sides' screens refresh
- await d('DELETE FROM sess WHERE uid=?',u.id);await d('DELETE FROM push_subs WHERE uid=?',u.id);await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM tfreq WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
+ ucDrop(u.id);await d('DELETE FROM sess WHERE uid=?',u.id);await d('DELETE FROM cutk WHERE uid=?',u.id);await d('DELETE FROM push_subs WHERE uid=?',u.id);await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM tfreq WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
  await lg(q,'user','delete_account',u.ph);return J({ok:1})}
 if(p==='/tfa/setup'){if(u.tfon)return er('2FA is already on. To turn it off, ask the admin.');
  const sec=b32e(crypto.getRandomValues(new Uint8Array(20)));await q.prepare('UPDATE users SET tfs=?,tfon=0,tfl=0 WHERE id=?').bind(await tfSeal(env,sec),u.id).run();   // waits here until the first code is confirmed
@@ -481,16 +507,14 @@ if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allo
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
 if(p==='/password')return er('Passwords are turned off. Sign in with Google.',410);
 
-if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
- const m=await q.prepare('SELECT MAX(id) m FROM entries WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).first();
- await q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut,old=0').bind(u.id,l.ph,m&&m.m||0).run();   // deleting again hides the old khata again
- await q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).run();
- await q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).run();
- const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();
+if(p==='/party/delete'){const l=await q.prepare('SELECT p.ph,(SELECT MAX(id) FROM entries WHERE (a=?3 AND b=p.ph) OR (a=p.ph AND b=?3)) m,o.id oid,(SELECT cut FROM cuts WHERE uid=o.id AND ph=?3) oc,(SELECT 1 FROM parties WHERE uid=o.id AND ph=?3) op FROM parties p LEFT JOIN users o ON o.ph=p.ph WHERE p.id=?1 AND p.uid=?2').bind(+b.id,u.id,u.ph).first();if(!l)return er('Party not found.',404);   // party + last entry + the other person's cut and party, in ONE trip
+ const mx=l.m||0;
+ await q.batch([q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut,old=0').bind(u.id,l.ph,mx),   // deleting again hides the old khata again
+  q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph),q.prepare('DELETE FROM cutk WHERE uid=? AND ph=?').bind(u.id,l.ph),q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id)]);
  // both sides deleted (or the other number never joined): nobody can see these entries any more, so erase them for good
- let gone=!o;if(o){const oc=await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(o.id,u.ph).first(),op=await q.prepare('SELECT 1 FROM parties WHERE uid=? AND ph=?').bind(o.id,u.ph).first();gone=!!oc&&!op&&oc.cut>=(m&&m.m||0)}
+ const gone=!l.oid||(l.oc!=null&&!l.op&&l.oc>=mx);
  if(gone){await pairPurge(q,u.ph,l.ph);await q.prepare('DELETE FROM cuts WHERE uid=? AND ph=?').bind(u.id,l.ph).run();await lg(q,'user','party_purge',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1,purged:1})}
- if(o)await note(env,o.id,'del',u.ph,u.name,0);   // tell the other person
+ if(l.oid)await note(env,l.oid,'del',u.ph,u.name,0);   // tell the other person
  await lg(q,'user','party_delete',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/party/rename'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
@@ -589,50 +613,66 @@ if(p==='/khata/delete/act'){const r=await q.prepare('SELECT * FROM khdel WHERE i
  else return er('That action is not allowed.');
  await lg(q,'user','khata_delete_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
+if(p==='/old/check'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);   // A is making a new khata: does the other side still hold one with this name?
+ const k=String(b.k||'').trim().replace(/\s+/g,' ').slice(0,30).toLowerCase();if(!k)return J({has:0});
+ const c=await q.prepare("SELECT (SELECT cut FROM cuts WHERE uid=?1 AND ph=?2) cut,COALESCE((SELECT c2.cut FROM cuts c2 JOIN users y ON y.id=c2.uid WHERE y.ph=?2 AND c2.ph=?3),0) hc,(SELECT id FROM users WHERE ph=?2) oid,(SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))) bl,(SELECT 1 FROM oldreq WHERE a=?3 AND b=?2 AND t=0 AND lower(COALESCE(k,''))=?4) pd").bind(u.id,l.ph,u.ph,k).first();
+ if(!c||!c.cut||!c.oid||c.bl)return J({has:0});
+ const n=await oldN(q,l.ph,u.ph,u.id,c.cut,c.hc,k);return J({has:n&&n.n?1:0,pd:c.pd?1:0})}
+
 if(p==='/old/request'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too many requests. Try again in a while.',429);const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
- const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata, so there is no old khata to ask for.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,l.ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
- const c=await q.prepare('SELECT cut,old FROM cuts WHERE uid=? AND ph=?').bind(u.id,l.ph).first();
- if(c&&c.old)return er('You already have the old khata.');if(!c||!c.cut)return er('You have not deleted this party before, so there is no old khata.');
- const hc=(await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(o.id,u.ph).first()||{}).cut||0;
- const n=await q.prepare("SELECT COUNT(*) n FROM entries WHERE "+KPR+" AND st='a' AND id<=?3 AND id>?4").bind(u.ph,l.ph,c.cut,hc).first();
- if(!n.n)return er('They no longer have the old khata.');
- await q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).run();
- await q.prepare('INSERT INTO oldreq(a,b,at) VALUES(?,?,?)').bind(u.ph,l.ph,Date.now()).run();
- await bg((async()=>{await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' is asking you to share your copy of the old khata.'})})());
+ const kk=String(b.k||'').trim().replace(/\s+/g,' ').slice(0,30),k=kk.toLowerCase();   // k empty = the whole party
+ const c=await q.prepare("SELECT (SELECT cut FROM cuts WHERE uid=?1 AND ph=?2) cut,COALESCE((SELECT c2.cut FROM cuts c2 JOIN users y ON y.id=c2.uid WHERE y.ph=?2 AND c2.ph=?3),0) hc,(SELECT id FROM users WHERE ph=?2) oid,(SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))) bl").bind(u.id,l.ph,u.ph).first();   // everything the checks need, in ONE trip
+ if(!c.oid)return er('This party is not on Bright Khata, so there is no old khata to ask for.');
+ if(c.bl)return er('You cannot send a request to this party.');
+ if(!c.cut)return er('You have not deleted this party before, so there is no old khata.');
+ const n=await oldN(q,l.ph,u.ph,u.id,c.cut,c.hc,k);if(!n||!n.n)return er('They no longer have the old khata.');
+ await q.batch([q.prepare("DELETE FROM oldreq WHERE a=?1 AND b=?2 AND t=0 AND lower(COALESCE(k,''))=?3").bind(u.ph,l.ph,k),q.prepare('INSERT INTO oldreq(a,b,at,t,k) VALUES(?,?,?,0,?)').bind(u.ph,l.ph,Date.now(),kk||null)]);
+ await bg((async()=>{await pushSend(env,'uid=?',[c.oid],{title:'Bright Khata',body:(await pName(env,c.oid,u.ph,u.name))+' is asking you to share '+(kk?'the khata “'+kk+'”':'your copy of the old khata')+'.'})})());
  await lg(q,'user','old_request',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
 
+if(p==='/old/share'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too many requests. Try again in a while.',429);const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);   // I still have the entries; the other person deleted me and can get them back
+ const c=await q.prepare("SELECT (SELECT c1.cut FROM cuts c1 JOIN users y ON y.id=c1.uid WHERE y.ph=?2 AND c1.ph=?3) cut,COALESCE((SELECT cut FROM cuts WHERE uid=?1 AND ph=?2),0) hc,(SELECT id FROM users WHERE ph=?2) oid,(SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))) bl").bind(u.id,l.ph,u.ph).first();
+ if(!c.oid)return er('This party is not on Bright Khata.');
+ if(c.bl)return er('You cannot send this to this party.');
+ if(!c.cut)return er('They have not deleted you, so there is no old khata to share.');
+ const n=await oldN(q,u.ph,l.ph,c.oid,c.cut,c.hc,'');if(!n||!n.n)return er('You no longer have an old khata to share.');
+ await q.batch([q.prepare('DELETE FROM oldreq WHERE a=?1 AND b=?2 AND t=1').bind(u.ph,l.ph),q.prepare('INSERT INTO oldreq(a,b,at,t,k) VALUES(?,?,?,1,NULL)').bind(u.ph,l.ph,Date.now())]);
+ await bg((async()=>{await pushSend(env,'uid=?',[c.oid],{title:'Bright Khata',body:(await pName(env,c.oid,u.ph,u.name))+' wants to share the old khata with you.'})})());
+ await lg(q,'user','old_share',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
+
 if(p==='/old/act'){const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
- const mine=r.a===u.ph,oth=mine?r.b:r.a,drop=()=>q.prepare('DELETE FROM oldreq WHERE id=?').bind(r.id).run();
+ const mine=r.a===u.ph,oth=mine?r.b:r.a,drop=()=>q.prepare('DELETE FROM oldreq WHERE id=?').bind(r.id).run(),sh=r.t===1,kk=r.k||'',k=kk.toLowerCase();
  if(b.act==='cancel'&&mine){await drop()}
  else if((b.act==='accept'||b.act==='reject')&&!mine){
-  const ru=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.a).first();
+  // request (t=0): I hold the entries and the asker gets them back. Offer (t=1): the sender holds them and I get them back.
+  const delPh=sh?u.ph:r.a,holdPh=sh?r.a:u.ph,ru=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.a).first();
   if(b.act==='accept'){
-   const c=ru?await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(ru.id,u.ph).first():null,hc=(await q.prepare('SELECT cut FROM cuts WHERE uid=? AND ph=?').bind(u.id,r.a).first()||{}).cut||0;
-   const n=c&&c.cut?await q.prepare("SELECT COUNT(*) n FROM entries WHERE "+KPR+" AND st='a' AND id<=?3 AND id>?4").bind(u.ph,r.a,c.cut,hc).first():null;
-   if(!n||!n.n){await drop();await bump(env,'ph IN (?,?)',r.a,r.b);return er('You no longer have this old khata to share.')}
-   await q.prepare('UPDATE cuts SET old=1 WHERE uid=? AND ph=?').bind(ru.id,u.ph).run()}   // from now on they can VIEW (never edit) the entries up to their cut; their balance is untouched
-  await drop();if(ru)await note(env,ru.id,b.act==='accept'?'orok':'orno',u.ph,u.name,0)}
+   if(!ru){await drop();await bump(env,'ph IN (?,?)',r.a,r.b);return er('This party is no longer available.')}
+   const delId=sh?u.id:ru.id,holdId=sh?ru.id:u.id,c=await q.prepare('SELECT (SELECT cut FROM cuts WHERE uid=?1 AND ph=?2) cut,COALESCE((SELECT cut FROM cuts WHERE uid=?3 AND ph=?4),0) hc').bind(delId,holdPh,holdId,delPh).first();
+   const n=c&&c.cut?await oldN(q,holdPh,delPh,delId,c.cut,c.hc,k):null;
+   if(!n||!n.n){await drop();await bump(env,'ph IN (?,?)',r.a,r.b);return er(sh?'This old khata is no longer available.':'You no longer have this old khata to share.')}
+   await oldRestore(q,delId,holdPh,c.hc,k)}   // from now on it is a NORMAL khata: editable, and part of the balance
+  if(b.act==='accept'&&!k)await q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(r.a,r.b).run();else await drop();   // a whole-party answer settles every pending request between the two
+  if(ru)await note(env,ru.id,b.act==='accept'?(sh?'osok':'orok'):(sh?'osno':'orno'),u.ph,u.name,0,kk?JSON.stringify({k:kk}):undefined)}
  else return er('That action is not allowed.');
  await lg(q,'user','old_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
 if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked after the reply, so they never slow the sync down
  if(b.rev===u.rev)return J({same:1,rev:u.rev});
- const P=x=>q.prepare(x),RS=await q.batch([   // one round trip to the database instead of eight
+ const P=x=>q.prepare(x),LS=!!LTOK&&!!b.lr&&b.lr===u.lrev,RS=await q.batch([   // LS: the app already has this exact Ledger, so it is not read or sent again   // one round trip to the database instead of eight
   P('SELECT 1').bind(),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE a=?2 OR b=?2) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) GROUP BY e.o').bind(u.id,u.ph),
-  P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl,(SELECT COUNT(*) FROM blocks k JOIN users y ON y.id=k.uid WHERE y.ph=p.ph AND k.ph=?2) bb,(SELECT COUNT(*) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)) ud,(SELECT MAX(c.cut) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2) pc,(SELECT CASE WHEN c.old=1 THEN 2 WHEN c.cut>0 AND EXISTS(SELECT 1 FROM entries e WHERE e.st=\'a\' AND e.id<=c.cut AND ((e.a=?2 AND e.b=p.ph) OR (e.a=p.ph AND e.b=?2))) THEN 1 ELSE 0 END FROM cuts c WHERE c.uid=p.uid AND c.ph=p.ph) oc FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?1').bind(u.id,u.ph),
-  P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.id>COALESCE(c.cut,0) ORDER BY e.id').bind(u.ph,u.id),
+  P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl,(SELECT COUNT(*) FROM blocks k JOIN users y ON y.id=k.uid WHERE y.ph=p.ph AND k.ph=?2) bb,(SELECT COUNT(*) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)) ud,(SELECT MAX(c.cut) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2) pc,(SELECT CASE WHEN c.cut>0 AND EXISTS(SELECT 1 FROM entries e WHERE e.st=\'a\' AND e.id<=c.cut AND e.id>COALESCE((SELECT c2.cut FROM cuts c2 WHERE c2.uid=(SELECT id FROM users WHERE ph=p.ph) AND c2.ph=?2),0) AND ((e.a=?2 AND e.b=p.ph) OR (e.a=p.ph AND e.b=?2)) AND NOT EXISTS(SELECT 1 FROM cutk z WHERE z.uid=p.uid AND z.ph=p.ph AND z.k=lower(COALESCE(NULLIF(e.kh,\'\'),\'Personal\')) AND e.id>z.lo)) THEN 1 ELSE 0 END FROM cuts c WHERE c.uid=p.uid AND c.ph=p.ph) oc,(SELECT CASE WHEN x3.cut>0 AND EXISTS(SELECT 1 FROM entries e WHERE e.st=\'a\' AND e.id<=x3.cut AND e.id>COALESCE((SELECT cut FROM cuts WHERE uid=p.uid AND ph=p.ph),0) AND ((e.a=?2 AND e.b=p.ph) OR (e.a=p.ph AND e.b=?2)) AND NOT EXISTS(SELECT 1 FROM cutk z WHERE z.uid=x3.uid AND z.ph=?2 AND z.k=lower(COALESCE(NULLIF(e.kh,\'\'),\'Personal\')) AND e.id>z.lo)) THEN 1 ELSE 0 END FROM cuts x3 WHERE x3.uid=(SELECT id FROM users WHERE ph=p.ph) AND x3.ph=?2) os,(SELECT GROUP_CONCAT(z.k,\'|\') FROM cutk z WHERE z.uid=(SELECT id FROM users WHERE ph=p.ph) AND z.ph=?2) pk FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?1').bind(u.id,u.ph),
+  P('SELECT e.* FROM entries e LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND (e.id>COALESCE(c.cut,0) OR (c.cut IS NOT NULL AND EXISTS(SELECT 1 FROM cutk z WHERE z.uid=?2 AND z.ph=c.ph AND z.k=lower(COALESCE(NULLIF(e.kh,\'\'),\'Personal\')) AND e.id>z.lo))) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
-  P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  P('SELECT id,dir,amt,cat,note,d,acc,due,eid FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
-  P('SELECT id,name,kind,ob,bday,dmode,dval FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
+  LS?P('SELECT 1'):P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
+  LS?P('SELECT 1'):P('SELECT id,dir,amt,cat,note,d,acc,due,eid FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
+  LS?P('SELECT 1'):P('SELECT id,name,kind,ob,bday,dmode,dval FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
-  P("SELECT e.* FROM entries e JOIN cuts c ON c.uid=?2 AND c.old=1 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND e.st='a' AND e.id<=c.cut ORDER BY e.id").bind(u.ph,u.id),   // old (deleted) khata shared back by the other side: view only
-  P('SELECT id,a,b FROM oldreq WHERE a=?1 OR b=?1').bind(u.ph)]),
+  P('SELECT o.id,o.a,o.b,o.t,o.k,x.name xn FROM oldreq o LEFT JOIN users x ON x.ph=(CASE WHEN o.a=?1 THEN o.b ELSE o.a END) WHERE o.a=?1 OR o.b=?1').bind(u.ph)]),
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({rev:u.rev,notes:N,ledger:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[11].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],mine:me}}).filter(r=>r.link),old:RS[10].results.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',mine:me}}).filter(e=>e.link),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ return J({rev:u.rev,notes:N,ledger:LS?{same:1}:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC,lr:u.lrev},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.a===u.ph,ot=me?r.b:r.a;return{id:r.id,link:m[ot],ph:ot,nm:r.xn||'',mine:me,t:r.t||0,k:r.k||''}}).filter(r=>r.link||(!r.mine&&r.t===1)),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
@@ -658,11 +698,11 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
  const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);await pingRows(env,R2[R2.length-1].results);return J({ok:1})}
 
-if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/edit'){const e=await q.prepare('SELECT e.*,(SELECT 1 FROM blocks WHERE (uid=?2 AND ph=(CASE WHEN e.a=?3 THEN e.b ELSE e.a END)) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=(CASE WHEN e.a=?3 THEN e.b ELSE e.a END)))) bl FROM entries e WHERE e.id=?1 AND (e.a=?3 OR e.b=?3)').bind(+b.id,u.id,u.ph).first();if(!e)return er('Entry not found.',404);
  if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
  const DR=/^\d{4}-\d\d-\d\d$/,amt=Math.round(+b.amt),d=DR.test(b.date)?b.date:e.d,due=DR.test(b.due)?b.due:null,nt=String(b.note||'').trim().slice(0,60),oth=e.a===u.ph?e.b:e.a;
  if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');if(due&&due<d)return er('Due date cannot be before the entry date.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
+ if(e.bl)return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
  await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();   // the Ledger row is NOT touched: the user edits their Ledger by hand
@@ -684,14 +724,14 @@ if(p==='/entry/khata'){const e=await q.prepare('SELECT * FROM entries WHERE id=?
  else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
-if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/act'){const e=await q.prepare('SELECT e.*,(SELECT 1 FROM blocks WHERE (uid=?2 AND ph=(CASE WHEN e.a=?3 THEN e.b ELSE e.a END)) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=(CASE WHEN e.a=?3 THEN e.b ELSE e.a END)))) bl FROM entries e WHERE e.id=?1 AND (e.a=?3 OR e.b=?3)').bind(+b.id,u.id,u.ph).first();if(!e)return er('Entry not found.',404);   // entry + blocked check in ONE trip
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
  const oth=e.a===u.ph?e.b:e.a;
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
+ if(e.bl)return er('This party is blocked. Unblock to continue.');
  if(b.act==='delete'&&e.st==='a'&&e.ereq)return er('An edit request is pending on this entry. Settle it first.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
-  else if(e.st==='a'&&!e.del&&await peerGone(q,oth,u.ph,id)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(er){}await x('DELETE FROM entries WHERE id=?',id)}   // other side not joined (or already deleted the party): no approval needed
+  else if(e.st==='a'&&!e.del&&await peerGone(q,oth,u.ph,id,e.kh)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(er){}await x('DELETE FROM entries WHERE id=?',id)}   // other side not joined (or already deleted the party): no approval needed
   else if(e.st==='a'){if(!e.del){await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
  else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
  else if(b.act==='eacc'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
