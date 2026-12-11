@@ -112,7 +112,7 @@ function dueFifo(es,p1){let G=0,R=0;const n=es.map(e=>{const nd=e.a===p1?e.dir:(
 // Each entry + due date + stage is claimed once in dstage, so refresh, repeated calls, two devices or two requests at once never repeat a notice.
 async function dueCheck(env,q,ph){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),tom=new Date(now.getTime()+864e5).toISOString().slice(0,10),lim=new Date(now.getTime()+7*864e5).toISOString().slice(0,10);
  const ST="(CASE WHEN e.due<?3 THEN 'od' WHEN e.due=?3 THEN 'd0' WHEN e.due=?4 THEN 'd1' ELSE 'd7' END)";
- const g=await q.prepare("SELECT DISTINCT CASE WHEN e.a<e.b THEN e.a ELSE e.b END p1,CASE WHEN e.a<e.b THEN e.b ELSE e.a END p2,COALESCE(NULLIF(e.kh,''),'Personal') k FROM entries e WHERE e.due IS NOT NULL AND e.due<=?1 AND e.st='a' AND e.del IS NULL AND (?2 IS NULL OR e.a=?2 OR e.b=?2) AND NOT EXISTS(SELECT 1 FROM dstage s WHERE s.eid=e.id AND s.due=e.due AND s.s="+ST+") LIMIT 30").bind(lim,ph||null,today,tom).all();let n=0;
+ const g=await q.prepare("SELECT DISTINCT CASE WHEN e.a<e.b THEN e.a ELSE e.b END p1,CASE WHEN e.a<e.b THEN e.b ELSE e.a END p2,COALESCE(NULLIF(e.kh,''),'Personal') k FROM entries e WHERE "+(ph?"+e.due IS NOT NULL AND +e.due<=?1 AND (e.a=?2 OR e.b=?2)":"e.due IS NOT NULL AND e.due<=?1 AND ?2 IS NULL")+" AND e.st='a' AND e.del IS NULL AND NOT EXISTS(SELECT 1 FROM dstage s WHERE s.eid=e.id AND s.due=e.due AND s.s="+ST+") LIMIT 30").bind(lim,ph||null,today,tom).all();let n=0;
  const stg=d=>d<today?'od':d===today?'d0':d===tom?'d1':'d7',claim=async(id,d,s)=>{const c=await q.prepare('INSERT OR IGNORE INTO dstage(eid,due,s) VALUES(?,?,?)').bind(id,d,s).run();return !!(c.meta&&c.meta.changes)};
  for(const gr of g.results){
   const es=(await q.prepare("SELECT id,a,b,dir,amt,due,del FROM entries WHERE "+KPR+" AND "+KNM+"=?3 AND st='a'").bind(gr.p1,gr.p2,gr.k).all()).results,{dd,debts}=dueFifo(es,gr.p1),bk={},ids=new Set(debts.map(x=>x.id));
@@ -215,6 +215,7 @@ let ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};try{
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
   try{await q.prepare('UPDATE users SET rev=rev+1').run()}catch(e){}   // every app re-reads its profile once (new fields)
   try{await q.prepare("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)").run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV).run()}catch(e){}}
+ try{if(!mf('idx1')){for(const t of ['khren','khdel','oldreq'])for(const c of ['a','b'])await q.prepare(`CREATE INDEX IF NOT EXISTS ${t}_${c} ON ${t}(${c})`).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('idx1','1')").run()}}catch(e){}   // ONE TIME: /sync was scanning these three tables
  try{const f=mf('oldshare');if(!f){   // ONE TIME: every old view-only copy becomes a normal khata (no new accept needed); old waiting requests (old rules) are dropped
   await q.prepare("INSERT OR IGNORE INTO cutx(uid,eid) SELECT c.uid,e.id FROM cuts c JOIN users ua ON ua.id=c.uid JOIN entries e ON ((e.a=ua.ph AND e.b=c.ph) OR (e.a=c.ph AND e.b=ua.ph)) WHERE c.old=1 AND e.st='a' AND e.id<=c.cut AND e.id>COALESCE((SELECT c2.cut FROM cuts c2 JOIN users yb ON yb.id=c2.uid WHERE yb.ph=c.ph AND c2.ph=ua.ph),0)").run();
   await q.prepare('UPDATE cuts SET old=0 WHERE old=1').run();await q.prepare('DELETE FROM oldreq').run();
@@ -244,6 +245,8 @@ const tcode=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',r=crypto.getRandomVa
 const findTemp=async(q,ph,pw)=>{return null;   // temporary passwords are turned off
  const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
+const EQ="SELECT e.*,EXISTS(SELECT 1 FROM blocks k WHERE (k.uid=?3 AND k.ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END) OR (k.ph=?2 AND k.uid=(SELECT id FROM users WHERE ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END))) _bk,(SELECT id FROM users WHERE ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END) _oid FROM entries e WHERE e.id=?1 AND (e.a=?2 OR e.b=?2)";
+const revQ=(q,x,y)=>q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(x,y);
 const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
 // erase ONE khata (all its entries) for both sides, for good
@@ -309,9 +312,9 @@ const tfaGate=async(env,q,u,b)=>{const raw0=String(b.code||'').trim();if(!raw0)r
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return{err:er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}}
  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run();return{ok:1}};
 
-// at most once a minute per user per server instance; the new notice pings the app by itself
+// at most once in 10 minutes per user per server instance; the new notice pings the app by itself
 const DUEAT=new Map();
-const dueBg=(env,q,u)=>{const n=Date.now();if(n-(DUEAT.get(u.id)||0)<6e4)return;if(DUEAT.size>5e3)DUEAT.clear();DUEAT.set(u.id,n);
+const dueBg=(env,q,u)=>{const n=Date.now();if(n-(DUEAT.get(u.id)||0)<6e5)return;if(DUEAT.size>5e3)DUEAT.clear();DUEAT.set(u.id,n);
  return bg((async()=>{try{await dueCheck(env,q,u.ph)}catch(e){}try{await acctDueCheck(env,q,u.id)}catch(e){}try{await ledgerDueCheck(env,q,u.id)}catch(e){}})())};
 let WCTX=null;   // request context: lets slow background work finish after the reply is sent
 // flood guard: counts every request per IP in memory (free, touches no database). Generous on purpose: many phones on one mobile network share a single IP.
@@ -449,7 +452,7 @@ const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t,!HOT
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 
-if(p==='/ws/ticket'){if(!await throttle(q,'wst:'+u.id,300,36e5))return er('Too many connections. Try again later.',429);const t2=newTok();await q.prepare('DELETE FROM wst WHERE exp<?').bind(Date.now()).run();await q.prepare('INSERT INTO wst(h,uid,exp) VALUES(?,?,?)').bind(await th(t2),u.id,Date.now()+6e4).run();return J({t:t2})}
+if(p==='/ws/ticket'){const t2=newTok(),R=await q.batch([thrStmt(q,'wst:'+u.id,300,36e5),q.prepare('DELETE FROM wst WHERE exp<?').bind(Date.now()),q.prepare('INSERT INTO wst(h,uid,exp) VALUES(?,?,?)').bind(await th(t2),u.id,Date.now()+6e4)]);if(!thrOk(R[0],300))return er('Too many connections. Try again later.',429);return J({t:t2})}
 if(p==='/logout'){AUC.delete(u._h);await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
 if(p==='/logout/all'){await killSess(q,u.id);return J({ok:1})}
 if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
@@ -674,36 +677,37 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
  const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);await pingRows(env,R2[R2.length-1].results);return J({ok:1})}
 
-if(p==='/entry/edit'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
  if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
  const DR=/^\d{4}-\d\d-\d\d$/,amt=Math.round(+b.amt),d=DR.test(b.date)?b.date:e.d,due=DR.test(b.due)?b.due:null,nt=String(b.note||'').trim().slice(0,60),oth=e.a===u.ph?e.b:e.a;
  if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');if(due&&due<d)return er('Due date cannot be before the entry date.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot edit entries for this party.');
+ if(e._bk)return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
- await q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id).run();   // the Ledger row is NOT touched: the user edits their Ledger by hand
- if(ch.some(c=>c[0]==='due'))await q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id).run();   // a new due date gets its own bell notice
- const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'edit',u.ph,u.name,amt,JSON.stringify(ch));   // no approval needed: the other side is only informed
- await lg(q,'user','entry_edit',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
+ const w=[q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id)];   // the Ledger row is NOT touched: the user edits their Ledger by hand
+ if(ch.some(c=>c[0]==='due'))w.push(q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id));
+ w.push(revQ(q,e.a,e.b));const W=await q.batch(w);await pingRows(env,W[W.length-1].results);
+ if(e._oid)await bg(note(env,e._oid,'edit',u.ph,u.name,amt,JSON.stringify(ch)));   // inform the other side after the reply
+ await lg(q,'user','entry_edit',u.ph,oth);return J({ok:1})}
 
-if(p==='/entry/khata'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
  const mv=b.mode==='move',oth=e.a===u.ph?e.b:e.a;
  if(e.st!=='a')return er('This entry cannot be moved or copied.');if(mv&&e.del)return er('A delete request is pending on this entry. Settle it first.');
  let t=String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30);if(!t)return er('Enter a khata name.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('You cannot change entries for this party.');
+ if(e._bk)return er('You cannot change entries for this party.');
  const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(r=>r.n);
  t=ex.find(n=>n.toLowerCase()===t.toLowerCase())||t;const f=e.kh||'Personal';
  if(t.toLowerCase()===f.toLowerCase())return er('Pick a different khata.');
  const st=t.toLowerCase()==='personal'?null:t;
  if(mv){await q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id).run();   // same entry, new khata: balances stay right, no approval needed
-  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(oth).first();if(o)await note(env,o.id,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t}))}
+  if(e._oid)await bg(note(env,e._oid,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t})))}
  else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
-if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/act'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
  const oth=e.a===u.ph?e.b:e.a;
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
+ if(e._bk)return er('This party is blocked. Unblock to continue.');
  if(b.act==='delete'&&e.st==='a'&&e.ereq)return er('An edit request is pending on this entry. Settle it first.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
@@ -720,8 +724,9 @@ if(p==='/entry/act'){const e=await q.prepare('SELECT * FROM entries WHERE id=? A
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
   if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' did not accept your change.'})})())}
  else return er('That action is not allowed.');
- if(b.act==='delete'&&!await q.prepare('SELECT 1 FROM entries WHERE id=?').bind(id).first())await x('DELETE FROM lentries WHERE eid=?',id);   // entry is gone: its linked Ledger row goes too
- await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
+ const w=b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[];   // entry is gone: its linked Ledger row goes too
+ w.push(revQ(q,e.a,e.b));const W=await q.batch(w);await pingRows(env,W[W.length-1].results);
+ await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.DB,null)}catch(e){}

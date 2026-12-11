@@ -205,7 +205,7 @@ async function api(p,b,q){if(!q)spin(1);try{return await api0(p,b)}finally{if(!q
 const RD={'/sync':1,'/lookup':1};   // reads: safe to repeat once if the network blips
 async function api0(p,b,n){const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);let r,j;
  try{r=await fetch(API+p,{method:'POST',signal:ac.signal,headers:{'content-type':'application/json',authorization:'Bearer '+(A&&A.token||'')},body:JSON.stringify(b||{})});j=await r.json().catch(()=>({error:'Bad response.'}))}
- catch(e){clearTimeout(tm);if(RD[p]&&!n){await new Promise(z=>setTimeout(z,600));return api0(p,b,1)}throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
+ catch(e){clearTimeout(tm);if(RD[p]&&!n){await new Promise(z=>setTimeout(z,600+Math.random()*900));return api0(p,b,1)}throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
  clearTimeout(tm);if(r.status===401&&A&&p!=='/login'&&p!=='/password'){A=null;localStorage.removeItem('bk_a');render()}if(!r.ok){const er=new Error(j.error||'Something went wrong.');er.status=r.status;throw er}return j}
 const NA='Not available yet. The server needs the latest update.',isNA=e=>e&&(e.status===404||e.status===405),saveA=()=>{try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}setTimeout(()=>{try{pKeep()}catch(e){}},1500)};
 const lk=id=>D.links.find(l=>l.id===id),nm=l=>l.n||l.rn||('+91 '+l.ph),ent=id=>D.entries.filter(e=>e.link===id),myU=()=>(D.me&&D.me.upi)||(A&&A.upi)||'';
@@ -249,12 +249,12 @@ let OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
 try{const c=JSON.parse(localStorage.getItem('bk_d'));if(c&&A&&c.u===A.phone){D=c.d;R=c.r}}catch(e){}
 const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='INPUT');
 let PT=[];   // entries shown at once while they are still being saved in the background
-function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R,lv:f||!D?undefined:D.lv},R>0);LSY=Date.now();if(!j.same&&!OP){if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;D=j;if(PT.length)D.entries=D.entries.concat(PT.filter(t=>!t.ok));R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
+function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R,lv:!R||!D?undefined:D.lv},R>0);LSY=Date.now();if(!j.same&&!OP){if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;D=j;if(PT.length)D.entries=D.entries.concat(PT.filter(t=>!t.ok));R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
 function ws(){if(!A||WP||(WS&&WS.readyState<2))return;WP=1;
  api('/ws/ticket',{},true).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
  w.onopen=()=>{WB=1e3;WA=Date.now();sync()};
  w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{if(JSON.parse(e.data).r>R)sync(0,1)}catch(x){}};
- w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB);WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB);WB=Math.min(WB*2,15e3)}})}
+ w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)}})}
 function bt(b){return b>0?'<b class="ok">'+fmt(b)+'</b><small class="ok">You\'ll get</small>':b<0?'<b class="bad">'+fmt(b)+'</b><small class="bad">You\'ll give</small>':'<b>'+fmt(0)+'</b><small>Settled</small>'}
 /* ===== Date filter ===== */
 const DF=[['all','All time'],['today','Today'],['yest','Yesterday'],['w7','Last 7 days'],['mon','This month'],['lmon','Last month'],['due','Due date'],['cus','Custom range']];
@@ -771,7 +771,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.41';
+const BUILD='1.1.1.42';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
