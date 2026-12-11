@@ -613,7 +613,9 @@ if(p==='/old/share'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too man
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so there is nobody to share with.');
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,l.ph,o.id,u.ph).first())return er('You cannot share with this party.');
  const n=await q.prepare('SELECT COUNT(*) n '+SHQ).bind(l.ph,u.ph,u.id,o.id).first();   // only what they do not have
- if(!n||!n.n)return er('Nothing to share. '+'They already have everything you have.');
+ if(!n||!n.n){   // TEMPORARY check numbers in the message, to find out why nothing can be shared; remove this block later
+  const dg=await q.prepare('SELECT (SELECT COUNT(*) FROM entries WHERE '+KPR+') tot,(SELECT MAX(id) FROM entries WHERE '+KPR+') mx,(SELECT cut FROM cuts WHERE uid=?4 AND ph=?2) rc,(SELECT cut FROM cuts WHERE uid=?3 AND ph=?1) sc,(SELECT COUNT(*) FROM cutx WHERE uid=?4 AND eid IN (SELECT id FROM entries WHERE '+KPR+')) rx').bind(l.ph,u.ph,u.id,o.id).first()||{};
+  return er('Nothing to share. They already have everything you have. [check: entries '+dg.tot+', last id '+dg.mx+', their delete mark '+(dg.rc==null?'none':dg.rc)+', already given to them '+dg.rx+', your delete mark '+(dg.sc==null?'none':dg.sc)+']')}
  await q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph).run();
  await q.prepare('INSERT INTO oldreq(a,b,at) VALUES(?,?,?)').bind(l.ph,u.ph,Date.now()).run();   // a = receives, b = shares
  await bg((async()=>{await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to share a khata with you.'})})());
