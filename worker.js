@@ -220,7 +220,7 @@ MIG.push('ALTER TABLE oldreq ADD COLUMN t INTEGER NOT NULL DEFAULT 0','ALTER TAB
  'CREATE TRIGGER IF NOT EXISTS lr_lg_i AFTER INSERT ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
  'CREATE TRIGGER IF NOT EXISTS lr_lg_u AFTER UPDATE ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=NEW.uid; END',
  'CREATE TRIGGER IF NOT EXISTS lr_lg_d AFTER DELETE ON ledgers BEGIN UPDATE users SET lrev=lrev+1 WHERE id=OLD.uid; END');
-const WVER='old-khata-26';   // shown in Settings next to the app version, so you can see the new server is live
+const WVER='old-khata-27';   // shown in Settings next to the app version, so you can see the new server is live
 const MIGV='26';   // bump this whenever you add a line to MIG
 let LTOK=0;let ready=0;const init=async(q,env)=>{if(ready)return;const M={};try{for(const r of (await q.prepare('SELECT k,v FROM meta').all()).results)M[r.k]=r.v}catch(e){}const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
  if(!m0||m0.v!==MIGV){for(const m of MIG){try{await q.prepare(m).run()}catch(e){}}
@@ -625,8 +625,8 @@ if(p==='/old/request'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too m
  const c=await q.prepare("SELECT (SELECT cut FROM cuts WHERE uid=?1 AND ph=?2) cut,COALESCE((SELECT c2.cut FROM cuts c2 JOIN users y ON y.id=c2.uid WHERE y.ph=?2 AND c2.ph=?3),0) hc,(SELECT id FROM users WHERE ph=?2) oid,(SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))) bl").bind(u.id,l.ph,u.ph).first();   // everything the checks need, in ONE trip
  if(!c.oid)return er('This party is not on Bright Khata, so there is no old khata to ask for.');
  if(c.bl)return er('You cannot send a request to this party.');
- if(!c.cut)return er('You have not deleted this party before, so there is no old khata.');
- const n=await oldN(q,l.ph,u.ph,u.id,c.cut,c.hc,k);if(!n||!n.n)return er('They no longer have the old khata.');
+ if(!c.cut)return er('You already have everything they can share.');
+ const n=await oldN(q,l.ph,u.ph,u.id,c.cut,c.hc,k);if(!n||!n.n)return er('You already have everything they can share.');
  await q.batch([q.prepare("DELETE FROM oldreq WHERE a=?1 AND b=?2 AND t=0 AND lower(COALESCE(k,''))=?3").bind(u.ph,l.ph,k),q.prepare('INSERT INTO oldreq(a,b,at,t,k) VALUES(?,?,?,0,?)').bind(u.ph,l.ph,Date.now(),kk||null)]);
  await bg((async()=>{await pushSend(env,'uid=?',[c.oid],{title:'Bright Khata',body:(await pName(env,c.oid,u.ph,u.name))+' is asking you to share '+(kk?'the khata “'+kk+'”':'your copy of the old khata')+'.'})})());
  await lg(q,'user','old_request',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
@@ -635,8 +635,8 @@ if(p==='/old/share'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too man
  const c=await q.prepare("SELECT (SELECT c1.cut FROM cuts c1 JOIN users y ON y.id=c1.uid WHERE y.ph=?2 AND c1.ph=?3) cut,COALESCE((SELECT cut FROM cuts WHERE uid=?1 AND ph=?2),0) hc,(SELECT id FROM users WHERE ph=?2) oid,(SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))) bl").bind(u.id,l.ph,u.ph).first();
  if(!c.oid)return er('This party is not on Bright Khata.');
  if(c.bl)return er('You cannot send this to this party.');
- if(!c.cut)return er('They have not deleted you, so there is no old khata to share.');
- const n=await oldN(q,u.ph,l.ph,c.oid,c.cut,c.hc,'');if(!n||!n.n)return er('You no longer have an old khata to share.');
+ if(!c.cut)return er('They already have everything you can see.');
+ const n=await oldN(q,u.ph,l.ph,c.oid,c.cut,c.hc,'');if(!n||!n.n)return er('They already have everything you can see.');
  await q.batch([q.prepare('DELETE FROM oldreq WHERE a=?1 AND b=?2 AND t=1').bind(u.ph,l.ph),q.prepare('INSERT INTO oldreq(a,b,at,t,k) VALUES(?,?,?,1,NULL)').bind(u.ph,l.ph,Date.now())]);
  await bg((async()=>{await pushSend(env,'uid=?',[c.oid],{title:'Bright Khata',body:(await pName(env,c.oid,u.ph,u.name))+' wants to share the old khata with you.'})})());
  await lg(q,'user','old_share',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
