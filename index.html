@@ -257,9 +257,9 @@ mergeE=(old,j)=>{const x=new Set(j.gone.concat(j.entries.map(e=>e.id)));return o
 function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R,lv:!R||!D?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);LSY=Date.now();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;D=j;if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
 function ws(){if(!A||WP||(WS&&WS.readyState<2))return;WP=1;
  api('/ws/ticket',{},true).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
- w.onopen=()=>{WB=1e3;WO=WA=Date.now();sync()};
+ w.onopen=()=>{WO=WA=Date.now();sync()};
  w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{const j=JSON.parse(e.data);if(j.r>R&&!(j.e&&ltLive(j)))sync(0,1)}catch(x){}};
- w.onclose=()=>{if(WS===w)WS=null;if(Date.now()-WO>1e4)WB=3e2;if(A)setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,4e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,4e3)}})}
+ w.onclose=()=>{if(WS===w)WS=null;if(Date.now()-WO>3e4)WB=3e2;if(A)setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)}})}
 /* ===== Live: changes from the other side arrive inside the live message ===== */
 const LIN=1;   // 0 = everything comes through /sync instead of straight over the live connection
 // a new entry from the other side arrives inside the live message itself. Used only when nothing was missed (revision is exactly +1) and I already know that party; otherwise the normal /sync runs.
@@ -800,7 +800,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.51';
+const BUILD='1.1.1.53';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
