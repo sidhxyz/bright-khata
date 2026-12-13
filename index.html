@@ -781,8 +781,8 @@ const inp=e=>e.target.closest&&e.target.closest('input,textarea');document.addEv
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.closest&&e.target.closest('.au')&&e.target.tagName==='INPUT'){const g=$('[data-k=auth]');if(g&&!g.disabled)K.auth(g)}if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
 document.addEventListener('input',e=>{if(e.target.id==='pm'&&V.sh&&V.sh.t==='p'){const m=e.target.value.replace(/\D/g,'').slice(0,10);if(e.target.value!==m)e.target.value=m;if(m.length===10)plook(m);else{V.sh.found=null;$('#pr').innerHTML='';msg('se','');const b=$('#psb');b.disabled=true;b.textContent='Save party'}return}if(e.target.id==='q'||e.target.id==='lq'||e.target.id==='aq'){const id=e.target.id;V[id]=e.target.value;clearTimeout(window.__qt);window.__qt=setTimeout(()=>{const el=$('#'+id),p=el?el.selectionStart:0;render();const q=$('#'+id);if(q){q.focus();q.setSelectionRange(p,p)}},90)}});
 var TK=Date.now(),WO=0;setInterval(()=>{const n=Date.now();if(n-TK>15e3&&WS&&WS.readyState===1)WA=n-2e4;TK=n;if(WS&&WS.readyState===1)n-WA>25e3?WS.close():WS.send('ping')},1e4);
-const wo=()=>WS&&WS.readyState===1,lp=()=>{if(!document.hidden&&Date.now()-LSY>(wo()?18e4:4e3))sync();setTimeout(lp,wo()?3e4:2e3)};setTimeout(lp,8e3);
-const wk=()=>{const t=Date.now();if(t-WK<2e3)return;WK=t;ws();if(!wo()||t-LSY>3e4)sync()};document.addEventListener('visibilitychange',()=>{if(!document.hidden)wk()});addEventListener('focus',wk);addEventListener('online',wk);
+var WD=0;const wo=()=>WS&&WS.readyState===1,lp=()=>{if(wo())WD=0;else if(!WD)WD=Date.now();const dn=WD?Date.now()-WD:0;if(!document.hidden&&Date.now()-LSY>(wo()?6e5:dn<3e4?4e3:dn<9e4?8e3:15e3))sync();setTimeout(lp,wo()?3e4:2e3)};setTimeout(lp,8e3);
+const wk=()=>{const t=Date.now();if(t-WK<2e3)return;WK=t;ws();if(!wo()||t-LSY>18e4)sync()};document.addEventListener('visibilitychange',()=>{if(!document.hidden)wk()});addEventListener('focus',wk);addEventListener('online',wk);
 document.addEventListener('focusout',()=>setTimeout(()=>{if(V.d&&!busy()){V.d=0;render()}},300));
 document.addEventListener('input',e=>{const t=e.target;if(!t||!V.sh||V.sh.t!=='e')return;if(t.id==='edd')V.sh.dm=1;else if(t.id==='ed')autoDue()});
 addEventListener('change',e=>{const t=e.target;if(t&&t.id==='ed'&&V.sh&&V.sh.t==='e')autoDue()});
@@ -800,7 +800,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.50';
+const BUILD='1.1.1.51';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
