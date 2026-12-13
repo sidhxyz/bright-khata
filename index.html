@@ -258,8 +258,19 @@ function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}
 function ws(){if(!A||WP||(WS&&WS.readyState<2))return;WP=1;
  api('/ws/ticket',{},true).then(j=>{WP=0;if(!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
  w.onopen=()=>{WB=1e3;WA=Date.now();sync()};
- w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{if(JSON.parse(e.data).r>R)sync(0,1)}catch(x){}};
+ w.onmessage=e=>{WA=Date.now();if(e.data==='pong')return;try{const j=JSON.parse(e.data);if(j.y){ltShow(j.f);return}if(j.off){LTP=0;return}if(j.r>R&&!(j.e&&ltLive(j)))sync(0,1)}catch(x){}};
  w.onclose=()=>{if(WS===w)WS=null;if(A)setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)}})}
+/* ===== Live: "is adding an entry" + new entries straight over the live connection ===== */
+let LTP=1,LTT=0,LTN=0,LTS=null,LTK=0;   // LTP: 0 = typing signal off. The server can also switch it off (TYPING_OFF)
+const LIN=1;   // 0 = new entries always come through /sync instead of straight over the live connection
+function ltShow(ph){if(!A||!ph)return;const l=D.links.find(x=>x.ph===ph);if(!l)return;let b=document.getElementById('ty');if(!b){b=document.createElement('div');b.id='ty';b.setAttribute('role','status');b.style.cssText='position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 8px);transform:translateX(-50%);z-index:9999;max-width:90vw;padding:6px 14px;border-radius:99px;background:#111827;color:#fff;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.25);pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';document.body.appendChild(b)}b.textContent=nm(l)+' is adding an entry…';b.style.display='';clearTimeout(LTK);LTK=setTimeout(()=>{b.style.display='none'},8e3)}   // goes away by itself after 8 seconds
+document.addEventListener('input',e=>{const t=e.target;if(!LTP||!t||(t.id!=='ea'&&t.id!=='en')||!V.sh||V.sh.t!=='e'||!WS||WS.readyState!==1)return;if(LTS!==V.sh){LTS=V.sh;LTN=0}const now=Date.now();if(now-LTT<5e3||LTN>=6)return;const l=lk(V.pid);if(!l)return;LTT=now;LTN++;try{WS.send(JSON.stringify({y:1,to:l.ph}))}catch(x){}});   // one small message every 5 seconds, at most 6 per entry screen
+// a new entry from the other side arrives inside the live message itself. Used only when nothing was missed (revision is exactly +1) and I already know that party; otherwise the normal /sync runs.
+function ltLive(j){try{const x=j.e;if(!LIN||!A||SB||OP||j.r!==R+1||!x||!(x.id>0))return false;const l=D.links.find(p=>p.ph===x.f);if(!l||D.entries.some(e=>e.id===x.id))return false;
+ const ne={id:x.id,link:l.id,st:'a',dir:x.dir==='g'?'r':'g',amt:x.amt,note:x.note||'',d:x.d,kh:x.kh||'',due:x.due||'',mine:false,del:null,er:null};
+ D.entries=D.entries.filter(e=>e.id>0).concat([ne]).sort((a,b)=>a.id-b.id).concat(D.entries.filter(e=>e.id<=0));R=j.r;
+ try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}
+ if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render();return true}catch(e){return false}}
 function bt(b){return b>0?'<b class="ok">'+fmt(b)+'</b><small class="ok">You\'ll get</small>':b<0?'<b class="bad">'+fmt(b)+'</b><small class="bad">You\'ll give</small>':'<b>'+fmt(0)+'</b><small>Settled</small>'}
 /* ===== Date filter ===== */
 const DF=[['all','All time'],['today','Today'],['yest','Yesterday'],['w7','Last 7 days'],['mon','This month'],['lmon','Last month'],['due','Due date'],['cus','Custom range']];

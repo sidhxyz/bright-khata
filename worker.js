@@ -32,7 +32,7 @@ const hash=async(p,s)=>{const k=await crypto.subtle.importKey('raw',new TextEnco
 const ph10=v=>String(v||'').replace(/\D/g,'').slice(-10);
 const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 // bump revision of the users matching `where`, then ping each of their open devices
-const pingRows=async(env,rows)=>{const p=Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p};   // tell the open apps to refresh (never blocks the reply)
+const pingRows=async(env,rows,ex)=>{const p=Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev+(ex&&ex.id===x.id?'&e='+encodeURIComponent(JSON.stringify(ex.e)):'')).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p};   // tell the open apps to refresh (never blocks the reply)
 async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await pingRows(env,r.results)}
 
 // balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
@@ -336,7 +336,7 @@ if(req.method==='OPTIONS')return new Response(null,{headers:H});
  if(+(req.headers.get('content-length')||0)>262144)return er('Request too large.',413)}
 await init(q,env);
 if(p==='/ws'){const w=(await q.prepare('DELETE FROM wst WHERE h=? AND exp>? RETURNING uid').bind(await th(url.searchParams.get('t')||''),Date.now()).all()).results[0];   // a ticket works once, for 60 seconds
- const u=w&&await q.prepare('SELECT id FROM users WHERE id=? AND dis=0').bind(w.uid).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
+ const u=w&&await q.prepare('SELECT id,ph FROM users WHERE id=? AND dis=0').bind(w.uid).first();if(!u)return new Response('no',{status:401});const r2=new Request(req);r2.headers.set('x-uid',String(u.id));r2.headers.set('x-ph',u.ph);return hub(env,u.id).fetch(r2)}   // the Hub learns who is connected only from here, never from the browser
 if(req.method!=='POST')return er('Not found',404);
 const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'||p==='/login')return er('Password sign in is turned off. Tap Continue with Google.',410);
@@ -684,7 +684,8 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
   q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
- const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);await pingRows(env,R2[R2.length-1].results);return J({ok:1})}
+ const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);const rr=R2[R2.length-1].results,eid=R2[1]&&R2[1].meta&&R2[1].meta.last_row_id,rx=env.INLINE_OFF!=='1'&&eid?rr.find(x=>x.id!==u.id):null;   // the other side gets the new entry itself over the live connection, so its app does not need /sync (set INLINE_OFF=1 to turn this off)
+ await pingRows(env,rr,rx?{id:rx.id,e:{id:eid,f:u.ph,dir:b.dir==='r'?'r':'g',amt,note:String(b.note||'').slice(0,60),d,kh:String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30),due:due2||''}}:null);return J({ok:1})}
 
 if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
  if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
@@ -748,8 +749,22 @@ async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,
  return new Response(res.body,{status:res.status,headers:h})}};
 
 // One Hub per user: holds that user's open sockets and forwards revision pings
-export class Hub{constructor(s){this.s=s}
-async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);return new Response(null,{status:101,webSocket:c})}
- const m=JSON.stringify({r:+new URL(r.url).searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
-webSocketMessage(w,m){if(m==='ping')w.send('pong')}
+export class Hub{constructor(s,env){this.s=s;this.env=env;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
+async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);try{s.serializeAttachment({u:+r.headers.get('x-uid')||0,p:r.headers.get('x-ph')||'',c:{},t:0})}catch(e){}return new Response(null,{status:101,webSocket:c})}
+ const U=new URL(r.url);
+ if(U.pathname==='/ty'){const m=JSON.stringify({y:1,f:U.searchParams.get('f')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}   // "is adding an entry": nothing is saved anywhere
+ let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
+ const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e}:{r:+U.searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
+async webSocketMessage(w,m){if(m==='ping'){w.send('pong');return}
+ if(typeof m!=='string'||m.length>80)return;let j;try{j=JSON.parse(m)}catch(e){return}if(!j||j.y!==1)return;
+ const env=this.env;if(env.TYPING_OFF==='1'){try{w.send('{"off":1}')}catch(e){}return}   // set TYPING_OFF=1 to switch the typing signal off for everyone
+ let a;try{a=w.deserializeAttachment()}catch(e){}if(!a||!a.u||!a.p)return;
+ const to=String(j.to||'').replace(/\D/g,'');if(to.length!==10||to===a.p)return;
+ const now=Date.now();if(now-(a.t||0)<4e3)return;a.t=now;   // at most one signal per 4 seconds per person
+ const c=a.c||{};let x=c[to];
+ if(!x||x[1]<now-6e5){   // who may I tell? only someone I have as a party, who has not blocked me and whom I have not blocked; remembered for 10 minutes
+  let r=null;try{r=await env.DB.prepare('SELECT x.id FROM users x WHERE x.ph=?1 AND x.dis=0 AND EXISTS(SELECT 1 FROM parties WHERE uid=?2 AND ph=?1) AND NOT EXISTS(SELECT 1 FROM blocks k WHERE (k.uid=?2 AND k.ph=?1) OR (k.uid=x.id AND k.ph=?3))').bind(to,a.u,a.p).first()}catch(e){}
+  x=[r?r.id:0,now];const ks=Object.keys(c);if(ks.length>=6)delete c[ks[0]];c[to]=x}
+ a.c=c;try{w.serializeAttachment(a)}catch(e){}
+ if(x[0])try{await hub(env,x[0]).fetch('https://hub/ty?f='+a.p)}catch(e){}}
 webSocketClose(w){try{w.close()}catch(e){}}}
