@@ -253,6 +253,7 @@ const findTemp=async(q,ph,pw)=>{return null;   // temporary passwords are turned
  const t=String(pw||'').trim().toUpperCase();if(t.length<6)return null;
  const r=await q.prepare('SELECT id,tp FROM resets WHERE ph=? AND acc=1 AND done=0 AND tp IS NOT NULL AND at>?').bind(ph,Date.now()-TMPMS).all();return r.results.find(x=>safeEq(x.tp,t))||null};
 const EQ="SELECT e.*,EXISTS(SELECT 1 FROM blocks k WHERE (k.uid=?3 AND k.ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END) OR (k.ph=?2 AND k.uid=(SELECT id FROM users WHERE ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END))) _bk,(SELECT id FROM users WHERE ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END) _oid FROM entries e WHERE e.id=?1 AND (e.a=?2 OR e.b=?2)";
+const PGQ="SELECT CASE WHEN o.id IS NULL THEN 1 WHEN c.cut IS NULL OR c.cut<e.id THEN 0 WHEN EXISTS(SELECT 1 FROM cutx WHERE uid=o.id AND eid=e.id) THEN 0 ELSE 1 END g FROM entries e LEFT JOIN users o ON o.ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END LEFT JOIN cuts c ON c.uid=o.id AND c.ph=?2 WHERE e.id=?1 AND (e.a=?2 OR e.b=?2)";   // same answer as peerGone(), in the same database trip as the entry lookup
 const revQ=(q,x,y)=>q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(x,y);
 const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
@@ -336,7 +337,7 @@ if(req.method==='OPTIONS')return new Response(null,{headers:H});
  if(+(req.headers.get('content-length')||0)>262144)return er('Request too large.',413)}
 await init(q,env);
 if(p==='/ws'){const w=(await q.prepare('DELETE FROM wst WHERE h=? AND exp>? RETURNING uid').bind(await th(url.searchParams.get('t')||''),Date.now()).all()).results[0];   // a ticket works once, for 60 seconds
- const u=w&&await q.prepare('SELECT id,ph FROM users WHERE id=? AND dis=0').bind(w.uid).first();if(!u)return new Response('no',{status:401});const r2=new Request(req);r2.headers.set('x-uid',String(u.id));r2.headers.set('x-ph',u.ph);return hub(env,u.id).fetch(r2)}   // the Hub learns who is connected only from here, never from the browser
+ const u=w&&await q.prepare('SELECT id FROM users WHERE id=? AND dis=0').bind(w.uid).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
 const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'||p==='/login')return er('Password sign in is turned off. Tap Continue with Google.',410);
@@ -696,7 +697,7 @@ if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();
  if(!ch.length)return J({ok:1,same:1});
  const w=[q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id)];   // the Ledger row is NOT touched: the user edits their Ledger by hand
  if(ch.some(c=>c[0]==='due'))w.push(q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id));
- w.push(revQ(q,e.a,e.b));const W=await q.batch(w);await pingRows(env,W[W.length-1].results);
+ w.push(revQ(q,e.a,e.b));const W=await q.batch(w);const rr=W[W.length-1].results,ry=env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:{t:'u',id:e.id,f:u.ph,amt,note:nt,d,due:due||''}}:null);   // the other side sees the edited entry at once
  if(e._oid)await bg(note(env,e._oid,'edit',u.ph,u.name,amt,JSON.stringify(ch)));   // inform the other side after the reply
  await lg(q,'user','entry_edit',u.ph,oth);return J({ok:1})}
 
@@ -714,16 +715,16 @@ if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first()
  else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
-if(p==='/entry/act'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
+if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id),q.prepare(PGQ).bind(+b.id,u.ph)]),e=R0[0].results[0],PG=!!(R0[1].results[0]&&R0[1].results[0].g);if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();
  const oth=e.a===u.ph?e.b:e.a;
- if(e._bk)return er('This party is blocked. Unblock to continue.');
+ let ix=null;const pre=[];if(e._bk)return er('This party is blocked. Unblock to continue.');
  if(b.act==='delete'&&e.st==='a'&&e.ereq)return er('An edit request is pending on this entry. Settle it first.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)await x('DELETE FROM entries WHERE id=?',id);
-  else if(e.st==='a'&&!e.del&&await peerGone(q,oth,u.ph,id)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(er){}await x('DELETE FROM entries WHERE id=?',id)}   // other side not joined (or already deleted the party): no approval needed
-  else if(e.st==='a'){if(!e.del){await x('UPDATE entries SET del=? WHERE id=?',u.ph,id);await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph)await x('DELETE FROM entries WHERE id=?',id)}}
- else if(b.act==='keep'&&e.st==='a'&&e.del)await x('UPDATE entries SET del=NULL WHERE id=?',id);
+  else if(e.st==='a'&&!e.del&&PG){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(er){}await x('DELETE FROM entries WHERE id=?',id)}   // other side not joined (or already deleted the party): no approval needed
+  else if(e.st==='a'){if(!e.del){pre.push(q.prepare('UPDATE entries SET del=? WHERE id=?').bind(u.ph,id));ix={t:'x',id,f:u.ph,del:1};await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(mine?e.b:e.a).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete an entry of '+inr(e.amt)+'.'})})())}else if(e.del!==u.ph){if(b.ok!==1)return er('The other person already asked to delete this entry. Check it, then agree or keep.',409);pre.push(q.prepare('DELETE FROM entries WHERE id=?').bind(id))}}}   // the entry goes only when the other side taps "Agree and delete" (ok:1); a plain "Ask to delete" never deletes it
+ else if(b.act==='keep'&&e.st==='a'&&e.del){pre.push(q.prepare('UPDATE entries SET del=NULL WHERE id=?').bind(id));ix={t:'x',id,f:u.ph,del:0}}
  else if(b.act==='eacc'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
   if(!r)await x('UPDATE entries SET ereq=NULL WHERE id=?',id);
   else{if(r.by===u.ph)return er('The other person has to accept this change.');
@@ -734,8 +735,8 @@ if(p==='/entry/act'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();i
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
   if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' did not accept your change.'})})())}
  else return er('That action is not allowed.');
- const w=b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[];   // entry is gone: its linked Ledger row goes too
- w.push(revQ(q,e.a,e.b));const W=await q.batch(w);await pingRows(env,W[W.length-1].results);
+ const w=pre.concat(b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
+ w.push(revQ(q,e.a,e.b));const W=await q.batch(w);const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger row goes with it)
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
@@ -749,22 +750,9 @@ async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,
  return new Response(res.body,{status:res.status,headers:h})}};
 
 // One Hub per user: holds that user's open sockets and forwards revision pings
-export class Hub{constructor(s,env){this.s=s;this.env=env;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
-async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);try{s.serializeAttachment({u:+r.headers.get('x-uid')||0,p:r.headers.get('x-ph')||'',c:{},t:0})}catch(e){}return new Response(null,{status:101,webSocket:c})}
- const U=new URL(r.url);
- if(U.pathname==='/ty'){const m=JSON.stringify({y:1,f:U.searchParams.get('f')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}   // "is adding an entry": nothing is saved anywhere
- let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
+export class Hub{constructor(s){this.s=s;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
+async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);return new Response(null,{status:101,webSocket:c})}
+ const U=new URL(r.url);let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
  const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e}:{r:+U.searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
-async webSocketMessage(w,m){if(m==='ping'){w.send('pong');return}
- if(typeof m!=='string'||m.length>80)return;let j;try{j=JSON.parse(m)}catch(e){return}if(!j||j.y!==1)return;
- const env=this.env;if(env.TYPING_OFF==='1'){try{w.send('{"off":1}')}catch(e){}return}   // set TYPING_OFF=1 to switch the typing signal off for everyone
- let a;try{a=w.deserializeAttachment()}catch(e){}if(!a||!a.u||!a.p)return;
- const to=String(j.to||'').replace(/\D/g,'');if(to.length!==10||to===a.p)return;
- const now=Date.now();if(now-(a.t||0)<4e3)return;a.t=now;   // at most one signal per 4 seconds per person
- const c=a.c||{};let x=c[to];
- if(!x||x[1]<now-6e5){   // who may I tell? only someone I have as a party, who has not blocked me and whom I have not blocked; remembered for 10 minutes
-  let r=null;try{r=await env.DB.prepare('SELECT x.id FROM users x WHERE x.ph=?1 AND x.dis=0 AND EXISTS(SELECT 1 FROM parties WHERE uid=?2 AND ph=?1) AND NOT EXISTS(SELECT 1 FROM blocks k WHERE (k.uid=?2 AND k.ph=?1) OR (k.uid=x.id AND k.ph=?3))').bind(to,a.u,a.p).first()}catch(e){}
-  x=[r?r.id:0,now];const ks=Object.keys(c);if(ks.length>=6)delete c[ks[0]];c[to]=x}
- a.c=c;try{w.serializeAttachment(a)}catch(e){}
- if(x[0])try{await hub(env,x[0]).fetch('https://hub/ty?f='+a.p)}catch(e){}}
+webSocketMessage(w,m){if(m==='ping')w.send('pong')}
 webSocketClose(w){try{w.close()}catch(e){}}}
