@@ -753,6 +753,6 @@ async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,
 export class Hub{constructor(s){this.s=s;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
 async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);return new Response(null,{status:101,webSocket:c})}
  const U=new URL(r.url);let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
- const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e,t:Date.now()}:{r:+U.searchParams.get('r'),t:Date.now()});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
+ const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e}:{r:+U.searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
 webSocketMessage(w,m){if(m==='ping')w.send('pong')}
 webSocketClose(w){try{w.close()}catch(e){}}}
