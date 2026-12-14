@@ -210,7 +210,8 @@ MIG.push('ALTER TABLE users ADD COLUMN lv INTEGER NOT NULL DEFAULT 0');   // led
 for(const[t,ins,upd]of[['lentries','dir,amt,cat,note,d,acc,due,eid',0],['laccts','name,kind,ob,bday,dmode,dval',0],['ledgers','ob,od',0]]){const n='lv_'+t.slice(0,3);
  MIG.push(`CREATE TRIGGER IF NOT EXISTS ${n}_i AFTER INSERT ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END`,`CREATE TRIGGER IF NOT EXISTS ${n}_u AFTER UPDATE OF ${ins} ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END`,`CREATE TRIGGER IF NOT EXISTS ${n}_d AFTER DELETE ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=OLD.uid; END`)}
 MIG.push('CREATE TABLE IF NOT EXISTS cutx(uid INTEGER NOT NULL,eid INTEGER NOT NULL,PRIMARY KEY(uid,eid))','CREATE INDEX IF NOT EXISTS cutx_eid ON cutx(eid)');   // entries the other side shared back to ONE user, although they are older than that user's cut
-const MIGV='26';   // bump this whenever you add a line to MIG
+MIG.push('ALTER TABLE laccts ADD COLUMN isdef INTEGER NOT NULL DEFAULT 0','ALTER TABLE lentries ADD COLUMN own INTEGER NOT NULL DEFAULT 0','CREATE TRIGGER IF NOT EXISTS lv_acc_dflt AFTER UPDATE OF isdef ON laccts BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END');   // isdef: my default account; own=1: I changed this Ledger row by hand, so it no longer follows its Khatabook entry
+const MIGV='27';   // bump this whenever you add a line to MIG
 // change log: ONE row per entry (a delete stays as a tombstone). users.vv changes when WHAT I may see changes, which forces a full sync.
 const DELTA=['CREATE TABLE IF NOT EXISTS chg(seq INTEGER PRIMARY KEY AUTOINCREMENT,eid INTEGER NOT NULL UNIQUE,a TEXT NOT NULL,b TEXT NOT NULL)','CREATE INDEX IF NOT EXISTS chg_a ON chg(a,seq)','CREATE INDEX IF NOT EXISTS chg_b ON chg(b,seq)',
  ...[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']].map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_e${n} AFTER ${op} ON entries BEGIN DELETE FROM chg WHERE eid=${r}.id; INSERT INTO chg(eid,a,b) VALUES(${r}.id,${r}.a,${r}.b); END`),
@@ -256,6 +257,8 @@ const EQ="SELECT e.*,EXISTS(SELECT 1 FROM blocks k WHERE (k.uid=?3 AND k.ph=CASE
 const PGQ="SELECT CASE WHEN o.id IS NULL THEN 1 WHEN c.cut IS NULL OR c.cut<e.id THEN 0 WHEN EXISTS(SELECT 1 FROM cutx WHERE uid=o.id AND eid=e.id) THEN 0 ELSE 1 END g FROM entries e LEFT JOIN users o ON o.ph=CASE WHEN e.a=?2 THEN e.b ELSE e.a END LEFT JOIN cuts c ON c.uid=o.id AND c.ph=?2 WHERE e.id=?1 AND (e.a=?2 OR e.b=?2)";   // same answer as peerGone(), in the same database trip as the entry lookup
 const revQ=(q,x,y)=>q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(x,y);
 const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AND b=?1))';
+const LNB="(CASE WHEN instr(note,' · ')>0 THEN substr(note,1,instr(note,' · ')-1) ELSE note END)";   // the party part of a linked Ledger note ('Party · note')
+const lf=(q,eid,amt,d,nt)=>q.prepare("UPDATE lentries SET amt=?1,d=?2,note=substr(CASE WHEN ?3<>'' THEN "+LNB+"||' · '||?3 ELSE "+LNB+" END,1,60) WHERE eid=?4 AND own=0").bind(amt,d,nt,eid);   // linked Ledger rows follow an edited Khatabook entry, unless I changed that row by hand
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
 // erase ONE khata (all its entries) for both sides, for good
 // keep a copy of a khata's entries for 15 days before they are erased (admin can restore them)
@@ -264,11 +267,13 @@ const khSave=async(q,x,y,k,mx)=>{try{await q.prepare('DELETE FROM khbin WHERE at
  const lim=mx!==undefined,r=await q.prepare('SELECT * FROM entries WHERE '+KPR+' AND '+KNM+'=?3'+(lim?' AND id<=?4':'')).bind(...(lim?[x,y,k,mx]:[x,y,k])).all();
  if(r.results.length)await q.prepare('INSERT INTO khbin(a,b,k,at,n,ent) VALUES(?,?,?,?,?,?)').bind(x,y,k,Date.now(),r.results.length,JSON.stringify(r.results)).run()}catch(e){}};
 const khPurge=async(q,x,y,k)=>{await khSave(q,x,y,k);try{await q.prepare('DELETE FROM cutx WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
+ try{await q.prepare('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3').bind(x,y,k).run();
  await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(x,y,k).run()};
 // erase EVERYTHING between two numbers for good (used once both sides have deleted the party)
 const pairPurge=async(q,x,y)=>{try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
  try{await q.prepare('DELETE FROM cutx WHERE eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
+ try{await q.prepare('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR).bind(x,y).run();
  await q.prepare('DELETE FROM khren WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
  await q.prepare('DELETE FROM khdel WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(x,y).run();
@@ -426,7 +431,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   await lg(q,'admin',on?'disable':'enable',ph);return J({ok:1})}
  if(b.act==='deluser'){const ph=ph10(b.phone),x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   const d=(sql,...a)=>q.prepare(sql).bind(...a).run();
-  if(b.entries)await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph);   // optional: other people lose these entries too
+  if(b.entries){await d('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE a=? OR b=?)',ph,ph);await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph)}   // optional: other people lose these entries too
   await d('DELETE FROM sess WHERE uid=?',x.id);await d('DELETE FROM push_subs WHERE uid=?',x.id);await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM cutx WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM tfreq WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM khdel WHERE a=? OR b=?',ph,ph);await d('DELETE FROM oldreq WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
  if(b.act==='binlist'){await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
@@ -580,12 +585,16 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=Math.round(+b.amt);if(!(amt>
  if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
   await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due) VALUES(?,?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc,due).run()}
- else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0 WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/acc'){
  if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
   await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
+ if(b.act==='default'||b.act==='undefault'){const id=Math.floor(+b.id),on=b.act==='default';
+  if(on&&!(id>0&&await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(id,u.id).first()))return er('Account not found.');
+  const ss=[q.prepare('UPDATE laccts SET isdef=0 WHERE uid=? AND isdef=1').bind(u.id)];if(on)ss.push(q.prepare('UPDATE laccts SET isdef=1 WHERE id=? AND uid=?').bind(id,u.id));
+  await q.batch(ss);await bump(env,'id=?',u.id);return J({ok:1})}   // one default account per person; none = Cash
  const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':b.kind==='l'?'l':'b',ob=Math.round(+b.amt||0),bday=kind==='b'?0:Math.min(31,Math.max(0,Math.floor(+b.bday||0))),dmode=b.dmode==='date'?'date':'days',dval=b.dmode==='date'?Math.min(31,Math.max(0,Math.floor(+b.dval||0))):Math.min(60,Math.max(0,Math.floor(+b.dval||0)));
  if(!name)return er('Enter a name for this account.');if(!Number.isFinite(ob)||Math.abs(ob)>=1e11)return er('Enter a valid amount.');
  if(b.act==='add'){if((await q.prepare('SELECT COUNT(*) n FROM laccts WHERE uid=?').bind(u.id).first()).n>=20)return er('You can add up to 20 accounts.');
@@ -603,6 +612,7 @@ if(p==='/khata/delete'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too 
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();
  const oc=o?await q.prepare('SELECT c.cut FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=?1 AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)').bind(ph,u.ph).first():null;
 if(oc){await khSave(q,u.ph,ph,k,oc.cut);try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
+ try{await q.prepare('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
  await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4').bind(u.ph,ph,k,oc.cut).run();await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}
 if(!o){await khPurge(q,u.ph,ph,k);await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
@@ -653,7 +663,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
   sk?S1():P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
   sk?S1():P('SELECT id,dir,amt,cat,note,d,acc,due,eid FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
-  sk?S1():P('SELECT id,name,kind,ob,bday,dmode,dval FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
+  sk?S1():P('SELECT id,name,kind,ob,bday,dmode,dval,isdef FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT o.id,o.a,o.b,x.name xn FROM oldreq o LEFT JOIN users x ON x.ph=CASE WHEN o.a=?1 THEN o.b ELSE o.a END WHERE o.a=?1 OR o.b=?1').bind(u.ph),
@@ -684,6 +694,7 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  const st=[q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null),
   q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
+ st.push(q.prepare("INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) SELECT y.id,?1,?2,'',?3,?4,COALESCE((SELECT id FROM laccts WHERE uid=y.id AND isdef=1),0),NULL,(SELECT MAX(id) FROM entries WHERE a=?5 AND b=?6) FROM users y WHERE y.ph=?6 AND (EXISTS(SELECT 1 FROM laccts WHERE uid=y.id) OR EXISTS(SELECT 1 FROM ledgers WHERE uid=y.id) OR EXISTS(SELECT 1 FROM lentries WHERE uid=y.id))").bind(b.dir==='r'?'o':'i',amt,((u.name||u.ph)+(String(b.note||'').trim()?' · '+String(b.note||'').trim():'')).slice(0,60),d,u.ph,ph));   // the other person's Ledger gets its own linked row, silently: their default account (Cash if none), only if they use the Ledger
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
  const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);const rr=R2[R2.length-1].results,eid=R2[1]&&R2[1].meta&&R2[1].meta.last_row_id,rx=env.INLINE_OFF!=='1'&&eid?rr.find(x=>x.id!==u.id):null;   // the other side gets the new entry itself over the live connection, so its app does not need /sync (set INLINE_OFF=1 to turn this off)
  await pingRows(env,rr,rx?{id:rx.id,e:{id:eid,f:u.ph,dir:b.dir==='r'?'r':'g',amt,note:String(b.note||'').slice(0,60),d,kh:String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30),due:due2||''}}:null);return J({ok:1})}
@@ -695,7 +706,7 @@ if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();
  if(e._bk)return er('You cannot edit entries for this party.');
  const ch=[];if(amt!==e.amt)ch.push(['amt',e.amt,amt]);if(nt!==(e.note||''))ch.push(['note',e.note||'',nt]);if(d!==e.d)ch.push(['d',e.d,d]);if(due!==(e.due||null))ch.push(['due',e.due||null,due]);
  if(!ch.length)return J({ok:1,same:1});
- const w=[q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id)];   // the Ledger row is NOT touched: the user edits their Ledger by hand
+ const w=[q.prepare('UPDATE entries SET amt=?,note=?,d=?,due=? WHERE id=?').bind(amt,nt,d,due,e.id),lf(q,e.id,amt,d,nt)];   // linked Ledger rows follow (unless changed by hand)
  if(ch.some(c=>c[0]==='due'))w.push(q.prepare('DELETE FROM dues WHERE eid=?').bind(e.id));
  w.push(revQ(q,e.a,e.b));const W=await q.batch(w);const rr=W[W.length-1].results,ry=env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:{t:'u',id:e.id,f:u.ph,amt,note:nt,d,due:due||''}}:null);   // the other side sees the edited entry at once
  if(e._oid)await bg(note(env,e._oid,'edit',u.ph,u.name,amt,JSON.stringify(ch)));   // inform the other side after the reply
@@ -728,14 +739,14 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
  else if(b.act==='eacc'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
   if(!r)await x('UPDATE entries SET ereq=NULL WHERE id=?',id);
   else{if(r.by===u.ph)return er('The other person has to accept this change.');
-   await x('UPDATE entries SET amt=?,note=?,d=?,due=?,ereq=NULL WHERE id=?',r.amt,r.note||'',r.d,r.due||null,id);
+   await x('UPDATE entries SET amt=?,note=?,d=?,due=?,ereq=NULL WHERE id=?',r.amt,r.note||'',r.d,r.due||null,id);await lf(q,id,r.amt,r.d,r.note||'').run();
    if((r.due||null)!==(e.due||null)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(x2){}}
    await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' accepted your change.'})})())}}
  else if(b.act==='erej'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
   if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' did not accept your change.'})})())}
  else return er('That action is not allowed.');
- const w=pre.concat(b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
+ const w=pre.concat(b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND own=0 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
  w.push(revQ(q,e.a,e.b));const W=await q.batch(w);const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger row goes with it)
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}
 return er('Not found',404)};
