@@ -10,7 +10,7 @@ const SIDLE=30*864e5,SMAX=180*864e5;
 const newSess=async(q,uid,req)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
  await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) VALUES(?,?,?,?,?)').bind(h,uid,now,now,dev),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return t};
 // login check cache: the same token is not looked up again for 20 seconds (per Worker instance). /sync and every settings call always look it up fresh.
-const HOT=new Set(['/entry','/entry/edit','/entry/khata','/entry/act','/note','/party','/party/rename','/party/block','/party/delete','/pay/request','/khata/rename','/khata/rename/act','/khata/delete','/khata/delete/act','/old/share','/old/act','/ledger/open','/ledger/add','/ledger/acc','/ledger/del','/ws/ticket','/lookup']);   // calls that may use the cached login check
+const HOT=new Set(['/entry','/entry/edit','/entry/khata','/entry/act','/note','/party','/party/rename','/party/block','/party/delete','/pay/request','/khata/rename','/khata/rename/act','/khata/delete','/khata/delete/act','/old/share','/old/act','/ledger/open','/ledger/add','/ledger/transfer','/ledger/acc','/ledger/del','/ws/ticket','/lookup']);   // calls that may use the cached login check
 const AUC=new Map(),AUMS=2e4,auDrop=uid=>{for(const[k,v]of AUC)if(v.u.id===uid)AUC.delete(k)};
 const authTok=async(q,t,fresh)=>{if(!t)return null;const h=await th(t),now=Date.now();
  if(!fresh){const c=AUC.get(h);if(c&&c.at>now-AUMS)return{...c.u}}
@@ -589,6 +589,14 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=Math.round(+b.amt);if(!(amt>
  else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
+if(p==='/ledger/transfer'){const amt=Math.round(+b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
+ const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),fa=Math.max(0,Math.floor(+b.from||0)),ta=Math.max(0,Math.floor(+b.to||0)),n1=String(b.out||'').trim().slice(0,60),n2=String(b.in||'').trim().slice(0,60);
+ if(fa===ta)return er('Pick two different accounts.');
+ for(const a of[fa,ta])if(a&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(a,u.id).first()))return er('This account was removed. Pick another.');
+ if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=19999)return er('Your ledger is full.');
+ const ins=q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due) VALUES(?,?,?,?,?,?,?,NULL)');
+ await q.batch([ins.bind(u.id,'o',amt,'Transfer',n1,d,fa),ins.bind(u.id,'i',amt,'Transfer',n2,d,ta)]);   // both legs together, or neither
+ await bump(env,'id=?',u.id);return J({ok:1})}
 if(p==='/ledger/acc'){
  if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
   await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
