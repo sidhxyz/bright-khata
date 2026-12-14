@@ -211,7 +211,8 @@ for(const[t,ins,upd]of[['lentries','dir,amt,cat,note,d,acc,due,eid',0],['laccts'
  MIG.push(`CREATE TRIGGER IF NOT EXISTS ${n}_i AFTER INSERT ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END`,`CREATE TRIGGER IF NOT EXISTS ${n}_u AFTER UPDATE OF ${ins} ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END`,`CREATE TRIGGER IF NOT EXISTS ${n}_d AFTER DELETE ON ${t} BEGIN UPDATE users SET lv=lv+1 WHERE id=OLD.uid; END`)}
 MIG.push('CREATE TABLE IF NOT EXISTS cutx(uid INTEGER NOT NULL,eid INTEGER NOT NULL,PRIMARY KEY(uid,eid))','CREATE INDEX IF NOT EXISTS cutx_eid ON cutx(eid)');   // entries the other side shared back to ONE user, although they are older than that user's cut
 MIG.push('ALTER TABLE laccts ADD COLUMN isdef INTEGER NOT NULL DEFAULT 0','ALTER TABLE lentries ADD COLUMN own INTEGER NOT NULL DEFAULT 0','CREATE TRIGGER IF NOT EXISTS lv_acc_dflt AFTER UPDATE OF isdef ON laccts BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END');   // isdef: my default account; own=1: I changed this Ledger row by hand, so it no longer follows its Khatabook entry
-const MIGV='27';   // bump this whenever you add a line to MIG
+MIG.push('ALTER TABLE lentries ADD COLUMN pend INTEGER NOT NULL DEFAULT 0','CREATE TRIGGER IF NOT EXISTS lv_len_pend AFTER UPDATE OF pend ON lentries BEGIN UPDATE users SET lv=lv+1 WHERE id=NEW.uid; END');   // pend=1: a Khatabook entry waiting for the user to pick an account (not counted in balances)
+const MIGV='28';   // bump this whenever you add a line to MIG
 // change log: ONE row per entry (a delete stays as a tombstone). users.vv changes when WHAT I may see changes, which forces a full sync.
 const DELTA=['CREATE TABLE IF NOT EXISTS chg(seq INTEGER PRIMARY KEY AUTOINCREMENT,eid INTEGER NOT NULL UNIQUE,a TEXT NOT NULL,b TEXT NOT NULL)','CREATE INDEX IF NOT EXISTS chg_a ON chg(a,seq)','CREATE INDEX IF NOT EXISTS chg_b ON chg(b,seq)',
  ...[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']].map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_e${n} AFTER ${op} ON entries BEGIN DELETE FROM chg WHERE eid=${r}.id; INSERT INTO chg(eid,a,b) VALUES(${r}.id,${r}.a,${r}.b); END`),
@@ -585,7 +586,7 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=Math.round(+b.amt);if(!(amt>
  if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
   await q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due) VALUES(?,?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc,due).run()}
- else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=?').bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/acc'){
@@ -603,7 +604,11 @@ if(p==='/ledger/acc'){
  else return er('Unknown action.');
  await bump(env,'id=?',u.id);return J({ok:1})}
 
-if(p==='/ledger/del'){await q.prepare('DELETE FROM lentries WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
+if(p==='/ledger/assign'){const ids=(Array.isArray(b.ids)?b.ids:[]).map(x=>Math.floor(+x)).filter(x=>x>0).slice(0,500),acc=Math.floor(+b.acc);
+  if(!ids.length||!(acc>=0))return er('Nothing to update.');
+  if(acc>0&&!await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first())return er('Account not found.');
+  await q.prepare('UPDATE lentries SET acc=?,pend=0 WHERE uid=? AND pend=1 AND id IN ('+ids.map(()=>'?').join(',')+')').bind(acc,u.id,...ids).run();await bump(env,'id=?',u.id);return J({ok:1})}   // pick an account for waiting Khatabook entries
+ if(p==='/ledger/del'){await q.prepare('DELETE FROM lentries WHERE id=? AND uid=?').bind(+b.id,u.id).run();await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/khata/delete'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone),k=String(b.khata||'').trim().slice(0,30);
  if(ph.length!==10||ph===u.ph||!k)return er('Choose a khata.');
@@ -662,7 +667,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   P('SELECT e.* FROM '+(dl?'chg g CROSS JOIN entries e ON e.id=g.eid AND (g.a=?1 OR g.b=?1) AND g.seq>'+(+cs):'entries e')+' LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND (e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?2)) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 50').bind(u.id),
   sk?S1():P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  sk?S1():P('SELECT id,dir,amt,cat,note,d,acc,due,eid FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
+  sk?S1():P('SELECT id,dir,amt,cat,note,d,acc,due,eid,pend FROM lentries WHERE uid=? ORDER BY id').bind(u.id),
   sk?S1():P('SELECT id,name,kind,ob,bday,dmode,dval,isdef FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
@@ -694,7 +699,7 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  const st=[q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null),
   q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?,?,?,?,?,?,?,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
- st.push(q.prepare("INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) SELECT y.id,?1,?2,'',?3,?4,COALESCE((SELECT id FROM laccts WHERE uid=y.id AND isdef=1),0),NULL,(SELECT MAX(id) FROM entries WHERE a=?5 AND b=?6) FROM users y WHERE y.ph=?6 AND (EXISTS(SELECT 1 FROM laccts WHERE uid=y.id) OR EXISTS(SELECT 1 FROM ledgers WHERE uid=y.id) OR EXISTS(SELECT 1 FROM lentries WHERE uid=y.id))").bind(b.dir==='r'?'o':'i',amt,((u.name||u.ph)+(String(b.note||'').trim()?' · '+String(b.note||'').trim():'')).slice(0,60),d,u.ph,ph));   // the other person's Ledger gets its own linked row, silently: their default account (Cash if none), only if they use the Ledger
+ st.push(q.prepare("INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid,pend) SELECT y.id,?1,?2,'',?3,?4,COALESCE((SELECT id FROM laccts WHERE uid=y.id AND isdef=1),0),NULL,(SELECT MAX(id) FROM entries WHERE a=?5 AND b=?6),CASE WHEN EXISTS(SELECT 1 FROM laccts WHERE uid=y.id AND isdef=1) THEN 0 ELSE 1 END FROM users y WHERE y.ph=?6").bind(b.dir==='r'?'o':'i',amt,((u.name||u.ph)+(String(b.note||'').trim()?' · '+String(b.note||'').trim():'')).slice(0,60),d,u.ph,ph));   // the other person's Ledger gets its own linked row, silently: their default account, or 'waiting for an account' (pend=1) if they have none
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
  const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);const rr=R2[R2.length-1].results,eid=R2[1]&&R2[1].meta&&R2[1].meta.last_row_id,rx=env.INLINE_OFF!=='1'&&eid?rr.find(x=>x.id!==u.id):null;   // the other side gets the new entry itself over the live connection, so its app does not need /sync (set INLINE_OFF=1 to turn this off)
  await pingRows(env,rr,rx?{id:rx.id,e:{id:eid,f:u.ph,dir:b.dir==='r'?'r':'g',amt,note:String(b.note||'').slice(0,60),d,kh:String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30),due:due2||''}}:null);return J({ok:1})}
