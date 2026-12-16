@@ -1,5 +1,5 @@
 // Bright Khata API: Cloudflare Worker + D1 (data) + Durable Object "Hub" (realtime pings)
-const H={'content-type':'application/json','access-control-allow-origin':'*','x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS','access-control-max-age':'86400','access-control-expose-headers':'server-timing'};
+const H={'content-type':'application/json','access-control-allow-origin':'*','x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','x-frame-options':'DENY','content-security-policy':"default-src 'none'; frame-ancestors 'none'",'permissions-policy':'camera=(), microphone=(), geolocation=()','strict-transport-security':'max-age=31536000; includeSubDomains','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS','access-control-max-age':'86400','access-control-expose-headers':'server-timing'};
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:H}),er=(m,s=400)=>J({error:m},s);
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 // session tokens are stored only as SHA-256 hashes, so a database leak cannot be used to sign in
@@ -17,7 +17,7 @@ const authTok=async(q,t,fresh)=>{if(!t)return null;const h=await th(t),now=Date.
  const u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
  if(!u)return null;
  if(u._sseen<now-SIDLE||u._sat<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
- if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run()})());   // after the reply, not before it
+ if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run();if(Math.random()<.2)await q.prepare('DELETE FROM rl WHERE t<?').bind(now-2*864e5).run()})());   // after the reply, not before it
  delete u._sat;delete u._sseen;u._h=h;if(AUC.size>300)AUC.clear();AUC.set(h,{u:{...u},at:now});return u};
 const killSess=async(q,uid)=>{auDrop(uid);await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
 const killOthers=(q,uid,h)=>(auDrop(uid),q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run());   // sign out every device except this one
@@ -345,7 +345,7 @@ await init(q,env);
 if(p==='/ws'){const w=(await q.prepare('DELETE FROM wst WHERE h=? AND exp>? RETURNING uid').bind(await th(url.searchParams.get('t')||''),Date.now()).all()).results[0];   // a ticket works once, for 60 seconds
  const u=w&&await q.prepare('SELECT id FROM users WHERE id=? AND dis=0').bind(w.uid).first();return u?hub(env,u.id).fetch(req):new Response('no',{status:401})}
 if(req.method!=='POST')return er('Not found',404);
-const raw=await req.text(),b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
+const raw=await req.text();if(raw.length>262144)return er('Request too large.',413);const b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'||p==='/login')return er('Password sign in is turned off. Tap Continue with Google.',410);
 if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ik,20,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
  const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ik,WIN15);return er('Google sign in failed. Please try again.',401)}
@@ -360,7 +360,8 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
   if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
   const rl=!!ex.gonly&&ex.gre>Date.now();   // the admin unlinked the old Google: any Gmail may link for 30 minutes, with the registered mobile + name, no password
   if(rl&&String(b.name||'').trim().toLowerCase().replace(/\s+/g,' ')!==String(ex.name||'').trim().toLowerCase().replace(/\s+/g,' '))return er('Enter your name exactly as registered on this mobile.',400);
-  if(rl&&await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,ex.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
+  if(rl&&ex.grm&&String(g.email||'').toLowerCase()!==String(ex.grm).toLowerCase())return er('Use the Gmail the admin verified for you.',403);
+   if(rl&&await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,ex.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
   if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
   if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
@@ -394,10 +395,11 @@ if(p==='/app/ver'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").fi
 if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=String(env.ADMIN_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);   // ADMIN_ORIGINS: the only site(s) the admin panel may be opened from
  if(ao.length&&!ao.includes(req.headers.get('origin')||''))return er('Not allowed from here.',403);
  if(!await rlOk(q,ak,8,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);if(!env.ADMIN_KEY)return er('Admin is not set up.',403);
- if(b.act==='login'){if(!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
+ if(b.act==='login'){const al='al:'+(req.headers.get('cf-connecting-ip')||'?');if(!await throttle(q,al,8,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
+   if(!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
   if(env.ADMIN_TOTP){const cd=String(b.code||'').replace(/\D/g,''),m=await q.prepare("SELECT v FROM meta WHERE k='admtfl'").first(),st=cd.length===6?await totpStep(b32d(env.ADMIN_TOTP),cd,+(m&&m.v)||0):0;   // optional second factor: secret ADMIN_TOTP (base32)
    if(!st){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Wrong admin code.',403)}await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('admtfl',?)").bind(String(st)).run()}
-  await lg(q,'admin','login');return J({tok:await admTok(env)})}
+  await q.prepare('DELETE FROM rl WHERE k=?').bind(al).run();await lg(q,'admin','login');return J({tok:await admTok(env)})}
  if(!await admOk(env,b.tok)){await rlFail(q,ak,WIN15);return er('Admin session expired. Sign in again.',401)}
  if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
@@ -420,7 +422,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   const pw=tcode(),exp=Date.now()+18e5;await q.prepare('UPDATE users SET tpw=?,tpx=? WHERE id=?').bind(await hash(pw,x.salt),exp,x.id).run();await lg(q,'admin','temp_pw',ph,'valid 30 min');return J({ok:1,pw,exp})}
  if(b.act==='gunlink'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,gsub FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(!x.gsub)return er('No Google account is linked to this user.');
-  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=NULL,gonly=1 WHERE id=?').bind(Date.now()+18e5,x.id).run();await killSess(q,x.id);   // signed out everywhere; for 30 minutes the user can link ANY Gmail with the registered mobile + name
+  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,gonly=1 WHERE id=?').bind(Date.now()+18e5,String(b.email||'').trim().toLowerCase().slice(0,120)||null,x.id).run();await killSess(q,x.id);   // signed out everywhere; for 30 minutes the user can link ANY Gmail with the registered mobile + name
   await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,'30 min relink window');return J({ok:1,relink:1})}
  if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
@@ -698,8 +700,8 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  // trip 1: rate limit + blocked check + the Ledger account (and its card rules), all together
  const R1=await q.batch([thrStmt(q,'en:'+u.id,200,36e5),
   q.prepare('SELECT uid FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,ph,u.ph),
-  lacc>0?q.prepare('SELECT kind,bday,dmode,dval FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id):q.prepare('SELECT 1 WHERE 0')]);
- if(!thrOk(R1[0],200))return er('Too many entries. Try again in a while.',429);
+  lacc>0?q.prepare('SELECT kind,bday,dmode,dval FROM laccts WHERE id=? AND uid=?').bind(lacc,u.id):q.prepare('SELECT 1 WHERE 0'),thrStmt(q,'enp:'+u.id+':'+ph,60,36e5)]);
+ if(!thrOk(R1[0],200)||!thrOk(R1[3],60))return er('Too many entries. Try again in a while.',429);
  const bk=R1[1].results[0];if(bk)return er(bk.uid===u.id?'You blocked this party. Unblock to add entries.':'You cannot add entries for this party.');
  const ca=lacc>0?R1[2].results[0]:null;if(lacc>0&&!ca)lacc=0;   // that account is gone: use Cash, do not drop the Ledger row
  let due2=due;if(!due2&&b.dir!=='r'&&lacc>0)due2=dueFrom(ca,d);   // given from a credit card: due = the card's billing cycle
@@ -729,7 +731,7 @@ if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first()
  const mv=b.mode==='move',oth=e.a===u.ph?e.b:e.a;
  if(e.st!=='a')return er('This entry cannot be moved or copied.');if(mv&&e.del)return er('A delete request is pending on this entry. Settle it first.');
  let t=String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30);if(!t)return er('Enter a khata name.');
- if(e._bk)return er('You cannot change entries for this party.');
+ if(e._bk)return er('You cannot change entries for this party.');if(!mv&&!await throttle(q,'ec:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);
  const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(r=>r.n);
  t=ex.find(n=>n.toLowerCase()===t.toLowerCase())||t;const f=e.kh||'Personal';
  if(t.toLowerCase()===f.toLowerCase())return er('Pick a different khata.');
@@ -768,7 +770,7 @@ export default{async scheduled(ev,env,ctx){WCTX=ctx;try{await dueCheck(env,env.D
  // card bill + Ledger reminders also go out with the app closed (each one is marked done once, so no repeats)
  try{const us=await env.DB.prepare('SELECT DISTINCT uid FROM laccts WHERE bday>0 AND ob<0 LIMIT 500').all();for(const x of us.results){try{await acctDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}
  try{const today=new Date(Date.now()+19800000).toISOString().slice(0,10),us=await env.DB.prepare('SELECT DISTINCT uid FROM lentries WHERE due IS NOT NULL AND due<=? AND dued=0 LIMIT 500').bind(today).all();for(const x of us.results){try{await ledgerDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}},
-async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'content-type,authorization'}})}if(res.status===101)return res;res.headers.set('server-timing','worker;dur='+(Date.now()-t0));
+async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:H})}if(res.status===101)return res;res.headers.set('server-timing','worker;dur='+(Date.now()-t0));
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
  return new Response(res.body,{status:res.status,headers:h})}};
