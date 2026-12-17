@@ -1,0 +1,26 @@
+name: Check Bright Khata and build review package
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/audit.mjs
+      - run: node tools/release.mjs --check
+      - run: node tools/release.mjs --stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bright-khata-static-review
+          path: static-release/
+          retention-days: 7

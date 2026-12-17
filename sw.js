@@ -3,7 +3,7 @@
    good copy only as an offline fallback. The app itself checks BUILD in index.html and reloads itself when a new one is live. */
 const CACHE='bk-offline',SHELL=['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>Promise.all(SHELL.map(u=>c.add(new Request(u,{cache:'reload'})).catch(()=>{})))))});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('message',e=>{
   if(e.data==='skip')self.skipWaiting();
   else if(e.data==='ver'&&e.ports&&e.ports[0]){const p=e.ports[0];fetch('index.html',{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/\bBUILD='([\d.]+)'/);p.postMessage(m?m[1]:'')}).catch(()=>p.postMessage(''))}
@@ -11,6 +11,16 @@ self.addEventListener('message',e=>{
 self.addEventListener('fetch',e=>{
   const r=e.request,u=new URL(r.url);
   if(r.method!=='GET'||u.origin!==location.origin)return;            /* never touch the Worker API or the PDF library */
-  const key=r.mode==='navigate'?'index.html':r;
-  e.respondWith(fetch(r,{cache:'no-cache'}).then(res=>{if(res.ok){const cp=res.clone();caches.open(CACHE).then(c=>c.put(key,cp))}return res}).catch(()=>caches.match(key)))
+  const shell=SHELL.find(path=>new URL(path,self.registration.scope).pathname===u.pathname);
+  if(!shell)return; // Never cache admin pages or unrelated navigations as the app.
+  const key=(shell==='./'?'index.html':shell);
+  e.respondWith((async()=>{
+    let res;
+    try{res=await fetch(r,{cache:'no-cache'})}catch(err){
+      const cached=await caches.open(CACHE);
+      return await cached.match(key)||Response.error();
+    }
+    if(res.ok&&!res.redirected){try{const cache=await caches.open(CACHE);await cache.put(key,res.clone())}catch{}}
+    return res;
+  })());
 });
