@@ -1,3 +1,5 @@
+import {waitUntil} from 'cloudflare:workers';
+const WCTX={waitUntil:p=>waitUntil(p)};   // always bound to the current request (a shared ctx could drop pushes)
 // Bright Khata API: Cloudflare Worker + D1 (data) + Durable Object "Hub" (realtime pings)
 const H={'content-type':'application/json','access-control-allow-origin':'*','x-content-type-options':'nosniff','cache-control':'no-store','referrer-policy':'no-referrer','x-frame-options':'DENY','content-security-policy':"default-src 'none'; frame-ancestors 'none'",'permissions-policy':'camera=(), microphone=(), geolocation=()','strict-transport-security':'max-age=31536000; includeSubDomains','access-control-allow-headers':'content-type,authorization','access-control-allow-methods':'GET,POST,OPTIONS','access-control-max-age':'86400','access-control-expose-headers':'server-timing'};
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:H}),er=(m,s=400)=>J({error:m},s);
@@ -59,13 +61,17 @@ async function pushEncrypt(sub,text){const te=new TextEncoder(),ua=unb64u(sub.p)
  const prk=await hk(ecdh,auth,bcat(te.encode('WebPush: info\0'),ua,asPub),32),cek=await hk(prk,salt,te.encode('Content-Encoding: aes128gcm\0'),16),nonce=await hk(prk,salt,te.encode('Content-Encoding: nonce\0'),12);
  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},await crypto.subtle.importKey('raw',cek,'AES-GCM',false,['encrypt']),bcat(te.encode(text),new Uint8Array([2]))));
  return bcat(salt,new Uint8Array([0,0,16,0,65]),asPub,ct)}
-// send `msg` {title,body} to every saved device matching the WHERE; returns how many were accepted. Dead devices are removed.
-async function pushSend(env,where,binds,msg){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return 0;let n=0;
+// send `msg` {title,body} to every saved device matching the WHERE; returns how many were accepted. Dead devices are removed, temporary failures are retried.
+async function pushOne(env,s,msg){if(!PUSHOK.test(s.ep)){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();return 'drop'}
+ try{const body=await pushEncrypt(s,JSON.stringify({id:msg.id,title:msg.title||'Bright Khata',body:msg.body||'',url:'./'})),res=await fetch(s.ep,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:'604800',Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
+  if(res.ok)return 'ok';if(res.status===404||res.status===410){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();return 'drop'}
+  return res.status===429||res.status>=500?'retry':'drop'}catch(e){return 'retry'}}
+async function pushSend(env,where,binds,msg){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return 0;let n=0;const again=[],m={...msg,id:crypto.randomUUID()};
  const r=await env.DB.prepare('SELECT id,ep,p,a FROM push_subs WHERE '+where+' LIMIT 300').bind(...binds).all();
- for(const s of r.results){try{if(!PUSHOK.test(s.ep)){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();continue}
-  const body=await pushEncrypt(s,JSON.stringify({title:msg.title||'Bright Khata',body:msg.body||'',url:'./'})),res=await fetch(s.ep,{method:'POST',headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:'86400',Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
-  if(res.status===404||res.status===410)await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();else if(res.ok)n++}catch(e){}}
+ for(const s of r.results){try{const x=await pushOne(env,s,m);if(x==='ok')n++;else if(x==='retry')again.push({sid:s.id,msg:m})}catch(e){}}
+ if(again.length)await hub(env,'retry').fetch('https://hub/retry',{method:'POST',body:JSON.stringify(again)}).catch(()=>0);
  return n}
+const RETRY=[60e3,300e3,1800e3];   // waits before retry 1, 2 and 3
 const bg=async p=>{const x=p.catch(()=>0);if(WCTX)WCTX.waitUntil(x);else await x};   // run in the background after the reply when we can
 const inr=a=>'₹'+((+a||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT p.n,x.name rn FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=? AND p.ph=?').bind(uid,ph).first();if(r&&(r.n||r.rn))return r.n||r.rn;   // same order as the app: the name I saved, then their profile name, then the number
@@ -330,11 +336,11 @@ const tfaGate=async(env,q,u,b)=>{const raw0=String(b.code||'').trim();if(!raw0)r
 const DUEAT=new Map();
 const dueBg=(env,q,u)=>{const n=Date.now();if(n-(DUEAT.get(u.id)||0)<6e5)return;if(DUEAT.size>5e3)DUEAT.clear();DUEAT.set(u.id,n);
  return bg((async()=>{try{await dueCheck(env,q,u.ph)}catch(e){}try{await acctDueCheck(env,q,u.id)}catch(e){}try{await ledgerDueCheck(env,q,u.id)}catch(e){}})())};
-let WCTX=null;   // request context: lets slow background work finish after the reply is sent
+   // request context: lets slow background work finish after the reply is sent
 // flood guard: counts every request per IP in memory (free, touches no database). Generous on purpose: many phones on one mobile network share a single IP.
 const FL=new Map(),FLMAX=300,FLWIN=6e4;
 const flood=ip=>{const now=Date.now();let f=FL.get(ip);if(!f||now-f[1]>FLWIN){if(FL.size>5e3)FL.clear();f=[0,now];FL.set(ip,f)}return ++f[0]>FLMAX};
-const main=async(req,env,ctx)=>{WCTX=ctx;
+const main=async(req,env,ctx)=>{
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
 {const ip=req.headers.get('cf-connecting-ip')||'?';   // runs before any database work, so a flood costs almost nothing
@@ -464,6 +470,10 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
   const r=await q.prepare("SELECT id,at,kind,ph,info FROM logs WHERE who=?1 AND (?2='' OR ph=?2) ORDER BY id DESC LIMIT 100 OFFSET ?3").bind(w,ph,off).all();return J({rows:r.results})}
  return er('Unknown action.')}
+// the push worker reports a replaced subscription while the app is closed; the old address + its secret prove it is the same device. Only updates, never adds.
+if(p==='/push/swap'){const k=b.sub&&b.sub.keys||{},ep=String(b.sub&&b.sub.endpoint||''),old=String(b.old||''),au=String(b.auth||'');if(!old||!au||!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
+ const row=await q.prepare('SELECT id FROM push_subs WHERE ep=? AND a=?').bind(old,au).first();if(!row)return er('Not found.',404);
+ await q.prepare('DELETE FROM push_subs WHERE ep=? AND id<>?').bind(ep,row.id).run();await q.prepare('UPDATE push_subs SET ep=?,p=?,a=?,at=? WHERE id=?').bind(ep,String(k.p256dh),String(k.auth),Date.now(),row.id).run();return J({ok:1})}
 const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t,!HOT.has(p));
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
@@ -712,7 +722,10 @@ if(p==='/entry'){const ph=ph10(b.phone),amt=Math.round(+b.amt),due=/^\d{4}-\d\d-
  st.push(q.prepare("INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid,pend) SELECT y.id,?1,?2,'',?3,?4,COALESCE((SELECT id FROM laccts WHERE uid=y.id AND isdef=1),0),NULL,(SELECT MAX(id) FROM entries WHERE a=?5 AND b=?6),CASE WHEN EXISTS(SELECT 1 FROM laccts WHERE uid=y.id AND isdef=1) THEN 0 ELSE 1 END FROM users y WHERE y.ph=?6").bind(b.dir==='r'?'o':'i',amt,((u.name||u.ph)+(String(b.note||'').trim()?' · '+String(b.note||'').trim():'')).slice(0,60),d,u.ph,ph));   // the other person's Ledger gets its own linked row, silently: their default account, or 'waiting for an account' (pend=1) if they have none
  st.push(q.prepare('UPDATE users SET rev=rev+1 WHERE ph IN (?,?) RETURNING id,rev').bind(u.ph,ph));
  const R2=await q.batch(st);await lg(q,'user','entry',u.ph,ph);const rr=R2[R2.length-1].results,eid=R2[1]&&R2[1].meta&&R2[1].meta.last_row_id,rx=env.INLINE_OFF!=='1'&&eid?rr.find(x=>x.id!==u.id):null;   // the other side gets the new entry itself over the live connection, so its app does not need /sync (set INLINE_OFF=1 to turn this off)
- await pingRows(env,rr,rx?{id:rx.id,e:{id:eid,f:u.ph,dir:b.dir==='r'?'r':'g',amt,note:String(b.note||'').slice(0,60),d,kh:String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30),due:due2||''}}:null);return J({ok:1})}
+ await pingRows(env,rr,rx?{id:rx.id,e:{id:eid,f:u.ph,dir:b.dir==='r'?'r':'g',amt,note:String(b.note||'').slice(0,60),d,kh:String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30),due:due2||''}}:null);
+ const ot=rr.find(x=>x.id!==u.id),nn=String(b.note||'').trim().slice(0,60);   // phone alert for the other side, even when their app is closed
+ if(ot)await bg((async()=>{await pushSend(env,'uid=?',[ot.id],{title:'Bright Khata',body:(await pName(env,ot.id,u.ph,u.name))+(b.dir==='r'?' recorded '+inr(amt)+' received from you':' recorded '+inr(amt)+' given to you')+(nn?' · '+nn:'')+'.'})})());
+ return J({ok:1})}
 
 if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
  if(e.st!=='a')return er('This entry cannot be edited.');if(e.del)return er('A delete request is pending on this entry. Settle it first.');if(e.ereq)return er('An edit request is already pending on this entry. Settle it first.');
@@ -739,6 +752,7 @@ if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first()
  if(mv){await q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id).run();   // same entry, new khata: balances stay right, no approval needed
   if(e._oid)await bg(note(env,e._oid,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t})))}
  else await q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null).run();
+ if(!mv&&e._oid)await bg((async()=>{await pushSend(env,'uid=?',[e._oid],{title:'Bright Khata',body:(await pName(env,e._oid,u.ph,u.name))+' added an entry of '+inr(e.amt)+' in khata “'+t+'”.'})})());
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
 if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id),q.prepare(PGQ).bind(+b.id,u.ph)]),e=R0[0].results[0],PG=!!(R0[1].results[0]&&R0[1].results[0].g);if(!e)return er('Entry not found.',404);
@@ -763,6 +777,8 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
  else return er('That action is not allowed.');
  const w=pre.concat(b.act==='delete'?[q.prepare('DELETE FROM lentries WHERE eid=?1 AND own=0 AND NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)]:[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
  w.push(revQ(q,e.a,e.b));const W=await q.batch(w);const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger row goes with it)
+ const said=b.act==='keep'&&e.st==='a'&&e.del&&e.del!==u.ph?' kept the entry of '+inr(e.amt)+'.':b.act==='delete'&&e.st==='a'&&e.del&&e.del!==u.ph&&!PG?' agreed. The entry of '+inr(e.amt)+' was deleted.':'';
+ if(said&&e._oid)await bg((async()=>{await pushSend(env,'uid=?',[e._oid],{title:'Bright Khata',body:(await pName(env,e._oid,u.ph,u.name))+said})})());
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
@@ -776,9 +792,16 @@ async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,
  return new Response(res.body,{status:res.status,headers:h})}};
 
 // One Hub per user: holds that user's open sockets and forwards revision pings
-export class Hub{constructor(s){this.s=s;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
+export class Hub{constructor(s,env){this.s=s;this.env=env;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
 async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);return new Response(null,{status:101,webSocket:c})}
- const U=new URL(r.url);let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
+ const U=new URL(r.url);
+ if(U.pathname==='/retry'){const at=Date.now()+RETRY[0];for(const x of await r.json())await this.s.storage.put('r:'+crypto.randomUUID(),{...x,n:0,at});await this.arm(at);return new Response('ok')}
+ let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
  const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e}:{r:+U.searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
+async arm(at){const c=await this.s.storage.getAlarm();if(c===null||at<c)await this.s.storage.setAlarm(at)}
+async alarm(){const all=[...await this.s.storage.list({prefix:'r:'})].sort((a,b)=>a[1].at-b[1].at),due=all.filter(x=>x[1].at<=Date.now()).slice(0,15);   // small batches stay inside Worker limits
+ for(const[k,v]of due){let x='retry';try{const s=await this.env.DB.prepare('SELECT id,ep,p,a FROM push_subs WHERE id=?').bind(v.sid).first();x=s?await pushOne(this.env,s,v.msg):'drop'}catch(e){}
+  if(x!=='retry'||v.n+1>=RETRY.length)await this.s.storage.delete(k);else await this.s.storage.put(k,{...v,n:v.n+1,at:Date.now()+RETRY[v.n+1]})}
+ const rest=[...(await this.s.storage.list({prefix:'r:'})).values()];if(rest.length)await this.arm(Math.max(Date.now()+1000,Math.min(...rest.map(v=>v.at))))}
 webSocketMessage(w,m){if(m==='ping')w.send('pong')}
 webSocketClose(w){try{w.close()}catch(e){}}}

@@ -8,14 +8,26 @@ self.addEventListener('push',e=>{
     icon:new URL('icon-192.png',self.registration.scope.replace(/__push\/$/,'')).href,
     badge:new URL('icon-192.png',self.registration.scope.replace(/__push\/$/,'')).href,
     data:{url:d.url||'./'},
-    renotify:false
+    renotify:false,
+    tag:d.id||undefined   // a retried copy replaces the first one instead of showing twice
   }));
 });
-self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or expired the subscription: get a new one; the app sends it to the server the next time it opens
+const store=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('bk-push',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);
+  o.onsuccess=()=>{const d=o.result,t=d.transaction('kv',mode),q=fn(t.objectStore('kv'));t.oncomplete=()=>{d.close();res(q.result)};t.onerror=()=>rej(t.error)}});
+self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or expired the subscription: get a new one and tell the server now
   e.waitUntil((async()=>{
-    try{const k=e.oldSubscription&&e.oldSubscription.options&&e.oldSubscription.options.applicationServerKey;
-      if(k)await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k})}catch(x){}
-  })());
+    const c=await store('readonly',s=>s.get('cfg')).catch(()=>null);
+    let sub=e.newSubscription;
+    if(!sub){
+      let k=e.oldSubscription&&e.oldSubscription.options&&e.oldSubscription.options.applicationServerKey;
+      if(!k&&c&&c.key)k=Uint8Array.from(atob(c.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((c.key.length+3)%4)),x=>x.charCodeAt(0));
+      if(!k)return;
+      sub=await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k});
+    }
+    if(!c)return;   // no saved details yet: the app sends it on the next open
+    const j=sub.toJSON(),r=await fetch(c.api+'/push/swap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({old:c.ep,auth:c.auth,sub:j})});
+    if(r.ok)await store('readwrite',s=>s.put({...c,ep:j.endpoint,auth:j.keys.auth},'cfg'));
+  })().catch(()=>{}));
 });
 self.addEventListener('notificationclick',e=>{
   e.notification.close();

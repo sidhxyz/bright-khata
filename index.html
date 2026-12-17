@@ -638,12 +638,14 @@ const PSUP=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notificat
 const pOn=()=>{try{return PSUP()&&Notification.permission==='granted'&&localStorage.getItem('bk_push')==='1'}catch(e){return false}};
 async function pReg(){const r=await navigator.serviceWorker.register(new URL('push-sw.js',location.href).href,{scope:new URL('__push/',location.href).href,updateViaCache:'none'});
  const w=r.installing||r.waiting||r.active;if(w&&w.state!=='activated')await new Promise(res=>{const f=()=>{if(w.state==='activated'){w.removeEventListener('statechange',f);res()}};w.addEventListener('statechange',f);setTimeout(res,8000)});return r}
+// remembered for push-sw.js, so it can report a replaced subscription while the app is closed
+function pSave(v){try{const o=indexedDB.open('bk-push',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onsuccess=()=>{const d=o.result;d.transaction('kv','readwrite').objectStore('kv').put(v,'cfg').transaction.oncomplete=()=>d.close()}}catch(e){}}
 async function pSub(force){const reg=await pReg(),k=await api('/push/key',{},true);if(!k.key)throw new Error('Push is not set up on the server yet.');
  let sub=await reg.pushManager.getSubscription();
  if(sub&&(force||(sub.expirationTime&&sub.expirationTime<Date.now()+1728e5))){await sub.unsubscribe();sub=null}   // old or expiring subscription: get a fresh one
  if(sub){const cur=sub.options&&sub.options.applicationServerKey;if(cur){const a=new Uint8Array(cur),b=Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0));if(a.length!==b.length||a.some((v,i)=>v!==b[i])){await sub.unsubscribe();sub=null}}}
  if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0))});try{localStorage.setItem('bk_pf',Date.now())}catch(e){}}
- await api('/push/sub',{sub:sub.toJSON()},true);try{localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
+ await api('/push/sub',{sub:sub.toJSON()},true);pSave({api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});try{localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
 const pSubR=async()=>{try{return await pSub()}catch(e){await new Promise(r=>setTimeout(r,1500));return await pSub(true)}};   // the phone's push service often fails the first try and works on the second
 function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);return{st:a.replace(m?m[0]:'',''),bt:m?m[0]:''}}
 function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const x=pSplit();e.innerHTML=x.st;const b=$('#pactbox');if(b)b.innerHTML=x.bt}else e.innerHTML=pRow(0)}
