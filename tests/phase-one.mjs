@@ -79,6 +79,13 @@ try{
  await post('ledger/edit',{...edit,dir:'i'},false);
  await post('ledger/edit',edit);
  assert.deepEqual(rows().map(e=>[e.amt,e.d,e.dir]),[[999,edit.date,'o'],[999,edit.date,'i']]);
+ const opposite={...edit,id:z.id,acc:1,dir:'i',due:'2026-02-02'};
+ await post('ledger/edit',opposite);
+ const unchanged=rows();
+ await post('ledger/edit',{...edit,date:'2026-02-03',amt:200},false);
+ assert.deepEqual(rows(),unchanged);
+ await post('ledger/edit',{...edit,date:opposite.due});
+ assert(rows().every(row=>row.d===opposite.due));
  await post('ledger/del',edit);
  assert.equal(rows().length,0);
  await post('ledger/add',{amt:123,dir:'i',date:'2024-01-01',due:'2024-01-02'});
@@ -86,6 +93,37 @@ try{
  await worker.scheduled({},env,{});
  assert.deepEqual(db.prepare("SELECT amt FROM notes WHERE kind='ldue'").all().map(n=>n.amt),[123]);
  await post('ledger/del',{id:rows()[0].id});
+ // Unlinked transfer rows cannot be edited or deleted, including by older clients.
+ db.exec("INSERT INTO lentries(uid,dir,amt,d,acc,cat) VALUES(1,'o',1000,'2024-04-01',0,'Transfer'),(1,'i',1000,'2024-04-01',1,'Transfer'),(1,'i',1000,'2024-04-01',1,'Transfer')");
+ const [out,first,second]=rows();
+ const pair={id:out.id,other:second.id,amt:1000,date:out.d,from:0,to:1};
+ await post('ledger/del',{id:out.id},false);
+ await post('ledger/edit',{id:out.id,dir:'o',amt:999},false);
+ await post('ledger/link-transfer',{...pair,amt:999},false);
+ await post('ledger/link-transfer',{...pair,other:out.id},false);
+ assert.deepEqual(rows(),[out,first,second]);
+ const oldLV=(await post('sync')).lv;
+ const linked=await post('ledger/link-transfer',pair);
+ assert(linked.transfer_id);
+ assert.deepEqual(rows().map(x=>x.transfer_id),[linked.transfer_id,null,linked.transfer_id]);
+ assert((await post('sync')).lv>oldLV);
+ await post('ledger/link-transfer',{...pair,other:first.id},false);
+ await post('ledger/del',{id:out.id,transfer_id:linked.transfer_id});
+ assert.deepEqual(rows(),[first]);
+ db.exec('DELETE FROM lentries');
+ const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ const day=Number(today.slice(-2));
+ for(const [name,amt,change] of [['Paid',-100000,100000],['Partial',-100000,40000],['Credit',-100000,110000],['Limit',200000,-4500],['Unused',200000,0],['Zero',0,-700]]){
+  await post('ledger/acc',{act:'add',name,kind:'c',amt,bday:day,dmode:'date',dval:day});
+  const acc=prepare('SELECT id FROM laccts WHERE name=?').bind(name).first().id;
+  if(change)await post('ledger/add',{acc,amt:Math.abs(change),dir:change>0?'i':'o',date:today});
+  if(name==='Partial')db.prepare("INSERT INTO lentries(uid,dir,amt,d,acc,pend) VALUES(1,'i',60000,?,?,1)").run(today,acc);
+ }
+ await worker.scheduled({},env,{});
+ await worker.scheduled({},env,{});
+ const reminders=db.prepare("SELECT name,amt FROM notes WHERE kind='acdue' ORDER BY name").all();
+ assert.deepEqual(reminders.map(n=>[n.name,n.amt]),[['Limit',4500],['Partial',60000],['Zero',700]]);
+ db.exec('DELETE FROM lentries');
  // Phase two: repeat the same submission and allow distinct intentional entries.
  for(const date of ['2026-02-29','2026-02-31','2025-13-01','2025-1-1','0000-01-01']){
   await post('ledger/add',{amt:100,date},false);
