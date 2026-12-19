@@ -22,20 +22,20 @@ Not set = open like before (nothing breaks), but set them.
 
 ## 2. Deploy order
 1. `npx wrangler deploy` (worker.js). Everyone stays signed in; tables are created automatically.
-2. Upload index.html, admin.html and _headers to your front-end host.
-3. Bump the cache version in your sw.js so phones fetch the new index.html.
+2. Run `python3 make_csp.py` after any HTML or version change, then `python3 make_csp.py --check` and `node tests/phase-one.mjs` (Node 24).
+3. Publish the HTML, generated `_headers`, service workers, manifest and icons together. Disable host transformations of inline scripts. Cloudflare Pages and Netlify support this file. GitHub Pages ignores it.
 
-Apps opened before step 2 lose the live (websocket) connection until reloaded; everything else keeps working.
+## 3. Staging verification
 
-## 3. After EVERY edit of the script inside index.html or admin.html
+Use a separate test account and a disposable database. Verify Google sign-in, statements, offline reopening, notification permissions and session expiry before release. Inspect the actual headers on the home, admin and speed pages. Confirm that the admin response uses `no-store`. Keep a matched copy of the prior HTML and headers for rollback.
 
-    python3 make_csp.py
-
-then upload the new _headers. Skipping this makes the browser block the edited script (blank app).
-If anything looks broken, rename `Content-Security-Policy` to `Content-Security-Policy-Report-Only` in _headers to debug.
-`_headers` works on Cloudflare Pages and Netlify. GitHub Pages ignores it.
+The app retains the signed-in session and financial snapshot locally for offline reopening. Logout or an expired session clears the snapshot and read markers. Custom account labels remain scoped by phone on this device until account deletion or browser data removal. Do not share a browser profile when device-level privacy is required.
 
 ## 4. Do in the Cloudflare dashboard (no code)
 - Zero Trust > Access: put the admin page behind an Access policy (your email + MFA).
 - Security > WAF > Rate limiting: add a rule for /google and /admin on the Worker.
 - D1 > your database > Time Travel: confirm it is on and try one restore.
+
+## Local privacy regression checks
+
+With Playwright installed, run `node tests/privacy.cjs`. Set `CHROMIUM` to a local executable if using system Chromium. To include a PDF download test, set `JSPDF_FILE` to a local copy of the pinned jsPDF 2.5.1 UMD build. Browser requests use fixtures and simulated response headers. Live identity services and delivery are outside these checks.

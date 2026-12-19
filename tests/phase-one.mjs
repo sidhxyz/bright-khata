@@ -1,7 +1,9 @@
 // Run with Node 24: node tests/phase-one.mjs. No network or live accounts.
 import assert from 'node:assert/strict';
-import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {DatabaseSync,backup} from 'node:sqlite';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {readFileSync,mkdtempSync,unlinkSync,rmdirSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
@@ -46,7 +48,7 @@ const load=async id=>(await import('data:text/javascript;base64,'+Buffer.from(sr
 try{
  const worker=await load(1);
  await worker.scheduled({},env,{});
- assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'29');
+ assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'30');
  db.exec("INSERT INTO users(ph,name) VALUES('9000000000','Sample')");
  const now=Date.now();
  prepare('INSERT INTO sess(h,uid,at,seen) VALUES(?,1,?,?)').bind(createHash('sha256').update('fixture').digest('hex'),now,now).run();
@@ -84,6 +86,54 @@ try{
  await worker.scheduled({},env,{});
  assert.deepEqual(db.prepare("SELECT amt FROM notes WHERE kind='ldue'").all().map(n=>n.amt),[123]);
  await post('ledger/del',{id:rows()[0].id});
+ // Phase two: repeat the same submission and allow distinct intentional entries.
+ for(const date of ['2026-02-29','2026-02-31','2025-13-01','2025-1-1','0000-01-01']){
+  await post('ledger/add',{amt:100,date},false);
+  await post('ledger/transfer',{amt:100,from:0,to:1,date},false);
+  await post('entry',{phone:'9000000001',amt:100,due:date},false);
+ }
+ const purchase={operationId:'test-transaction-01',amt:111,dir:'o',date:'2024-02-29'};
+ await post('ledger/add',purchase);
+ assert.equal((await post('ledger/add',purchase)).replayed,true);
+ await post('ledger/add',{...purchase,amt:112},false);
+ await post('ledger/add',{...purchase,operationId:'test-transaction-02'});
+ assert.equal(rows().length,2);
+ await post('ledger/del',{id:rows()[0].id});
+ await post('ledger/add',purchase);
+ assert.equal(rows().length,1);
+ const transfer={operationId:'test-transaction-03',amt:200,from:0,to:1};
+ await post('ledger/transfer',transfer);
+ await post('ledger/transfer',transfer);
+ assert.equal(rows().length,3);
+ const shared={operationId:'test-transaction-04',amt:300,phone:'9000000001',dir:'g',lacc:0};
+ await post('entry',shared);
+ await post('entry',shared);
+ assert.equal(prepare('SELECT count(*) n FROM entries').first().n,1);
+ assert.equal(rows().length,4);
+ db.exec("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<501) INSERT INTO lentries(uid,dir,amt,d,pend) SELECT 1,'i',100,'2026-01-01',1 FROM n");
+ const ids=rows().filter(x=>x.pend).map(x=>x.id);
+ const assigned=await post('ledger/assign',{ids,acc:1});
+ assert.equal(assigned.updated,501);
+ assert.equal(rows().filter(x=>x.pend).length,0);
+ assert.equal((await post('ledger/assign',{ids,acc:1})).updated,0);
+ const dir=mkdtempSync(join(tmpdir(),'khata-test-')),file=join(dir,'snapshot.sqlite');
+ await backup(db,file);
+ const restored=new DatabaseSync(file,{readOnly:true});
+ try{
+  assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  assert.deepEqual(restored.prepare('SELECT * FROM lentries ORDER BY id').all(),rows());
+  assert.equal(restored.prepare('SELECT count(*) n FROM receipts').get().n,4);
+ }finally{restored.close();unlinkSync(file);rmdirSync(dir)}
+ // A session revoked by another Worker must stop authorizing subsequent saves.
+ const otherWorker=await load('other-session');
+ await otherWorker.fetch(new Request('https://fixture.invalid/logout',{
+  method:'POST',headers:{authorization:'Bearer fixture'},body:'{}'
+ }),env,{});
+ assert.equal(prepare('SELECT COUNT(*) n FROM sess').first().n,0);
+ const count=rows().length;
+ await post('ledger/add',{amt:100,dir:'i'},false);
+ assert.equal(rows().length,count);
+ db.exec('DELETE FROM lentries');
  db.exec("DROP INDEX transfer_leg; ALTER TABLE lentries DROP COLUMN transfer_id; UPDATE meta SET v='28' WHERE k='mig'; INSERT INTO lentries(uid,amt,dir,d,cat) VALUES(1,200,'i','2026-01-01','Transfer')");
  await (await load(2)).scheduled({},env,{});
  assert.equal(rows()[0].transfer_id,null);
@@ -91,5 +141,5 @@ try{
  db.exec("UPDATE meta SET v='28' WHERE k='mig'; ALTER TABLE parties RENAME COLUMN n TO broken");
  await assert.rejects((await load(3)).scheduled({},env,{}),/no such column/);
  assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'28');
- console.log('Phase one tests passed');
+ console.log('Financial and session regression tests passed');
 }catch(e){console.error(e.message);process.exitCode=1}
