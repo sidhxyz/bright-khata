@@ -78,7 +78,7 @@ async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)retu
  const w=['msg','acdue','ldue'].includes(kind)?name:await pName(env,uid,ph,kind==='due'?'':name),a=inr(amt);let t;
  if(kind==='msg')t=name;else if(kind==='due'){const s0=c.s||'d0',n0=+c.n||0,lead=s0==='od'?'Overdue'+(n0>0?' by '+n0+(n0===1?' day':' days'):''):s0==='d1'?'Due tomorrow':s0==='d7'?'Due in '+n0+' days':'Due today';t=lead+': '+(name==='get'?'collect '+a+' from '+w:'pay '+a+' to '+w)+(c.k&&c.k!=='Personal'?' ('+c.k+')':'')+'.'}
  else if(kind==='ldue')t=name==='i'?'Ledger due: '+a+' money in.':'Ledger due: '+a+' money out.';
- else if(kind==='acdue')t='Payment due for '+w+': '+a+'.';
+ else if(kind==='acdue')t='Outstanding balance for '+w+': '+a+'.';
  else if(kind==='kmove')t=w+' moved an entry of '+a+' from khata “'+(c.f||'')+'” to “'+(c.t||'')+'”.';
  else if(kind==='krok')t=w+' agreed. Khata “'+(c.f||'')+'” is now “'+(c.t||'')+'”.';
  else if(kind==='krno')t=w+' kept the name of khata “'+(c.f||'')+'”. The rename was not approved.';
@@ -129,18 +129,31 @@ async function dueCheck(env,q,ph){const now=new Date(Date.now()+19800000),today=
  if(Math.random()<.02){try{await q.prepare('DELETE FROM dstage WHERE eid NOT IN (SELECT id FROM entries)').run();await q.prepare('DELETE FROM cutx WHERE eid NOT IN (SELECT id FROM entries)').run()}catch(e){}}
  return n}
 
-// card / loan bill reminders: bell notice once per cycle, from 3 days before the due date up to the due date (IST)
+// card / loan bill reminders: bell notice once per cycle, on the due date or up to 3 days later (IST)
 async function acctDueCheck(env,q,uid){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),y=now.getUTCFullYear(),m=now.getUTCMonth();
  const dim=(yy,mm)=>new Date(Date.UTC(yy,mm+1,0)).getUTCDate(),iso=(yy,mm,d)=>new Date(Date.UTC(yy,mm,Math.min(d,dim(yy,mm)))).toISOString().slice(0,10);
  const floor=new Date(Date.parse(today+'T00:00:00Z')-3*864e5).toISOString().slice(0,10);
- const r=await q.prepare('SELECT id,name,ob,bday,dmode,dval,dued FROM laccts WHERE uid=? AND bday>0 AND ob<0').bind(uid).all();let n=0;
+ const r=await q.prepare("SELECT id,name,ob,bday,dmode,dval,dued FROM laccts WHERE uid=? AND bday>0 AND (kind='c' OR ob<0)").bind(uid).all();let n=0;
  for(const a of r.results){let best=null;
   for(const k of [-1,0]){const bill=iso(y,m+k,a.bday);
    const due=a.dmode==='date'?iso(y,m+k,a.dval||1):new Date(Date.parse(bill+'T00:00:00Z')+a.dval*864e5).toISOString().slice(0,10);
    if(due<=today&&due>=floor&&(!best||due>best))best=due}
   if(!best||best===a.dued)continue;
-  const c=await env.DB.prepare('UPDATE laccts SET dued=?1 WHERE id=?2 AND dued IS NOT ?1').bind(best,a.id).run();if(!(c.meta&&c.meta.changes))continue;   // claimed first: two devices or the cron cannot both send it
-  await note(env,uid,'acdue','',a.name,Math.abs(a.ob));n++}
+  // Match Accounts: a positive opening value is a limit. Only posted rows count.
+  // Calculate and claim in one statement so concurrent sync and cron cannot both notify.
+  const claim=await q.prepare(`WITH bill AS MATERIALIZED (
+    SELECT MAX(0, -MIN(a.ob,0) + COALESCE(SUM(
+      CASE l.dir WHEN 'o' THEN l.amt WHEN 'i' THEN -l.amt ELSE 0 END),0)) AS outstanding
+    FROM laccts a LEFT JOIN lentries l ON l.uid=a.uid AND l.acc=a.id AND l.pend=0
+    WHERE a.uid=?1 AND a.id=?2 GROUP BY a.id
+   )
+   UPDATE laccts SET dued=?3 WHERE uid=?1 AND id=?2 AND dued IS NOT ?3
+    AND bday=?4 AND dmode=?5 AND dval=?6 AND (SELECT outstanding FROM bill)>0
+   RETURNING name,(SELECT outstanding FROM bill) AS amount`)
+   .bind(uid,a.id,best,a.bday,a.dmode,a.dval).all();
+  const bill=claim.results[0];
+  if(!bill)continue;
+  await note(env,uid,'acdue','',bill.name,bill.amount);n++}
  return n}
 
 // ledger (my own ledger) due dates: one bell notice per entry on its due date (IST); a changed due date gets a new notice
@@ -650,6 +663,23 @@ if(p==='/note'){if(b.act==='read')await q.prepare(b.id?'UPDATE notes SET seen=1 
 if(p==='/ledger/open'){const a=paise(b.amt);if(!Number.isFinite(a)||Math.abs(a)>=1e11)return er('Enter a valid amount.');const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10);
  await q.prepare('INSERT INTO ledgers(uid,ob,od) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET ob=excluded.ob,od=excluded.od').bind(u.id,a,d).run();await bump(env,'id=?',u.id);return J({ok:1})}
 
+if(p==='/ledger/link-transfer'){
+ // A person must select two specific records. Do not guess even for a unique match.
+ const {id,other,amt,date,from,to}=b;
+ if(![id,other,amt,from,to].every(Number.isSafeInteger)||id===other||from===to||amt<=0||!calendarDate(date))return er('Choose two matching transfer records.');
+ const transfer=crypto.randomUUID();
+ const result=await q.prepare(`WITH pair AS MATERIALIZED (
+   SELECT id FROM lentries
+   WHERE uid=?1 AND cat='Transfer' AND transfer_id IS NULL AND eid IS NULL AND pend=0
+    AND amt=?2 AND d=?3 AND ((id=?4 AND dir='o' AND acc=?5) OR (id=?6 AND dir='i' AND acc=?7))
+  )
+  UPDATE lentries SET transfer_id=?8,cat='Transfer'
+  WHERE id IN (SELECT id FROM pair) AND (SELECT COUNT(*) FROM pair)=2
+  RETURNING id`).bind(u.id,amt,date,id,from,other,to,transfer).all();
+ if(result.results.length!==2)return er('These records no longer match. Refresh and check both entries.',409);
+ await bump(env,'id=?',u.id);
+ return J({ok:1,transfer_id:transfer});
+}
 if(p==='/ledger/add'||p==='/ledger/edit'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),dir=b.dir==='i'?'i':'o',cat=String(b.cat||'').trim().slice(0,20),note=String(b.note||'').trim().slice(0,60),acc=Math.max(0,Math.floor(+b.acc||0)),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;
  if(due&&due<d)return er('Due date cannot be before the entry date.');
@@ -665,11 +695,12 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=paise(b.amt);if(!(amt>0&&amt
     dued=CASE WHEN id=?3 THEN 0 ELSE dued END
     WHERE uid=?7 AND transfer_id=?8 AND EXISTS
     (SELECT 1 FROM lentries a JOIN lentries z ON a.uid=z.uid AND a.transfer_id=z.transfer_id
-     WHERE a.uid=?7 AND a.transfer_id=?8 AND a.id=?3 AND a.dir=?9 AND z.dir<>a.dir AND z.acc<>?5) RETURNING id`)
+     WHERE a.uid=?7 AND a.transfer_id=?8 AND a.id=?3 AND a.dir=?9 AND z.dir<>a.dir AND z.acc<>?5
+       AND (z.due IS NULL OR z.due='' OR z.due>=?2)) RETURNING id`)
     .bind(amt,d,+b.id,note,acc,due,u.id,b.transfer_id,dir).all();
-  if(r.results.length!==2)return er('Keep the transfer direction and choose two different accounts. Refresh if the transfer changed.');
+  if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
  }
- else{const r=await q.prepare('UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL').bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ else{const r=await q.prepare(`UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'`).bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
@@ -706,7 +737,7 @@ if(p==='/ledger/assign'){
  if(p==='/ledger/del'){
   const r=b.transfer_id
    ?await q.prepare('DELETE FROM lentries WHERE uid=?1 AND transfer_id=?2 AND transfer_id=(SELECT transfer_id FROM lentries WHERE id=?3 AND uid=?1)').bind(u.id,b.transfer_id,+b.id).run()
-   :await q.prepare('DELETE FROM lentries WHERE id=? AND uid=? AND transfer_id IS NULL').bind(+b.id,u.id).run();
+   :await q.prepare(`DELETE FROM lentries WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'`).bind(+b.id,u.id).run();
   if(!r.meta.changes)return er('Entry changed. Refresh and try again.');
   await bump(env,'id=?',u.id);return J({ok:1})}
 
@@ -864,7 +895,7 @@ return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){await init(env.DB,env);try{await dueCheck(env,env.DB,null)}catch(e){}
  // card bill + Ledger reminders also go out with the app closed (each one is marked done once, so no repeats)
- try{const us=await env.DB.prepare('SELECT DISTINCT uid FROM laccts WHERE bday>0 AND ob<0 LIMIT 500').all();for(const x of us.results){try{await acctDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}
+ try{const us=await env.DB.prepare("SELECT DISTINCT uid FROM laccts WHERE bday>0 AND (kind='c' OR ob<0) LIMIT 500").all();for(const x of us.results){try{await acctDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}
  try{const today=new Date(Date.now()+19800000).toISOString().slice(0,10),us=await env.DB.prepare('SELECT DISTINCT uid FROM lentries WHERE due IS NOT NULL AND due<=? AND dued=0 LIMIT 500').bind(today).all();for(const x of us.results){try{await ledgerDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}},
 async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:H})}if(res.status===101)return res;res.headers.set('server-timing','worker;dur='+(Date.now()-t0));
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
