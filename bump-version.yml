@@ -30,6 +30,7 @@ jobs:
             NEW="1.1.1.1"
           fi
           sed -E -i "s/(const BUILD=')[^']*(')/\1${NEW}\2/" index.html
+          python3 make_csp.py
           echo "Version is now ${NEW}"
 
       - name: Commit the change

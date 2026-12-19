@@ -11,18 +11,15 @@ const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
 const SIDLE=30*864e5,SMAX=180*864e5;
 const newSess=async(q,uid,req)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
  await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) VALUES(?,?,?,?,?)').bind(h,uid,now,now,dev),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return t};
-// login check cache: the same token is not looked up again for 20 seconds (per Worker instance). /sync and every settings call always look it up fresh.
-const HOT=new Set(['/entry','/entry/edit','/entry/khata','/entry/act','/note','/party','/party/rename','/party/block','/party/delete','/pay/request','/khata/rename','/khata/rename/act','/khata/delete','/khata/delete/act','/old/share','/old/act','/ledger/open','/ledger/add','/ledger/transfer','/ledger/acc','/ledger/del','/ws/ticket','/lookup']);   // calls that may use the cached login check
-const AUC=new Map(),AUMS=2e4,auDrop=uid=>{for(const[k,v]of AUC)if(v.u.id===uid)AUC.delete(k)};
-const authTok=async(q,t,fresh)=>{if(!t)return null;const h=await th(t),now=Date.now();
- if(!fresh){const c=AUC.get(h);if(c&&c.at>now-AUMS)return{...c.u}}
+// Read the current session on every authenticated request, including writes.
+const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now();
  const u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
  if(!u)return null;
  if(u._sseen<now-SIDLE||u._sat<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
  if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run();if(Math.random()<.2)await q.prepare('DELETE FROM rl WHERE t<?').bind(now-2*864e5).run()})());   // after the reply, not before it
- delete u._sat;delete u._sseen;u._h=h;if(AUC.size>300)AUC.clear();AUC.set(h,{u:{...u},at:now});return u};
-const killSess=async(q,uid)=>{auDrop(uid);await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
-const killOthers=(q,uid,h)=>(auDrop(uid),q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run());   // sign out every device except this one
+ delete u._sat;delete u._sseen;u._h=h;return u};
+const killSess=async(q,uid)=>{await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
+const killOthers=(q,uid,h)=>(q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run());   // sign out every device except this one
 // brute-force guard: counts only FAILED attempts per key (phone or IP) in a rolling window
 const WIN15=9e5;
 const rlOk=async(q,k,max,win)=>{const r=await q.prepare('SELECT n,t FROM rl WHERE k=?').bind(k).first();return !r||r.t<Date.now()-win||r.n<max};
@@ -524,7 +521,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
 if(p==='/push/swap'){const k=b.sub&&b.sub.keys||{},ep=String(b.sub&&b.sub.endpoint||''),old=String(b.old||''),au=String(b.auth||'');if(!old||!au||!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
  const row=await q.prepare('SELECT id FROM push_subs WHERE ep=? AND a=?').bind(old,au).first();if(!row)return er('Not found.',404);
  await q.prepare('DELETE FROM push_subs WHERE ep=? AND id<>?').bind(ep,row.id).run();await q.prepare('UPDATE push_subs SET ep=?,p=?,a=?,at=? WHERE id=?').bind(ep,String(k.p256dh),String(k.auth),Date.now(),row.id).run();return J({ok:1})}
-const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t,!HOT.has(p));
+const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t);
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/transfer','/entry','/entry/edit'].includes(p)){
@@ -540,7 +537,7 @@ if(op){
 
 
 if(p==='/ws/ticket'){const t2=newTok(),R=await q.batch([thrStmt(q,'wst:'+u.id,300,36e5),q.prepare('DELETE FROM wst WHERE exp<?').bind(Date.now()),q.prepare('INSERT INTO wst(h,uid,exp) VALUES(?,?,?)').bind(await th(t2),u.id,Date.now()+6e4)]);if(!thrOk(R[0],300))return er('Too many connections. Try again later.',429);return J({t:t2})}
-if(p==='/logout'){AUC.delete(u._h);await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
+if(p==='/logout'){await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
 if(p==='/logout/all'){await killSess(q,u.id);return J({ok:1})}
 if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
 if(p==='/push/sub'){if(!await throttle(q,'ps:'+u.id,20,36e5))return er('Too many requests. Try again in a while.',429);const sb=b.sub||{},k=sb.keys||{},ep=String(sb.endpoint||'');if(!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');

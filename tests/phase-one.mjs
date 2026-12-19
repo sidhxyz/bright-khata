@@ -124,6 +124,15 @@ try{
   assert.deepEqual(restored.prepare('SELECT * FROM lentries ORDER BY id').all(),rows());
   assert.equal(restored.prepare('SELECT count(*) n FROM receipts').get().n,4);
  }finally{restored.close();unlinkSync(file);rmdirSync(dir)}
+ // A session revoked by another Worker must stop authorizing subsequent saves.
+ const otherWorker=await load('other-session');
+ await otherWorker.fetch(new Request('https://fixture.invalid/logout',{
+  method:'POST',headers:{authorization:'Bearer fixture'},body:'{}'
+ }),env,{});
+ assert.equal(prepare('SELECT COUNT(*) n FROM sess').first().n,0);
+ const count=rows().length;
+ await post('ledger/add',{amt:100,dir:'i'},false);
+ assert.equal(rows().length,count);
  db.exec('DELETE FROM lentries');
  db.exec("DROP INDEX transfer_leg; ALTER TABLE lentries DROP COLUMN transfer_id; UPDATE meta SET v='28' WHERE k='mig'; INSERT INTO lentries(uid,amt,dir,d,cat) VALUES(1,200,'i','2026-01-01','Transfer')");
  await (await load(2)).scheduled({},env,{});
@@ -132,5 +141,5 @@ try{
  db.exec("UPDATE meta SET v='28' WHERE k='mig'; ALTER TABLE parties RENAME COLUMN n TO broken");
  await assert.rejects((await load(3)).scheduled({},env,{}),/no such column/);
  assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'28');
- console.log('Phase one and two tests passed');
+ console.log('Financial and session regression tests passed');
 }catch(e){console.error(e.message);process.exitCode=1}
