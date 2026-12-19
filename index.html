@@ -211,11 +211,17 @@ const ICO={book:ic('<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d
 let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem('bk_tab');return t==='l'||t==='a'||t==='s'?t:'k'}catch(e){return'k'}})(),lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}},PC=0,RG=false;try{A=JSON.parse(localStorage.getItem('bk_a'))}catch(e){}
 const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary negative id: it is the NEWEST
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
-async function api(p,b,q){if(!q)spin(1);try{return await api0(p,b)}finally{if(!q)spin(0)}}   // q=true: background call, no spinner
+async function api(p,b,q){
+ if(['/entry','/ledger/add','/ledger/transfer'].includes(p)&&D.receipts){
+  b={...b,operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')};
+ }
+ if(!q)spin(1);try{return await api0(p,b)}finally{if(!q)spin(0)}}   // q=true: background call, no spinner
 const RD={'/sync':1,'/lookup':1};   // reads: safe to repeat once if the network blips
-async function api0(p,b,n){const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);let r,j;
- try{r=await fetch(API+p,{method:'POST',signal:ac.signal,headers:{'content-type':'application/json',authorization:'Bearer '+(A&&A.token||'')},body:JSON.stringify(b||{})});j=await r.json().catch(()=>({error:'Bad response.'}))}
- catch(e){clearTimeout(tm);if(RD[p]&&!n){await new Promise(z=>setTimeout(z,600+Math.random()*900));return api0(p,b,1)}throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
+async function api0(p,b,n){const session=A,ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);let r,j;
+ try{r=await fetch(API+p,{method:'POST',signal:ac.signal,headers:{'content-type':'application/json',authorization:'Bearer '+(A&&A.token||'')},body:JSON.stringify(b||{})});if(b?.operationId&&r.status>=500)throw new Error('Save status unknown');
+  j=await r.json().catch(()=>({error:'Bad response.'}));
+  if(b?.operationId&&r.ok&&!j?.ok)throw new Error('Incomplete save response')}
+ catch(e){clearTimeout(tm);if((RD[p]||b?.operationId)&&!n){await new Promise(z=>setTimeout(z,600+Math.random()*900));if(A!==session)throw new Error('Session changed.');return api0(p,b,1)}if(b?.operationId)throw new Error('Save unconfirmed. Refresh and check your entries before submitting again.');throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
  clearTimeout(tm);if(r.status===401&&A&&p!=='/login'&&p!=='/password'){A=null;localStorage.removeItem('bk_a');render()}if(!r.ok){const er=new Error(j.error||'Something went wrong.');er.status=r.status;throw er}return j}
 const NA='Not available yet. The server needs the latest update.',isNA=e=>e&&(e.status===404||e.status===405),saveA=()=>{try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}setTimeout(()=>{try{pKeep()}catch(e){}},1500)};
 const lk=id=>D.links.find(l=>l.id===id),nm=l=>l.n||l.rn||('+91 '+l.ph),ent=id=>D.entries.filter(e=>e.link===id),myU=()=>(D.me&&D.me.upi)||(A&&A.upi)||'';
@@ -255,7 +261,7 @@ function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  rows=R('','All khata',ent(l.id).length,khBal(l,''),!V.kh)+khList(l).map(k=>R(k,k,ent(l.id).filter(e=>khN(e)===k).length,khBal(l,k),V.kh===k,1)).join('');
  sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')||(e.st==='a'&&e.er&&!e.er.me)),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine);
-let OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
+let ledgerBusy=false,OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
 try{const c=JSON.parse(localStorage.getItem('bk_d'));if(c&&A&&c.u===A.phone){D=c.d;if(D&&D.entries)D.entries=D.entries.filter(e=>e.id>0);R=c.r}}catch(e){}
 const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='INPUT');
 let PT=[];   // entries shown at once while they are still being saved in the background
@@ -521,9 +527,26 @@ accMap=()=>{const m={0:'Cash'};LG().accts.forEach(a=>{m[a.id]=a.name});return m}
 accBals=()=>{const g=LG(),m={0:g.ob0};g.accts.forEach(a=>{m[a.id]=a.ob});g.rows.forEach(e=>{const k=(e.acc||0) in m?(e.acc||0):0;m[k]+=e.dir==='i'?e.amt:-e.amt});return m},
 accSv=k=>ICO[k==='c'?'card':k==='b'?'bank':k==='l'?'book':'cash'],accIc=k=>'<span class="ai">'+accSv(k)+'</span>',accTile=k=>'<span class="ait">'+accSv(k)+'</span>',
 /* Fast path: show the change at once, send it in the background, roll back only if the server refuses */
-opt=async(p,b,fn,again)=>{const snap=JSON.stringify(D.ledger||null);if(!D.ledger)D.ledger={set:0,open:0,od:'',rows:[]};fn(D.ledger);OP++;again?again():shut();
- try{await api(p,b,true)}catch(e){try{D.ledger=JSON.parse(snap)}catch(x){}OP--;if(V.sh)again?again():shut();else render();inf('Couldn’t save',isNA(e)?NA:e.message);return}
- OP--;await sync(1)},
+opt=async(p,b,fn,again)=>{
+ // Only one rollback snapshot may own the ledger. Leave the next form intact.
+ if(ledgerBusy)return inf('Still saving','Wait for the previous save to finish, then try again.');
+ const session=A,state=D,snap=JSON.stringify(state.ledger||null);
+ ledgerBusy=true;OP++;
+ try{
+  if(!state.ledger)state.ledger={set:0,open:0,od:'',rows:[]};
+  fn(state.ledger);again?again():shut();
+  const result=await api(p,b,true);
+  if(p==='/ledger/assign'&&result.updated!==b.ids.length)throw new Error('Some entries changed. Check the refreshed list before trying again.');
+ }catch(e){
+  if(session===A&&state===D){
+   state.ledger=JSON.parse(snap);render();
+   inf('Couldn’t save',isNA(e)?NA:e.message);
+  }
+ }finally{
+  OP--;ledgerBusy=false;
+  if(session===A){D.lv=undefined;await sync(1)}
+ }
+},
 lbal=()=>{const B=accBals();return ddAll().reduce((a,x)=>a+(x.id!==0&&owes(x)?0:(B[x.id]||0)),0)},sfmt=p=>(p<0?'-':'')+fmt(p);
 const nav=()=>'<nav class="nav"><button class="'+(V.tab==='k'?'on':'')+'" data-k="tab" data-v="k">'+ICO.book+'<span>Khatabook</span></button><button class="'+(V.tab==='l'?'on':'')+'" data-k="tab" data-v="l">'+ICO.led+'<span>Ledger</span></button><button class="'+(V.tab==='a'?'on':'')+'" data-k="tab" data-v="a">'+ICO.bank+'<span>Accounts</span></button><button class="'+(V.tab==='s'?'on':'')+'" data-k="tab" data-v="s">'+ICO.chart+'<span>Summary</span></button></nav>';
 function pendRow(e){
@@ -741,7 +764,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
   const bdc={bday:+($('#abd')?$('#abd').value:0)||0,dmode:$('#adm')?$('#adm').value:'days',dval:parseInt($('#adn')?$('#adn').value:'0',10)||0};
   if(bdc.bday&&($('#adn')&&!$('#adn').value.trim()))return msg('se','Enter the due days or the day of month.');
   if(bdc.bday&&(bdc.dmode==='date'?(bdc.dval<1||bdc.dval>31):(bdc.dval<0||bdc.dval>60)))return msg('se','Enter a valid due date.');
-  opt('/ledger/acc',{act:'edit',id,name:a.name,kind:a.kind,amt:a.ob,...bdc},l=>{const x=(l.accts||[]).find(y=>y.id===id);if(x)Object.assign(x,bdc)})},ade(b){const id=+b.dataset.id;if(!(id>=0))return;const a=LG().accts.find(x=>x.id===id);V.la=id;lSheet(a&&a.kind==='c'?'o':'i')},lpa(b){const id=+b.dataset.id,g=LG();if(!g.pend.some(x=>x.id===id))return;V.sh={t:'pa',pid:id,acc:(g.accts.find(x=>x.isdef)||{}).id||0,all:g.pend.length>1?1:0};paSheet()},lpo(b){V.sh.acc=+b.dataset.v;paSheet()},lpan(){const S=V.sh;V.pa={pid:S.pid,all:S.all};accSheet()},lpall(){V.sh.all=V.sh.all?0:1;paSheet()},lps(){const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const P=LG().pend,ids=S.all?P.map(x=>x.id):[S.pid],acc=S.acc;if(!ids.length)return;opt('/ledger/assign',{ids,acc},l=>{l.rows.forEach(e=>{if(ids.includes(e.id)){e.acc=acc;e.pend=0}})})},
+  opt('/ledger/acc',{act:'edit',id,name:a.name,kind:a.kind,amt:a.ob,...bdc},l=>{const x=(l.accts||[]).find(y=>y.id===id);if(x)Object.assign(x,bdc)})},ade(b){const id=+b.dataset.id;if(!(id>=0))return;const a=LG().accts.find(x=>x.id===id);V.la=id;lSheet(a&&a.kind==='c'?'o':'i')},lpa(b){const id=+b.dataset.id,g=LG();if(!g.pend.some(x=>x.id===id))return;V.sh={t:'pa',pid:id,acc:(g.accts.find(x=>x.isdef)||{}).id||0,all:g.pend.length>1?1:0};paSheet()},lpo(b){V.sh.acc=+b.dataset.v;paSheet()},lpan(){const S=V.sh;V.pa={pid:S.pid,all:S.all};accSheet()},lpall(){V.sh.all=V.sh.all?0:1;paSheet()},lps(){const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const P=LG().pend,ids=S.all?P.map(x=>x.id):[S.pid],acc=S.acc;if(!ids.length)return;const selected=new Set(ids);opt('/ledger/assign',{ids,acc},l=>{l.rows.forEach(e=>{if(selected.has(e.id)){e.acc=acc;e.pend=0}})})},
 amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default',id},l=>{(l.accts||[]).forEach(x=>{x.isdef=x.id===id?1:0})})},amnd(){opt('/ledger/acc',{act:'undefault'},l=>{(l.accts||[]).forEach(x=>{x.isdef=0})})},amdel(){const id=V.sh&&V.sh.aid;if(!id)return;V.sh={t:'la',aid:id};K.lax()},
  ltyo(b){tySet(b.dataset.v)},
  lopt:optSheet,opn(){V.dr=null;V.fo=1;accSheet(undefined,1)},opd(b){if(+b.dataset.id<0)return;V.dr=null;V.fo=1;accSheet(+b.dataset.id,1)},lgoa(){V.tab='a';try{localStorage.setItem('bk_tab','a')}catch(e){}shut();scrollTo(0,0)},
@@ -832,7 +855,7 @@ addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
    The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.57';
+const BUILD='1.1.1.58';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0;
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
