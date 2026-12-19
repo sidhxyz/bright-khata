@@ -35,7 +35,7 @@ for path in ['/','/index.html']: o+=f"{path}\n  Cache-Control: no-cache\n  Conte
 for path in ['/admin','/admin.html']: o+=f"{path}\n  Content-Security-Policy: {adm}\n  Cache-Control: no-store\n  X-Robots-Tag: noindex\n"
 for path in ['/speed','/speed.html']:
     o+=f"{path}\n  Content-Security-Policy: {csp('speed.html',False)}\n"
-for path in ['/sw.js','/push-sw.js','/manifest.webmanifest']:
+for path in ['/sw.js','/push-sw.js','/admin-sw.js','/admin.webmanifest','/manifest.webmanifest']:
     o+=f"{path}\n  Cache-Control: no-cache\n"
 if '--check' in sys.argv:
     if open('_headers',encoding='utf-8').read()!=o:
