@@ -1,1 +1,64 @@
-# bright-khata
+# Bright Khata
+
+Bright Khata includes a shared Khatabook, a personal ledger and account reports.
+The browser app uses a Cloudflare Worker with D1 and a Durable Object for live updates.
+
+## Project map
+
+| File | Responsibility |
+| --- | --- |
+| index.html | Main UI, local session, ledger calculations and PDF statements |
+| admin.html | Admin panel |
+| worker.js | API, database migrations, reminders and live updates |
+| wrangler.toml | Cloudflare resource bindings and scheduled events |
+| sw.js, push-sw.js, admin-sw.js | Offline shell, notifications and network-only admin navigation |
+| make_csp.py | Generates the host security headers from the HTML scripts |
+
+## Local verification
+
+Use Node 24 and Python 3 from the repository root. The SQLite tests use disposable
+records, simulate a migration failure and compare a restored backup with the original.
+
+```sh
+node tests/phase-one.mjs
+python3 make_csp.py --check
+```
+
+For browser checks, install Playwright and its Chromium browser in a development checkout.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.56.1
+npx playwright install chromium
+node tests/accessibility.cjs
+node tests/privacy.cjs
+node tests/performance.cjs
+```
+
+Set `CHROMIUM` to use a system executable. Set `JSPDF_FILE` to a local copy of
+the pinned jsPDF 2.5.1 UMD file to include PDF download tests. The browser fixtures
+intercept requests. Opening the HTML directly uses the configured Worker URL.
+
+## Performance comparisons
+
+Save the baseline HTML outside the checkout, then compare both versions in the same browser.
+
+```sh
+git show 4579c95:index.html > /tmp/bright-khata-before.html
+BASELINE=/tmp/bright-khata-before.html node tests/performance.cjs
+```
+
+The benchmark uses 100 parties, 5,000 shared entries and 1,000 personal ledger rows.
+It checks the rendered markup for sorting, filters, search, row changes and summaries.
+Reported medians measure repeat rendering and layout after warmup. They exclude
+network latency, initial loading and paint. Run comparisons away from a date change
+because fixtures use the current day.
+
+The homepage rebuilds its party summaries each render. The list renderer expects one
+root element per row and reuses unchanged leading and trailing rows. When changing
+list markup, test both empty and populated states and compare with a full render.
+
+## Release
+
+After HTML or version changes, run `python3 make_csp.py` and commit the generated
+`_headers` with the HTML. See [deployment and staging checks](DEPLOY.md).
+The checks workflow has read-only repository access and does not deploy the app.

@@ -44,9 +44,19 @@ function rules(path){
    render();
   });
   if(process.env.JSPDF_FILE){
-   const download=page.waitForEvent('download',{timeout:5000});
-   await page.evaluate(async()=>dl(await mkLPdf()));
-   assert.equal(await (await download).failure(),null);
+   await page.evaluate(()=>{
+    D.links=[{id:1,n:'Customer',ph:'9000000001'}];
+    D.entries=[{id:1,link:1,amt:5025,dir:'r',d:tod(),st:'a',note:'Received'}];
+    D.ledger.rows=[{id:1,acc:0,amt:12345,dir:'i',d:tod(),note:'Sales'}];
+   });
+   for(const kind of ['Ledger','Statement']){
+    const pending=page.waitForEvent('download',{timeout:5000});
+    await page.evaluate(async k=>dl(await (k==='Ledger'?mkLPdf():mkPdf(D.links[0]))),kind);
+    const download=await pending;
+    assert.equal(await download.failure(),null);
+    assert(download.suggestedFilename().startsWith(kind+'-'));
+    assert.equal(fs.readFileSync(await download.path()).subarray(0,5).toString(),'%PDF-');
+   }
   }
   const other=await ctx.newPage();
   await other.goto(home);
