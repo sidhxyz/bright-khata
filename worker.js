@@ -402,7 +402,7 @@ const DELTA=['CREATE TABLE IF NOT EXISTS chg(seq INTEGER PRIMARY KEY AUTOINCREME
  ...[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']].map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_e${n} AFTER ${op} ON entries BEGIN DELETE FROM chg WHERE eid=${r}.id; INSERT INTO chg(eid,a,b) VALUES(${r}.id,${r}.a,${r}.b); END`),
  ...['cuts','cutx','parties'].flatMap(t=>(t==='parties'?[['d','DELETE','OLD']]:[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']]).map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_${t}_${n} AFTER ${op} ON ${t} BEGIN UPDATE users SET vv=vv+1 WHERE id=${r}.uid; END`))];
 let DOK=false;
-let ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
+let readTracking=false,ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
  await q.prepare('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)').run();
  for(const r of (await q.prepare("SELECT k,v FROM meta WHERE k NOT GLOB 'khrestored:*' AND k NOT GLOB 'ps:*'").all()).results)M[r.k]=r.v;
  const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
@@ -443,6 +443,8 @@ try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced b
  try{const t=await q.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'lv%'").first();LVOK=!!t&&t.n>=9}catch(e){LVOK=false}   // only skip the ledger when the triggers really exist
  try{if(!mf('delta1')){for(const x of DELTA)await q.prepare(x).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('delta1','1')").run()}
   const t=await q.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'dx!_%' ESCAPE '!'").first();DOK=!!t&&t.n>=10}catch(e){DOK=false}
+ // Older databases remain usable until the separate additive migration is approved.
+ readTracking=!!await q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='party_reads'").first();
  ready=1};
 const admSign=async(env,exp)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode('adm-session|'+env.ADMIN_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64u(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode('adm|'+exp)))};
 const admTok=async env=>{const exp=Date.now()+18e5;return exp+'.'+await admSign(env,exp)};   // the key itself is only used to sign in; every other admin call carries this 30-minute token
@@ -673,6 +675,7 @@ async function createLedger(env,uid,op,digest,rows){
  await pingRows(env,result.at(-1).results);
  return J({ok:1});
 }
+const readOwner=u=>th('party-reads:'+u.id+':'+u.created+':'+u.ph);
 const main=async(req,env,ctx)=>{
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
@@ -1109,10 +1112,34 @@ if(p==='/old/act'){const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND 
  else return er('That action is not allowed.');
  await lg(q,'user','old_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
+if(p==='/party/read'){
+ if(!readTracking)return er('Read tracking unavailable.',503);
+ const ids=b.ids;
+ if(!Array.isArray(ids)||!ids.length||ids.length>500||ids.some(id=>!Number.isSafeInteger(id)||id<=0))
+  return er('Invalid transaction IDs.');
+ if(b.owner!==await readOwner(u))return er('Refresh this account.',409);
+ // Only visible incoming rows for this authenticated recipient. No client supplied user ID.
+ // Bump the revision before inserting, in the same batch, only if new receipts exist.
+ const eligible=`SELECT e.id FROM json_each(?1) i JOIN entries e ON e.id=i.value
+   JOIN parties p ON p.uid=?2 AND p.ph=e.a
+   LEFT JOIN cuts c ON c.uid=p.uid AND c.ph=p.ph
+   WHERE e.b=?3 AND e.a<>?3 AND (e.id>COALESCE(c.cut,0)
+    OR EXISTS(SELECT 1 FROM cutx WHERE uid=?2 AND eid=e.id))
+   AND NOT EXISTS(SELECT 1 FROM party_reads WHERE uid=?2 AND eid=e.id)`;
+ const args=[JSON.stringify(ids),u.id,u.ph];
+ const [changed]=await q.batch([
+  q.prepare('UPDATE users SET rev=rev+1 WHERE id=?2 AND EXISTS('+eligible+') RETURNING id,rev').bind(...args),
+  q.prepare('INSERT OR IGNORE INTO party_reads(uid,eid) SELECT ?2,id FROM ('+eligible+')').bind(...args)
+ ]);
+ if(changed.results.length)await pingRows(env,changed.results);
+ return J({ok:1});
+}
 if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked after the reply, so they never slow the sync down
- if(b.rev===u.rev)return J({same:1,rev:u.rev});
+ const owner=readTracking&&b.trackReads?await readOwner(u):undefined;
+ const hasCursor=owner&&owner===b.owner&&Number.isSafeInteger(b.readSeq)&&b.readSeq>=0;
+ if(b.rev===u.rev&&(!owner||hasCursor))return J({same:1,rev:u.rev});
  const dl=DOK&&Number.isInteger(b.cs)&&b.vv===u.vv,cs=dl?b.cs:0,sk=LVOK&&b.lv!==undefined&&b.lv===u.lv,P=x=>q.prepare(x),S1=()=>q.prepare('SELECT 1'),RS=await q.batch([   // one round trip to the database; the ledger queries are skipped when the app already has the newest ledger
-  P('SELECT 1').bind(),
+  owner?P('SELECT seq,eid FROM party_reads WHERE uid=? AND seq>? ORDER BY seq').bind(u.id,dl&&hasCursor?b.readSeq:0):S1(),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE '+(dl?'id IN (SELECT eid FROM chg WHERE (a=?2 OR b=?2) AND seq>'+(+cs)+') AND ':'')+'(a=?2 OR b=?2)) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?1) GROUP BY e.o').bind(u.id,u.ph),
   P('SELECT p.id,p.ph,p.n,x.name rn,x.upi u,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl,(SELECT COUNT(*) FROM blocks k JOIN users y ON y.id=k.uid WHERE y.ph=p.ph AND k.ph=?2) bb,(SELECT MAX(c.cut) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2) pc FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?1').bind(u.id,u.ph),
   P('SELECT e.* FROM '+(dl?'chg g CROSS JOIN entries e ON e.id=g.eid AND (g.a=?1 OR g.b=?1) AND g.seq>'+(+cs):'entries e')+' LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND (e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?2)) ORDER BY e.id').bind(u.ph,u.id),
@@ -1127,7 +1154,9 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   DOK?P('SELECT COALESCE(MAX(seq),0) m FROM chg').bind():S1(),
   dl?P('SELECT eid FROM chg WHERE (a=?1 OR b=?1) AND seq>?2').bind(u.ph,cs):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({scopedPay:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ const reads=owner?RS[0].results:[];
+ return J({owner,readIds:owner?reads.map(r=>r.eid):undefined,
+  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
