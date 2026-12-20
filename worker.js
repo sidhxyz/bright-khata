@@ -402,7 +402,7 @@ const DELTA=['CREATE TABLE IF NOT EXISTS chg(seq INTEGER PRIMARY KEY AUTOINCREME
  ...[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']].map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_e${n} AFTER ${op} ON entries BEGIN DELETE FROM chg WHERE eid=${r}.id; INSERT INTO chg(eid,a,b) VALUES(${r}.id,${r}.a,${r}.b); END`),
  ...['cuts','cutx','parties'].flatMap(t=>(t==='parties'?[['d','DELETE','OLD']]:[['i','INSERT','NEW'],['u','UPDATE','NEW'],['d','DELETE','OLD']]).map(([n,op,r])=>`CREATE TRIGGER IF NOT EXISTS dx_${t}_${n} AFTER ${op} ON ${t} BEGIN UPDATE users SET vv=vv+1 WHERE id=${r}.uid; END`))];
 let DOK=false;
-let readTracking=false,ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
+let ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
  await q.prepare('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)').run();
  for(const r of (await q.prepare("SELECT k,v FROM meta WHERE k NOT GLOB 'khrestored:*' AND k NOT GLOB 'ps:*'").all()).results)M[r.k]=r.v;
  const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
@@ -443,8 +443,6 @@ try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced b
  try{const t=await q.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'lv%'").first();LVOK=!!t&&t.n>=9}catch(e){LVOK=false}   // only skip the ledger when the triggers really exist
  try{if(!mf('delta1')){for(const x of DELTA)await q.prepare(x).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('delta1','1')").run()}
   const t=await q.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'dx!_%' ESCAPE '!'").first();DOK=!!t&&t.n>=10}catch(e){DOK=false}
- // Older databases remain usable until the separate additive migration is approved.
- readTracking=!!await q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='party_reads'").first();
  ready=1};
 const admSign=async(env,exp)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode('adm-session|'+env.ADMIN_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64u(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode('adm|'+exp)))};
 const admTok=async env=>{const exp=Date.now()+18e5;return exp+'.'+await admSign(env,exp)};   // the key itself is only used to sign in; every other admin call carries this 30-minute token
@@ -674,6 +672,15 @@ async function createLedger(env,uid,op,digest,rows){
  if(result instanceof Response)return result;
  await pingRows(env,result.at(-1).results);
  return J({ok:1});
+}
+// The separate migration may finish while this Worker is serving requests.
+// Cache only confirmed availability. Never retain a pending request across events.
+let readsAvailable=false;
+async function hasPartyReads(q){
+ if(readsAvailable)return true;
+ const table=await q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='party_reads'").first();
+ if(table)readsAvailable=true;
+ return readsAvailable;
 }
 const readOwner=u=>th('party-reads:'+u.id+':'+u.created+':'+u.ph);
 const main=async(req,env,ctx)=>{
@@ -1113,7 +1120,7 @@ if(p==='/old/act'){const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND 
  await lg(q,'user','old_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
 if(p==='/party/read'){
- if(!readTracking)return er('Read tracking unavailable.',503);
+ if(!await hasPartyReads(q))return er('Read tracking unavailable.',503);
  const ids=b.ids;
  if(!Array.isArray(ids)||!ids.length||ids.length>500||ids.some(id=>!Number.isSafeInteger(id)||id<=0))
   return er('Invalid transaction IDs.');
@@ -1135,7 +1142,7 @@ if(p==='/party/read'){
  return J({ok:1});
 }
 if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked after the reply, so they never slow the sync down
- const owner=readTracking&&b.trackReads?await readOwner(u):undefined;
+ const owner=b.trackReads&&await hasPartyReads(q)?await readOwner(u):undefined;
  const hasCursor=owner&&owner===b.owner&&Number.isSafeInteger(b.readSeq)&&b.readSeq>=0;
  if(b.rev===u.rev&&(!owner||hasCursor))return J({same:1,rev:u.rev});
  const dl=DOK&&Number.isInteger(b.cs)&&b.vv===u.vv,cs=dl?b.cs:0,sk=LVOK&&b.lv!==undefined&&b.lv===u.lv,P=x=>q.prepare(x),S1=()=>q.prepare('SELECT 1'),RS=await q.batch([   // one round trip to the database; the ledger queries are skipped when the app already has the newest ledger
