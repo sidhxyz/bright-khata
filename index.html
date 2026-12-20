@@ -272,7 +272,7 @@ khBal=(l,k)=>ent(l.id).reduce((a,e)=>e.st==='a'&&(!k||khN(e)===k)?a+(e.dir==='g'
 khList=l=>{const m={};ent(l.id).forEach(e=>{m[khN(e)]=1});(V.nk||[]).forEach(n=>{m[n]=1});if(V.kh)m[V.kh]=1;if(!Object.keys(m).length)m.Personal=1;return Object.keys(m).sort((a,b)=>a==='Personal'?-1:b==='Personal'?1:a.localeCompare(b))},
 ekField=l=>{const cur=V.kh||'Personal',sel='background:var(--tint)';return '<label for="ekb">Khata</label><input type="hidden" id="ek" value="'+esc(cur)+'"><button type="button" class="fb" id="ekb" data-k="eko" aria-expanded="false" style="width:100%;flex:none;padding:0 14px"><span id="ekl">'+esc(cur)+'</span><span id="eka" style="flex:none">▾</span></button><div class="list" id="ekp" hidden style="margin:6px 0 12px;padding:0;overflow:hidden">'+khList(l).map(k=>'<div class="row tap" data-k="eks" data-v="'+esc(k)+'" role="button" tabindex="0" style="padding:14px 16px;gap:0;'+(k===cur?sel:'')+'"><div class="g"><b'+(k===cur?' style="color:var(--pri)"':'')+'>'+esc(k)+'</b></div></div>').join('')+'</div>'},
 khPick=()=>{const x=$('#ek'),v=x?x.value:(V.kh||'');return v==='Personal'?'':v},
-khRow=(k,t,sub,v,sel,ed)=>'<div class="row tap" data-k="khs" data-v="'+esc(k)+'" role="button" tabindex="0"'+(sel?' style="background:var(--tint);margin:0 -12px;padding-left:12px;padding-right:12px;border-radius:10px"':'')+'><div class="g"><b'+(sel?' style="color:var(--pri)"':'')+'>'+esc(t)+'</b><small>'+sub+'</small></div>'+'<div class="r"><b class="'+(v>0?'ok':v<0?'bad':'')+'">'+fmt(Math.abs(v))+'</b></div>'+(ed?'<button class="khe" data-k="khm" data-v="'+esc(k)+'" aria-label="Khata options">'+ICO.more+'</button>':'<span style="width:34px;flex:none"></span>')+'</div>',
+khRow=(k,t,sub,v,sel,ed)=>'<div class="row tap"'+(sel?' style="background:var(--tint);margin:0 -12px;padding-left:12px;padding-right:12px;border-radius:10px"':'')+'><div class="account-link tap" data-k="khs" data-v="'+esc(k)+'" role="button" tabindex="0" aria-pressed="'+!!sel+'"><div class="g"><b'+(sel?' style="color:var(--pri)"':'')+'>'+esc(t)+'</b><small>'+sub+'</small></div>'+'<div class="r"><b class="'+(v>0?'ok':v<0?'bad':'')+'">'+fmt(Math.abs(v))+'</b></div></div>'+(ed?'<button class="khe" data-k="khm" data-v="'+esc(k)+'" aria-label="Khata options for '+esc(k)+'">'+ICO.more+'</button>':'<span style="width:34px;flex:none"></span>')+'</div>',
 khPanel=l=>'<div class="list" style="margin:0 0 10px">'+khRow('','All khata',ent(l.id).length+(ent(l.id).length===1?' entry':' entries')+dueRow(l.id,''),khBal(l,''),!V.kh)+khList(l).map(k=>{const n=ent(l.id).filter(e=>khN(e)===k).length;return khRow(k,k,n+(n===1?' entry':' entries')+dueRow(l.id,k),khBal(l,k),V.kh===k,1)}).join('')+'<div class="row tap" data-k="khn" role="button" tabindex="0"><div class="g"><b>+ New khata</b></div></div></div>';
 /* ===== Khata dues: tags + payments settle the oldest due first (same rules as the server) ===== */
 const dueDays=s=>Math.round((Date.parse(s+'T00:00:00Z')-Date.parse(tod()+'T00:00:00Z'))/864e5),
@@ -295,7 +295,7 @@ autoDue=()=>{const S=V.sh;if(!S||S.t!=='e')return;const f=$('#edd'),n=$('#edn');
  f.disabled=false;if(n)n.hidden=true;if(!S.dm)f.value=''};
 function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  const ck=ic('<path d="M5 12l5 5 9-10"/>'),bk=ic('<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>'),pl=ic('<path d="M12 5v14M5 12h14"/>'),
- R=(k,t,n,v,sel,ed)=>'<div class="amr tap'+(sel?' on':'')+'" data-k="khs" data-v="'+esc(k)+'" role="button" tabindex="0"><span class="ai">'+bk+'</span><span class="at">'+esc(t)+'<small style="display:block;font-weight:500;color:var(--mute);font-size:12.5px">'+n+(n===1?' entry':' entries')+'</small></span><b class="'+(v>0?'ok':v<0?'bad':'')+'">'+fmt(Math.abs(v))+'</b><span class="ac" style="width:18px;justify-content:center">'+(sel?ck:'')+'</span>'+(ed?'<button class="khe" data-k="khm" data-v="'+esc(k)+'" aria-label="Khata options">'+ICO.more+'</button>':'<span style="width:34px;flex:none"></span>')+'</div>',
+ R=(k,t,n,v,sel,ed)=>'<div class="amr tap'+(sel?' on':'')+'"><div class="account-link tap" data-k="khs" data-v="'+esc(k)+'" role="button" tabindex="0" aria-pressed="'+!!sel+'"><span class="ai">'+bk+'</span><span class="at">'+esc(t)+'<small style="display:block;font-weight:500;color:var(--mute);font-size:12.5px">'+n+(n===1?' entry':' entries')+'</small></span><b class="'+(v>0?'ok':v<0?'bad':'')+'">'+fmt(Math.abs(v))+'</b><span class="ac" style="width:18px;justify-content:center">'+(sel?ck:'')+'</span></div>'+(ed?'<button class="khe" data-k="khm" data-v="'+esc(k)+'" aria-label="Khata options for '+esc(k)+'">'+ICO.more+'</button>':'<span style="width:34px;flex:none"></span>')+'</div>',
  rows=R('','All khata',ent(l.id).length,khBal(l,''),!V.kh)+khList(l).map(k=>R(k,k,ent(l.id).filter(e=>khN(e)===k).length,khBal(l,k),V.kh===k,1)).join('');
  sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')||(e.st==='a'&&e.er&&!e.er.me)),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine);
@@ -419,7 +419,7 @@ function home(list=joinRows){
  });
  return '<div class="sum"><span class="sun"></span><small>Net '+(g>=o?'to get':'to give')+'</small><b>'+fmt(g-o)+'</b><div class="strip"><div class="box okb"><small>You\'ll get</small><b>'+fmt(g)+'</b></div><div class="box badb"><small>You\'ll give</small><b>'+fmt(o)+'</b></div></div></div>'+
  '<div class="sr"><input id="q" type="search" aria-label="Search name or mobile" name="s_q" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile" value="'+esc(V.q)+'"><button class="ib'+(V.lf!=='all'?' on':'')+'" data-k="lfs" data-p="f" aria-label="Filter">'+ICO.flt+(V.lf!=='all'?'<i class="dot"></i>':'')+'</button><button class="ib'+(V.ls!=='recent'?' on':'')+'" data-k="lfs" data-p="s" aria-label="Sort">'+ICO.srt+(V.ls!=='recent'?'<i class="dot"></i>':'')+'</button></div>'+
- '<div class="qfr">'+[['all','All'],['get','You\'ll get'],['give','You\'ll give'],['due','Due soon']].map(x=>'<button class="qf'+(V.lf===x[0]?' on':'')+'" data-k="lfq" data-v="'+x[0]+'">'+x[1]+'</button>').join('')+'</div>'+'<!--S-->'+(L.length?list(L.map(l=>{const {pending,chip,balance}=summary(l);return '<div class="row tap'+(pending?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pending?' <span class="chip rd">New</span>':'')+(chip?'<span style="display:block;white-space:normal;margin-top:3px">'+chip.trim()+'</span>':'')+'</small></div><div class="r">'+bt(balance)+'</div></div>'})):'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">'+PLS+'Add party</button>'}
+ '<div class="qfr">'+[['all','All'],['get','You\'ll get'],['give','You\'ll give'],['due','Has due date']].map(x=>'<button class="qf'+(V.lf===x[0]?' on':'')+'" data-k="lfq" data-v="'+x[0]+'">'+x[1]+'</button>').join('')+'</div>'+'<!--S-->'+(L.length?list(L.map(l=>{const {pending,chip,balance}=summary(l);return '<div class="row tap'+(pending?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pending?' <span class="chip rd">New</span>':'')+(chip?'<span style="display:block;white-space:normal;margin-top:3px">'+chip.trim()+'</span>':'')+'</small></div><div class="r">'+bt(balance)+'</div></div>'})):'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">'+PLS+'Add party</button>'}
 const byDate=(x,y)=>x.d<y.d?1:x.d>y.d?-1:oid(y)-oid(x);
 const pm=e=>{const q=(V.pq||'').trim().toLowerCase().replace(/,/g,'');if(!q)return true;const a=String(e.amt/100),w=e.dir==='g'?'you gave gave given out':'you got got received in';return (e.note||'').toLowerCase().includes(q)||a.includes(q)||a.replace(/\.0+$/,'').includes(q)||dt(e.d).toLowerCase().includes(q)||String(e.d).includes(q)||w.includes(q)};
 function party(l){if(V.khp!==l.id){V.khp=l.id;V.kh='';V.nk=[];V.khx=0}if(V.kh&&!(V.nk||[]).includes(V.kh)&&!ent(l.id).some(e=>khN(e)===V.kh))V.kh='';   // a renamed khata no longer exists under its old name
@@ -447,11 +447,95 @@ function tabWrap(h){const i=h.indexOf('<!--S-->');return i<0?h:'<div class="pv t
 // attached so scrolling and keyboard focus survive routine refreshes.
 const joinRows=rows=>'<div class="list">'+rows.join('')+'</div>';
 const listState=new WeakMap();
+
+// Documented totals, search and ordering always use the complete record set.
+// Defer only the row HTML. Small lists retain the ordinary row-diff renderer.
+function transactionList(list,items,row,tail){
+ const count=items.length+(tail?1:0);
+ const at=i=>i===items.length?tail:row(items[i]);
+ if(count<=160||list===joinRows)return list(Array.from({length:count},(_,i)=>at(i)));
+ return list({count,at});
+}
+function windowTransactions(list,source,previous){
+ const size=40,active=new Set();
+ const pages=Array.from({length:Math.ceil(source.count/size)},(_,i)=>{
+  const p=document.createElement('div');
+  p.className='ledger-page';
+  p.style.height=previous?.children[i]?.style.height||Math.min(size,source.count-i*size)*68+'px';
+  return p;
+ });
+ list.classList.add('ledger-pages');
+ list.setAttribute('role','region');
+ list.setAttribute('aria-label','Ledger history, '+source.count+' rows');
+ list.append(...pages);
+ function fill(i){
+  const page=pages[i];if(!page||active.has(i))return;
+  const start=i*size,end=Math.min(start+size,source.count);
+  page.innerHTML=Array.from({length:end-start},(_,n)=>source.at(start+n)).join('');
+  page.style.height='';
+  active.add(i);
+ }
+ function show(){
+  // Find the visible range from actual page positions, allowing wrapped labels.
+  const top=list.getBoundingClientRect().top;
+  function pageAt(y){
+   let low=0,high=pages.length-1;
+   while(low<high){
+    const mid=(low+high)>>1;
+    if(pages[mid].getBoundingClientRect().bottom<=y)low=mid+1;else high=mid;
+   }
+   return low;
+  }
+  const first=pageAt(top),last=pageAt(top+list.clientHeight);
+  const anchor=pages[first],before=anchor.getBoundingClientRect();
+  const bottom=list.scrollHeight-list.clientHeight-list.scrollTop<2;
+  const retiring=[];
+  for(const i of active){
+   if((i<first-1||i>last+1)&&!pages[i].contains(document.activeElement))
+    retiring.push([i,pages[i].getBoundingClientRect().height]);
+  }
+  for(const [i,h] of retiring){
+   pages[i].style.height=h+'px';pages[i].replaceChildren();active.delete(i);
+  }
+  for(let i=Math.max(0,first-1);i<=last+1;i++)fill(i);
+  // Keep the same point in view when an estimated height is replaced.
+  const after=anchor.getBoundingClientRect();
+  if(bottom)list.scrollTop=list.scrollHeight;
+  else if(after.top!==before.top||after.height!==before.height)
+   list.scrollTop+=after.top-before.top+(top-before.top)*(after.height/before.height-1);
+ }
+ list.addEventListener('scroll',show,{passive:true});
+ list.addEventListener('keydown',e=>{
+  const row=e.target.closest('.row'),i=pages.indexOf(row?.parentElement);
+  if(i<0)return;
+  if(e.key==='Tab'){
+   // Allow normal tab traversal across a boundary even before a scroll event.
+   if(e.shiftKey&&!row.previousElementSibling)fill(i-1);
+   if(!e.shiftKey&&!row.nextElementSibling)fill(i+1);
+  }else if(e.key==='Home'||e.key==='End'){
+   e.preventDefault();const end=e.key==='End',index=end?pages.length-1:0;
+   fill(index);(end?pages[index].lastElementChild:pages[index].firstElementChild).focus();
+   list.scrollTop=end?list.scrollHeight:0;
+  }
+ });
+ if(previous)list.scrollTop=previous.scrollTop;
+ show();
+}
 function drawPage(app,html,rows,view){
  const list=app.querySelector('.pv.tb>.plist>.list');
  const last=list&&listState.get(list);
+ if(rows?.at&&typeof rows.count==='number'){
+  const prior=last?.view===view?list:null,scroll=prior?.scrollTop||0;
+  const selected=prior?.contains(document.activeElement)&&document.activeElement.dataset;
+  app.innerHTML=html;
+  const fresh=app.querySelector('.pv.tb>.plist>.list');
+  windowTransactions(fresh,rows,prior&&{children:prior.children,scrollTop:scroll});
+  listState.set(fresh,{view});
+  if(selected)[...fresh.querySelectorAll('[data-k]')].find(b=>b.dataset.k===selected.k&&b.dataset.id===selected.id)?.focus({preventScroll:true});
+  return;
+ }
  if(!rows){app.innerHTML=html;return}
- if(last&&last.view===view&&list.childElementCount===last.rows.length){
+ if(last?.rows&&last.view===view&&list.childElementCount===last.rows.length){
   const old=last.rows;
   let start=0,end=old.length,next=rows.length;
   while(start<end&&old[start]===rows[start])start++;
@@ -477,11 +561,11 @@ function drawPage(app,html,rows,view){
 function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');a.innerHTML=auth();if(typeof gBtn==='function')gBtn();return}const l=V.pid&&lk(V.pid);if(V.pid&&!l)V.pid=0;if(V.ad!=null&&(V.tab!=='a'||(V.ad!==0&&!LG().accts.some(x=>x.id===V.ad))))V.ad=null;const n=reqs().length+nu()+krIn().length+kdIn().length+orIn().length;RG=n>PC;PC=n;const sc=()=>$('.pv.tb>.plist>.list')||$('.plist'),ps=sc(),st=ps?ps.scrollTop:0,vk=V.tab+':'+V.ad+':'+V.pid,sp=ps&&V.lp===V.pid&&V.lv===vk;document.body.classList.add('pm');document.body.classList.toggle('lt',V.tab!=='k');const tc=document.querySelector('meta[name=theme-color]');if(tc)tc.content='#F7F6F2';
  let pv='';if(l){try{pv=party(l)}catch(err){console.error(err);V.pid=0;V.pq='';return render()}}
  const title=l?nm(l):({a:'Accounts',l:'Ledger',s:'Summary',k:'Khatabook'})[V.tab];
- const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad):'';
  let rows;
  const capture=items=>{rows=items;return '<div class="list"></div>'};
+ const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
  const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
- drawPage(a,html,rows,vk);a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp){const q=sc();if(q)q.scrollTop=st}}
+ drawPage(a,html,rows,vk);a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp&&!rows?.count){const q=sc();if(q)q.scrollTop=st}}
 // Dialog shells can replace their contents or stack over an existing sheet.
 const modalFocus=(()=>{
  const app=document.getElementById('app'),ov=document.getElementById('ov');
@@ -553,18 +637,24 @@ function sheet(h){
  o.hidden=false;modalFocus.update();
 }
 let SUP=0;   // set while we pop our own history entry, so its popstate is ignored
-function hideSheet(){$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;V.dr=null;V.pa=null;V.fo=0;render()}
+function hideSheet(){V.gc=V.gcc=V.gco=V.tfk=V.tfu=null;$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;V.dr=null;V.pa=null;V.fo=0;render()}
 function shut(){if(history.state&&history.state.ov&&!SUP){SUP=1;history.back()}hideSheet()}
 function goBack(){if(history.state&&history.state.pid){history.back()}else{V.pid=0;render()}}
 window.addEventListener('popstate',()=>{if(SUP){SUP=0;return}const o=$('#ov');if(o&&!o.hidden){hideSheet();return}if(V.pid){V.pid=0;render();return}if(V.ad!=null){V.ad=null;render();scrollTo(0,0);return}const t=(history.state&&history.state.tab)||'k';if(t!==V.tab){V.tab=t;render()}});
 const hd=t=>'<div class="top"><h2>'+t+'</h2><button class="x" data-k="x" aria-label="Close">×</button></div>';
 const msg=(id,t,good)=>{const e=$('#'+id);if(e){e.textContent=t;e.className='err'+(good?' good':'')}};
 function partySheet(){V.sh={t:'p',found:null};sheet(hd('Add party')+'<label for="pm">Mobile number</label><input id="pm" type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit number" autocomplete="off"><div id="pr"></div><div class="err" id="se" role="alert"></div><button class="pri w" id="psb" data-k="ps" disabled>Save party</button>')}
-async function plook(m){const S=V.sh,pr=$('#pr'),btn=$('#psb');S.found=null;btn.disabled=true;btn.textContent='Save party';msg('se','');
+async function plook(m){const S=V.sh,pr=$('#pr'),btn=$('#psb'),request=S.lookup={};S.found=null;btn.disabled=true;btn.textContent='Save party';msg('se','');
  if(m===A.phone){pr.innerHTML='';return msg('se','That is your own number.')}
  const ex=D.links.find(l=>l.ph===m);if(ex){S.found=2;pr.innerHTML='<div class="pr"><span class="av">'+esc(nm(ex).slice(0,2).toUpperCase())+'</span><div><b>'+esc(nm(ex))+'</b><small>Already in your khata</small></div></div>';btn.textContent='Open party';btn.disabled=false;return}
- pr.innerHTML='<small style="display:block;margin-top:12px">Checking...</small>';let r;try{r=await api('/lookup',{phone:m},true)}catch(e){r={found:0}}
- if(V.sh!==S||($('#pm')||{value:''}).value.replace(/\D/g,'')!==m)return;
+ pr.innerHTML='<small style="display:block;margin-top:12px">Checking...</small>';let r,error;
+ try{r=await api('/lookup',{phone:m},true)}catch(e){error=e}
+ if(V.sh!==S||S.lookup!==request||($('#pm')||{value:''}).value.replace(/\D/g,'')!==m)return;
+ if(!r||!(r.found===0||r.found===1&&typeof r.name==='string')){
+  pr.innerHTML='<button type="button" class="ghost w">Retry lookup</button>';
+  pr.querySelector('button').onclick=()=>plook(m);
+  return msg('se',error&&error.status===429?'Too many lookups. Try again later.':'Could not check this number. Try again.')
+ }
  if(r.found){S.found=1;pr.innerHTML='<div class="pr"><span class="av">'+esc(String(r.name).slice(0,2).toUpperCase())+'</span><div><b>'+esc(r.name)+'</b><small>On Bright Khata</small></div></div>';btn.textContent='Add party'}
  else{S.found=0;pr.innerHTML='<label for="pn">Name</label><input id="pn" maxlength="40" placeholder="Enter their name" autocomplete="off"><div class="note">Not on Bright Khata yet. They will see your entries when they sign up with this number.</div>';btn.textContent='Save party';setTimeout(()=>{const n=$('#pn');if(n)n.focus()},50)}
  btn.disabled=false}
@@ -585,10 +675,14 @@ function xkSheet(e,mode){const mv=mode==='move',l=lk(e.link),cur=khN(e),L=khList
 async function xkGo(name,b){const e=D.entries.find(x=>x.id===V.sh.id);if(!e)return;const mv=V.sh.mode==='move';if(b){b.style.opacity='.5';b.style.pointerEvents='none'}
  try{await api('/entry/khata',{id:e.id,kh:name,mode:V.sh.mode});await sync(1);V.sh={t:'xkd'};sheet(hd(mv?'Entry moved':'Entry copied')+'<div class="note">'+(mv?'Moved':'Copied')+' to khata <b>'+esc(name)+'</b>.</div><button class="pri w" data-k="x">Done</button>')}
  catch(er){if(b){b.style.opacity='';b.style.pointerEvents=''}msg('se',er.message)}}
+function paymentNote(n,w){
+ let k='';try{k=JSON.parse(n.info||'{}').kh||''}catch{}
+ return w+' requests payment of <b class="bad">'+fmt(n.amt)+'</b>'+(k?' for '+esc(k):'')+'. Please clear it.'
+}
 function dueNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}const g=n.name==='get',s0=c.s||'d0',k=+c.n||0,lead=s0==='od'?'Overdue'+(k>0?' by '+k+(k===1?' day':' days'):''):s0==='d1'?'Due tomorrow':s0==='d7'?'Due in '+k+' days':'Due today';return lead+': '+(g?'collect <b class="ok">'+fmt(n.amt)+'</b> from '+w:'pay <b class="bad">'+fmt(n.amt)+'</b> to '+w)+(c.k&&c.k!=='Personal'?' ('+esc(c.k)+')':'')+'.'}
 function kmNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}return w+' moved an entry of <b>'+fmt(n.amt)+'</b> from khata “'+esc(c.f||'')+'” to “'+esc(c.t||'')+'”.'}
 function xSheet(e,mode){const mv=mode==='move',L=cpSorted().filter(l=>l.id!==e.link);V.sh={t:'x',id:e.id,mode};
- sheet(hd(mv?'Move entry':'Copy entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave ':'You got ')+fmt(e.amt)+'</b> · '+dt(e.d)+(e.note?'<br><small>'+esc(e.note)+'</small>':'')+'</p><div class="note">'+(mv?(e.st==='a'&&!dirDel(e)?'A new entry is added to the party you pick. The original stays until '+esc(nm(lk(e.link)))+' agrees to delete it.':'A new entry is added to the party you pick, and this one is deleted.'):'A new entry with the same details is added to the party you pick. This one stays as it is.')+'</div>'+(L.length?'<input id="xps" type="search" aria-label="Search name or mobile number" name="s_xps" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile number" autocomplete="off" style="margin-top:12px"><label id="xpt">Recent parties</label><div class="list" id="xpl" style="margin-top:6px">'+cpRows(cpList('',e.link),'xt')+'</div>':'<div class="note">No other party yet. Add a party in Khatabook first.</div>')+'<div class="err" id="se" role="alert"></div><button class="ghost w" data-k="x">Close</button>')}
+ sheet(hd(mv?'Move entry':'Copy entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave ':'You got ')+fmt(e.amt)+'</b> · '+dt(e.d)+'<br>Khata '+esc(khN(e))+(e.due?' · Due '+dt(e.due):'')+(e.note?'<br><small>'+esc(e.note)+'</small>':'')+'</p><div class="note">'+(mv?(e.st==='a'&&!dirDel(e)?'A new entry is added to the party you pick. The original stays until '+esc(nm(lk(e.link)))+' agrees to delete it.':'A new entry is added to the party you pick, and this one is deleted.'):'A new entry with the same details is added to the party you pick. This one stays as it is.')+'</div>'+(L.length?'<input id="xps" type="search" aria-label="Search name or mobile number" name="s_xps" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile number" autocomplete="off" style="margin-top:12px"><label id="xpt">Recent parties</label><div class="list" id="xpl" style="margin-top:6px">'+cpRows(cpList('',e.link),'xt')+'</div>':'<div class="note">No other party yet. Add a party in Khatabook first.</div>')+'<div class="err" id="se" role="alert"></div><button class="ghost w" data-k="x">Close</button>')}
 /* Edit an entry: no approval needed, the other party gets a notice in the bell */
 function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id};
  sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>')}
@@ -600,13 +694,13 @@ function kdNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}const k=e
 async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
 async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
 function bell(){const Q=reqs().filter(e=>lk(e.link)),N=nts(),KR=krIn(),KD=kdIn(),OR=orIn(),ago=t=>{const m=Math.max(1,Math.round((Date.now()-t)/6e4));return m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' d ago'};V.sh={t:'b'};if(N.some(x=>!x.seen))api('/note',{act:'read'},true).then(()=>sync(1)).catch(()=>{});
- sheet(hd('Notifications')+'<div id="pushrow" data-full="0">'+pRow(0)+'</div>'+(N.length?N.map(n=>{const l=D.links.find(x=>x.ph===n.ph),w=esc(l?nm(l):(n.name||'+91 '+n.ph));return '<div class="q"><p>'+(n.kind==='msg'?'<b>Bright Khata</b><br>'+esc(n.name):n.kind==='due'?dueNote(n,w):n.kind==='ldue'?(n.name==='i'?'Ledger due: <b class="ok">'+fmt(n.amt)+'</b> money in.':'Ledger due: <b class="bad">'+fmt(n.amt)+'</b> money out.'):n.kind==='acdue'?'Outstanding balance for <b>'+w+'</b>: <b class="bad">'+fmt(n.amt)+'</b>.':n.kind==='orok'?w+' accepted the khata you shared. It is now in their khata.':n.kind==='orno'?w+' did not accept the khata you shared. Nothing changed.':n.kind==='kmove'?kmNote(n,w):n.kind==='krok'||n.kind==='krno'?krNote(n,w):n.kind==='kdok'||n.kind==='kdno'?kdNote(n,w):n.kind==='edit'?editNote(n,w):n.kind==='pay'?w+' requests payment of <b class="bad">'+fmt(n.amt)+'</b>. Please clear it.':w+' deleted you from their khata.')+'<br><small>'+ago(n.at)+'</small></p><div>'+((n.kind==='pay'||n.kind==='due'||n.kind==='edit'||n.kind==='krok'||n.kind==='krno'||n.kind==='kdok'||n.kind==='kdno'||n.kind==='kmove'||n.kind==='orok')&&l?'<button class="y" data-k="ngo" data-ph="'+esc(n.ph)+'">Open</button>':'')+'<button data-k="ndis" data-id="'+n.id+'">Dismiss</button></div></div>'}).join('')+(N.length>1?'<button class="ghost w" data-k="nclr">Clear all</button>':''):'')+(Q.length?'<small style="display:block;margin-top:14px">Entries waiting for your OK</small>'+Q.map(e=>{const l=lk(e.link),d=e.st==='a';if(d&&e.er)return '<div class="q"><p>'+esc(nm(l))+' wants to change an entry: <span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span> → <b>'+fmt(e.er.amt)+'</b> · '+dt(e.er.d)+(e.er.note?' · '+esc(e.er.note):'')+'</p><div><button class="y" data-k="eacc" data-id="'+e.id+'">Accept</button><button data-k="erej" data-id="'+e.id+'">Reject</button></div></div>';return '<div class="q"><p>'+esc(nm(l))+(d?' wants to delete ':' says ')+'<span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span>'+(e.note?' · '+esc(e.note):'')+' · '+dt(e.d)+'</p><div><button class="y" data-k="'+(d?'del':'acc')+'" data-id="'+e.id+'">'+(d?'Delete':'Accept')+'</button><button data-k="'+(d?'keep':'rej')+'" data-id="'+e.id+'">'+(d?'Keep':'Reject')+'</button></div></div>'}).join(''):'')+(KR.length?'<small style="display:block;margin-top:14px">Khata rename requests</small>'+KR.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to rename khata “'+esc(r.f)+'” to “'+esc(r.t)+'”.</p><div><button class="y" data-k="kra" data-id="'+r.id+'">Agree</button><button data-k="krr" data-id="'+r.id+'">Keep name</button></div></div>'}).join(''):'')+(KD.length?'<small style="display:block;margin-top:14px">Khata delete requests</small>'+KD.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to delete khata “'+esc(r.k)+'” and all its entries.</p><div><button class="y" data-k="kda" data-id="'+r.id+'">Agree</button><button data-k="kdr" data-id="'+r.id+'">Keep khata</button></div></div>'}).join(''):'')+(OR.length?'<small style="display:block;margin-top:14px">Khata shared with you</small>'+OR.map(r=>{const l=lk(r.link),w=l?nm(l):(r.name||'+91 '+r.ph);return '<div class="q"><p>'+esc(w)+' wants to share a khata with you. You get only the entries you do not have. They are added to your khata, you can edit them, and they count in your balance.</p><div><button class="y" data-k="ora" data-id="'+r.id+'">Accept</button><button data-k="orr" data-id="'+r.id+'">Reject</button></div></div>'}).join(''):'')+(N.length||Q.length||KR.length||KD.length||OR.length?'':'<div class="empty" style="margin-top:12px"><b>You\'re all caught up</b><p>Payment notices will show here.</p></div>'))}
+ sheet(hd('Notifications')+'<div id="pushrow" data-full="0">'+pRow(0)+'</div>'+(N.length?N.map(n=>{const l=D.links.find(x=>x.ph===n.ph),w=esc(l?nm(l):(n.name||'+91 '+n.ph));return '<div class="q"><p>'+(n.kind==='msg'?'<b>Bright Khata</b><br>'+esc(n.name):n.kind==='due'?dueNote(n,w):n.kind==='ldue'?(n.name==='i'?'Ledger due: <b class="ok">'+fmt(n.amt)+'</b> money in.':'Ledger due: <b class="bad">'+fmt(n.amt)+'</b> money out.'):n.kind==='acdue'?'Outstanding balance for <b>'+w+'</b>: <b class="bad">'+fmt(n.amt)+'</b>.':n.kind==='orok'?w+' accepted the khata you shared. It is now in their khata.':n.kind==='orno'?w+' did not accept the khata you shared. Nothing changed.':n.kind==='kmove'?kmNote(n,w):n.kind==='krok'||n.kind==='krno'?krNote(n,w):n.kind==='kdok'||n.kind==='kdno'?kdNote(n,w):n.kind==='edit'?editNote(n,w):n.kind==='pay'?paymentNote(n,w):w+' deleted you from their khata.')+'<br><small>'+ago(n.at)+'</small></p><div>'+((n.kind==='pay'||n.kind==='due'||n.kind==='edit'||n.kind==='krok'||n.kind==='krno'||n.kind==='kdok'||n.kind==='kdno'||n.kind==='kmove'||n.kind==='orok')&&l?'<button class="y" data-k="ngo" data-ph="'+esc(n.ph)+'">Open</button>':'')+'<button data-k="ndis" data-id="'+n.id+'">Dismiss</button></div></div>'}).join('')+(N.length>1?'<button class="ghost w" data-k="nclr">Clear all</button>':''):'')+(Q.length?'<small style="display:block;margin-top:14px">Entries waiting for your OK</small>'+Q.map(e=>{const l=lk(e.link),d=e.st==='a';if(d&&e.er)return '<div class="q"><p>'+esc(nm(l))+' wants to change an entry: <span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span> → <b>'+fmt(e.er.amt)+'</b> · '+dt(e.er.d)+(e.er.note?' · '+esc(e.er.note):'')+'</p><div><button class="y" data-k="eacc" data-id="'+e.id+'">Accept</button><button data-k="erej" data-id="'+e.id+'">Reject</button></div></div>';return '<div class="q"><p>'+esc(nm(l))+(d?' wants to delete ':' says ')+'<span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span>'+(e.note?' · '+esc(e.note):'')+' · '+dt(e.d)+'</p><div><button class="y" data-k="'+(d?'del':'acc')+'" data-id="'+e.id+'">'+(d?'Delete':'Accept')+'</button><button data-k="'+(d?'keep':'rej')+'" data-id="'+e.id+'">'+(d?'Keep':'Reject')+'</button></div></div>'}).join(''):'')+(KR.length?'<small style="display:block;margin-top:14px">Khata rename requests</small>'+KR.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to rename khata “'+esc(r.f)+'” to “'+esc(r.t)+'”.</p><div><button class="y" data-k="kra" data-id="'+r.id+'">Agree</button><button data-k="krr" data-id="'+r.id+'">Keep name</button></div></div>'}).join(''):'')+(KD.length?'<small style="display:block;margin-top:14px">Khata delete requests</small>'+KD.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to delete khata “'+esc(r.k)+'” and all its entries.</p><div><button class="y" data-k="kda" data-id="'+r.id+'">Agree</button><button data-k="kdr" data-id="'+r.id+'">Keep khata</button></div></div>'}).join(''):'')+(OR.length?'<small style="display:block;margin-top:14px">Khata shared with you</small>'+OR.map(r=>{const l=lk(r.link),w=l?nm(l):(r.name||'+91 '+r.ph);return '<div class="q"><p>'+esc(w)+' wants to share a khata with you. You get only the entries you do not have. They are added to your khata, you can edit them, and they count in your balance.</p><div><button class="y" data-k="ora" data-id="'+r.id+'">Accept</button><button data-k="orr" data-id="'+r.id+'">Reject</button></div></div>'}).join(''):'')+(N.length||Q.length||KR.length||KD.length||OR.length?'':'<div class="empty" style="margin-top:12px"><b>You\'re all caught up</b><p>Payment notices will show here.</p></div>'))}
 /* Profile + UPI */
-function profile(){V.sh={t:'pf'};sheet(hd('Profile')+'<div class="cmp"><div class="pf"><span class="av big">'+esc(ini(A.name))+'</span><div><b>'+esc(A.name)+'</b><small>+91 '+esc(A.phone)+'</small></div></div><h3>Personal</h3><label for="pfn">Name</label><input id="pfn" maxlength="40" value="'+esc(A.name)+'" autocomplete="name"><label for="pfu">UPI ID (to receive money)</label><input id="pfu" maxlength="64" placeholder="name@bank" value="'+esc(myU())+'" autocapitalize="none" autocomplete="off" spellcheck="false"><small class="hint">Your parties see this UPI ID in your khata, reminders and statements.</small><div class="err" id="se" role="alert"></div><button class="pri w" data-k="sp">Save profile</button><div class="pq"><button class="ghost" data-k="upa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg><span>Update app</span></button><button class="ghost" data-k="out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg><span>Sign out</span></button><button class="ghost dl" data-k="sec" data-v="secdel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg><span>Delete</span></button></div><div class="err" id="ue" role="alert"></div>'+'<h3>Notifications</h3><div id="pushrow" data-full="1">'+pSplit().st+'</div><div id="pactbox">'+pSplit().bt+'</div>'+'<h3>Legal</h3><div class="lgr"><button class="ghost" data-k="legal" data-v="p">Privacy Policy</button><button class="ghost" data-k="legal" data-v="t">Terms and Conditions</button></div><small>Bright Khata is only for people aged 18 years or older.</small>'+'<div id="secdel" hidden><h3 style="color:var(--bad)">Delete account</h3><small>Permanently removes your profile, parties and ledger. Entries shared with others stay with them.</small><label for="dpw">Enter your password to confirm</label><input id="dpw" type="password" autocomplete="current-password"><div class="err" id="de" role="alert"></div><button class="dngl w" data-k="delacc">Delete account</button></div>'+'<p class="ver">Version '+esc(BUILD)+'</p></div>')}
+function profile(){V.sh={t:'pf'};sheet(hd('Profile')+'<div class="cmp"><div class="pf"><span class="av big">'+esc(ini(A.name))+'</span><div><b>'+esc(A.name)+'</b><small>+91 '+esc(A.phone)+'</small></div></div><h3>Personal</h3><label for="pfn">Name</label><input id="pfn" maxlength="40" value="'+esc(A.name)+'" autocomplete="name"><label for="pfu">UPI ID (to receive money)</label><input id="pfu" maxlength="64" placeholder="name@bank" value="'+esc(myU())+'" autocapitalize="none" autocomplete="off" spellcheck="false"><small class="hint">Your parties see this UPI ID in your khata, reminders and statements.</small><div class="err" id="se" role="alert"></div><button class="pri w" data-k="sp">Save profile</button><div class="pq"><button class="ghost" data-k="upa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg><span>Update app</span></button><button class="ghost" data-k="out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg><span>Sign out</span></button><button class="ghost dl" data-k="sec" data-v="secdel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg><span>Delete</span></button></div><div class="err" id="ue" role="alert"></div>'+'<h3>Security</h3><small>On shared devices, sign out before leaving.</small>'+tfRow()+gRow()+'<h3>Notifications</h3><div id="pushrow" data-full="1">'+pSplit().st+'</div><div id="pactbox">'+pSplit().bt+'</div>'+'<h3>Legal</h3><div class="lgr"><button class="ghost" data-k="legal" data-v="p">Privacy Policy</button><button class="ghost" data-k="legal" data-v="t">Terms and Conditions</button></div><small>Bright Khata is only for people aged 18 years or older.</small>'+'<div id="secdel" hidden><h3 style="color:var(--bad)">Delete account</h3><small>Permanently removes your profile, parties and ledger. Entries shared with others stay with them.</small><label for="dpw">Enter your password to confirm</label><input id="dpw" type="password" autocomplete="current-password"><div class="err" id="de" role="alert"></div><button class="dngl w" data-k="delacc">Delete account</button></div>'+'<p class="ver">Version '+esc(BUILD)+'</p></div>')}
 /* More options + delete party */
-function more(c){const l=lk(V.pid),b=bal(l.id),n=ent(l.id).length;V.sh={t:'m'};
+function more(c){const l=lk(V.pid),b=c||!V.kh?bal(l.id):khBal(l,V.kh),n=ent(l.id).length;V.sh={t:'m'};
  sheet(c?hd('Delete party?')+'<p style="margin:12px 0 0">This removes <b>'+esc(nm(l))+'</b> and all <b>'+n+'</b> '+(n===1?'entry':'entries')+' from your khata. If you add this party again, you start fresh.</p>'+(b?'<div class="note bd2">Balance is not settled ('+(b>0?'you\'ll get ':'you\'ll give ')+fmt(b)+'). It will be removed from your khata along with the entries.</div>':'')+(l.rn?'<div class="note">'+esc(nm(l))+' keeps their own copy of the entries and gets a notice that you deleted them. Later they can use Share khata to give the old entries back to you. You then accept them.</div>':'<div class="note">'+esc(nm(l))+' is not on Bright Khata yet, so these entries are erased for good.</div>')+'<div class="err" id="se" role="alert"></div><button class="dng w" data-k="dpc">Yes, delete party</button><button class="ghost w" data-k="x">Cancel</button>'
- :hd(esc(nm(l)))+'<small>+91 '+esc(l.ph)+'</small><div class="err" id="se" role="alert"></div>'+(()=>{const ch=ic('<path d="M9 6l6 6-6 6"/>'),R=(k,i,t,c)=>'<div class="amr tap'+(c||'')+'" data-k="'+k+'" role="button" tabindex="0"><span class="ai">'+i+'</span><span class="at">'+t+'</span>'+(c?'':'<span class="ac">'+ch+'</span>')+'</div>';return '<div class="am">'+(b>0&&l.rn&&!l.bl?R('rp',ICO.dn,'Request payment'):'')+R('wa',ICO.bell,'Send reminder')+R('stm',ICO.pdf,'Statement PDF')+R('ep',ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),'Edit party')+(l.rn&&!l.bl?(ors().some(r=>r.link===l.id&&r.mine)?R('orc',AMI.keep,'Cancel share request'):R('osh',OLDI,'Share khata')):'')+R(l.bl?'ub':'bk',ic('<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>'),l.bl?'Unblock party':'Block party')+'</div><div class="am">'+R('dp',ic('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/>'),'Delete party',' dg')+'</div>'})())}
+ :hd(esc(nm(l)))+'<small>+91 '+esc(l.ph)+'</small><div class="err" id="se" role="alert"></div>'+(()=>{const ch=ic('<path d="M9 6l6 6-6 6"/>'),R=(k,i,t,c)=>'<div class="amr tap'+(c||'')+'" data-k="'+k+'" role="button" tabindex="0"><span class="ai">'+i+'</span><span class="at">'+t+'</span>'+(c?'':'<span class="ac">'+ch+'</span>')+'</div>';return '<div class="am">'+(b>0&&l.rn&&!l.bl?R('rp',ICO.dn,'Request '+fmt(b)+' · '+esc(V.kh||'All khata')):'')+R('wa',ICO.bell,'Send reminder · '+esc(V.kh||'All khata'))+R('stm',ICO.pdf,'Statement PDF')+R('ep',ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),'Edit party')+(l.rn&&!l.bl?(ors().some(r=>r.link===l.id&&r.mine)?R('orc',AMI.keep,'Cancel share request'):R('osh',OLDI,'Share khata')):'')+R(l.bl?'ub':'bk',ic('<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>'),l.bl?'Unblock party':'Block party')+'</div><div class="am">'+R('dp',ic('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/>'),'Delete party',' dg')+'</div>'})())}
 /* Forgot password: temporary code -> SMS to admin -> admin accepts -> one-time sign in (24 hours) */
 function fpDone(m,r){V.fcode=r.code;V.fsms={m,code:r.code,admin:r.admin};V.sh={t:'fp2'};const x=new Date(r.exp),ex=x.toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
  sheet(hd('Temporary password')+'<div class=\"tpc\"><small>Your temporary password</small><b>'+esc(r.code)+'</b><button type=\"button\" class=\"ghost\" data-k=\"fpc\">Copy</button></div><div class=\"err\" id=\"se\" role=\"alert\"></div><ol class=\"stp\"><li>Tap <b>Send SMS to admin</b>. Your messages app opens with the message ready.</li><li>Send it from your registered number <b>+91 '+esc(m)+'</b>. The admin checks it and accepts your request.</li><li>Then sign in with this temporary password. It works <b>once</b> and is valid until <b>'+esc(ex)+'</b> (24 hours).</li></ol><button class=\"pri w\" data-k=\"fpsms\">Send SMS to admin</button><button class=\"ghost w\" data-k=\"x\">Done</button>')}
@@ -655,22 +749,34 @@ function statementTools(){
  fill=c=>doc.setFillColor(c[0],c[1],c[2]);
  return {doc,W,H,M,C,fit,wrap,T,fill};
 }
-async function mkPdf(l){await loadPdf();const r=rng(V.f),on=fOn()&&!!r,{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
- const kh=V.khp===l.id?V.kh:'';const ents=ent(l.id).filter(e=>e.st==='a'&&(!kh||khN(e)===kh)).sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));let run=0,open=0,tg=0,tr=0;const rows=[];
+// Statements use the chosen date filter. A due-only list is a selection,
+// Undated repayments may be absent, so this net is not a full balance.
+async function statementScope(party){
+ const session=A,filter=V.f,kh=party&&V.khp===party.id?V.kh:'';
+ const dueOnly=filter.k==='due',r=rng(filter),on=!!(r&&(r[0]||r[1]));
+ const period=dueOnly?'Entries with a due date':on?(r[0]&&r[1]?dt(r[0])+' to '+dt(r[1]):r[0]?'From '+dt(r[0]):'Until '+dt(r[1])):'All transactions';
+ await loadPdf();
+ if(!session||A!==session||V.f!==filter||(party&&(V.khp===party.id?V.kh:'')!==kh))
+  throw new Error('Your selection changed. Please prepare the statement again.');
+ return {dueOnly,r,on,kh,period};
+}
+async function mkPdf(l){
+ const {dueOnly,r,on,kh,period}=await statementScope(l),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
+ const ents=ent(l.id).filter(e=>e.st==='a'&&(!kh||khN(e)===kh)&&(!dueOnly||e.due)).sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));let run=0,open=0,tg=0,tr=0;const rows=[];
  ents.forEach(e=>{if(r&&r[1]&&e.d>r[1])return;run+=e.dir==='g'?e.amt:-e.amt;if(r&&r[0]&&e.d<r[0]){open=run;return}rows.push({e,run});if(e.dir==='g')tg+=e.amt;else tr+=e.amt});
- const per=on?(r[0]&&r[1]?dt(r[0])+' to '+dt(r[1]):r[0]?'From '+dt(r[0]):'Until '+dt(r[1])):'All transactions',showOpen=on&&r[0];
+ const showOpen=on&&r[0];
  const first=n=>{const w=String(n).trim().split(/\s+/),x=w.length>1&&/^kumar$/i.test(w[0])?w[1]:w[0];return fit(x.charAt(0).toUpperCase()+x.slice(1).toLowerCase(),18,{s:8,b:1})},me=first(A.name),pt=first(nm(l)),
- gL=me+' gave',rL=pt+' paid',due=run>0?pt+' to pay':run<0?me+' to pay':'Settled';
+ gL=me+' gave',rL=pt+' paid',due=dueOnly?'Selected net':run>0?pt+' to pay':run<0?me+' to pay':'Settled';
  /* page header */
  fill(C.pri);doc.rect(0,0,W,28,'F');fill([255,201,51]);doc.circle(W,0,14,'F');T('Bright Khata',M,13,{s:18,b:1,c:C.wh});T('Khatabook statement',M,20,{s:10,c:[223,228,255]});T('Generated '+dt(tod()),W-M,20,{s:8.5,c:[223,228,255],a:'r'});
  T('ACCOUNT',M,38,{s:7.5,b:1,c:C.mute});T(A.name,M,44,{s:11,b:1,w:84});T('+91 '+A.phone,M,49.5,{s:9,c:C.mute});
- T('PARTY',W/2+4,38,{s:7.5,b:1,c:C.mute});T(nm(l),W/2+4,44,{s:11,b:1,w:82});T('+91 '+l.ph,W/2+4,49.5,{s:9,c:C.mute});T('Period: '+per,M,58,{s:9,c:C.mute});T('Khata: '+(kh||'All khata'),W/2+4,58,{s:9,b:1,c:C.pri,w:82});
+ T('PARTY',W/2+4,38,{s:7.5,b:1,c:C.mute});T(nm(l),W/2+4,44,{s:11,b:1,w:82});T('+91 '+l.ph,W/2+4,49.5,{s:9,c:C.mute});T('Period: '+period,M,58,{s:9,c:C.mute});T('Khata: '+(kh||'All khata'),W/2+4,58,{s:9,b:1,c:C.pri,w:82});
  /* summary boxes */
- const bw=(W-2*M-8)/3,bx=[[gL,pf(tg),[255,232,228],C.bad],[rL,pf(tr),[224,246,236],C.ok],[due,pf(Math.abs(run)),C.tint,run>0?C.ok:run<0?C.bad:C.pri]];
+ const bw=(W-2*M-8)/3,bx=[[gL,pf(tg),[255,232,228],C.bad],[rL,pf(tr),[224,246,236],C.ok],[due,pf(dueOnly?run:Math.abs(run)),C.tint,run>0?C.ok:run<0?C.bad:C.pri]];
  bx.forEach((b,i)=>{const x=M+i*(bw+4);fill(b[2]);doc.roundedRect(x,63,bw,18,3,3,'F');T(b[0],x+4,70,{s:8,b:1,c:b[3]});T(b[1],x+4,77,{s:12.5,b:1,c:b[3],w:bw-6})});
  /* table */
  const X={d:M+2,n:M+30,g:M+126-2,t:M+154-2,b:W-M-2};let y=92;
- const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T(gL,X.g,y,{s:8,b:1,c:C.mute,a:'r'});T(rL,X.t,y,{s:8,b:1,c:C.mute,a:'r'});T('Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
+ const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T(gL,X.g,y,{s:8,b:1,c:C.mute,a:'r'});T(rL,X.t,y,{s:8,b:1,c:C.mute,a:'r'});T(dueOnly?'Net':'Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
  const need=h=>{if(y+h>H-24){doc.addPage();y=20;th()}},ln=()=>{doc.setDrawColor(C.line[0],C.line[1],C.line[2]);doc.setLineWidth(.2);doc.line(M,y,W-M,y)};
  const balT=(v,yy,o)=>T(pf(v),X.b,yy,Object.assign({s:9,a:'r',c:v>0?C.ok:v<0?C.bad:C.ink},o));
  th();
@@ -680,32 +786,52 @@ async function mkPdf(l){await loadPdf();const r=rng(V.f),on=fOn()&&!!r,{doc,W,H,
   T(dt(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+dt(e.due),X.d,y+8.4,{s:7,c:C.mute});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
   if(e.dir==='g')T(pf(e.amt),X.g,y+4.4,{s:9,a:'r',c:C.bad});else T(pf(e.amt),X.t,y+4.4,{s:9,a:'r',c:C.ok});balT(o.run,y+4.4);y+=h;ln()});
  need(18);fill(C.tint);doc.rect(M,y,W-2*M,8,'F');T('Total',X.n,y+5.3,{s:9,b:1});T(pf(tg),X.g,y+5.3,{s:9,b:1,a:'r',c:C.bad});T(pf(tr),X.t,y+5.3,{s:9,b:1,a:'r',c:C.ok});y+=8;
- need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T('Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(due,X.t,y+6,{s:8.5,b:1,c:C.wh,a:'r'});T(pf(Math.abs(run)),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
- const note='Balance: positive means '+pt+' has to pay '+me+', minus (-) means '+me+' has to pay '+pt+'.';need(14);wrap(note,W-2*M,{s:8},2).forEach((t,i)=>T(t,M,y+i*4,{s:8,c:C.mute}));y+=10;
- if(myU()&&run>0){need(14);fill(C.tint);doc.roundedRect(M,y,W-2*M,11,3,3,'F');T('Pay to UPI ID:',M+4,y+7,{s:9,c:C.mute});T(myU(),M+34,y+7,{s:10.5,b:1,c:C.pri,w:W-2*M-40})}
+ need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T(dueOnly?'Net of selected entries':'Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(due,X.t,y+6,{s:8.5,b:1,c:C.wh,a:'r'});T(pf(dueOnly?run:Math.abs(run)),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
+ const note=dueOnly?'Net = gave minus received for entries with a due date only. This excludes undated payments and does not show the full amount owed.':'Balance: positive means '+pt+' has to pay '+me+', minus (-) means '+me+' has to pay '+pt+'.';need(14);wrap(note,W-2*M,{s:8},2).forEach((t,i)=>T(t,M,y+i*4,{s:8,c:C.mute}));y+=10;
+ if(!dueOnly&&myU()&&run>0){need(14);fill(C.tint);doc.roundedRect(M,y,W-2*M,11,3,3,'F');T('Pay to UPI ID:',M+4,y+7,{s:9,c:C.mute});T(myU(),M+34,y+7,{s:10.5,b:1,c:C.pri,w:W-2*M-40})}
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
  return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+(kh?'-'+(kh.replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'khata'):'')+'-'+tod()+'.pdf'}}
-async function mkLPdf(){await loadPdf();const r=rng(V.f),on=fOn()&&!!r,{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
- const g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));let run=g.open,open=g.open,ti=0,to=0;const rows=[];
- ents.forEach(e=>{if(r&&r[1]&&e.d>r[1])return;if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;if(r&&r[0]&&e.d<r[0]){open=run;return}rows.push({e,run});if(e.dir==='i')ti+=e.amt;else to+=e.amt});
- const per=on?(r[0]&&r[1]?dt(r[0])+' to '+dt(r[1]):r[0]?'From '+dt(r[0]):'Until '+dt(r[1])):'All transactions',showOpen=g.set||open!==0;
+async function mkLPdf(){
+ const {dueOnly,r,on,period}=await statementScope(),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
+ const g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));
+ let run=dueOnly?0:g.open,open=run,ti=0,to=0,debtIn=0,debtOut=0;
+ const rows=[];
+ for(const e of ents){
+  if((dueOnly&&!e.due)||(r&&r[1]&&e.d>r[1]))continue;
+  const credit=debt.has(e.acc||0),incoming=e.dir==='i';
+  if(!credit)run+=incoming?e.amt:-e.amt;
+  if(r&&r[0]&&e.d<r[0]){open=run;continue}
+  rows.push({e,run,credit});
+  if(credit){if(incoming)debtIn+=e.amt;else debtOut+=e.amt}
+  else if(incoming)ti+=e.amt;else to+=e.amt;
+ }
+ const showOpen=!dueOnly&&(g.set||open!==0);
  fill(C.pri);doc.rect(0,0,W,28,'F');fill([255,201,51]);doc.circle(W,0,14,'F');T('Bright Ledger',M,13,{s:18,b:1,c:C.wh});T('My ledger statement',M,20,{s:10,c:[223,228,255]});T('Generated '+dt(tod()),W-M,20,{s:8.5,c:[223,228,255],a:'r'});
- T('ACCOUNT',M,38,{s:7.5,b:1,c:C.mute});T(A.name,M,44,{s:11,b:1,w:84});T('+91 '+A.phone,M,49.5,{s:9,c:C.mute});T('Period: '+per,M,58,{s:9,c:C.mute});
- const bw=(W-2*M-8)/3,bx=[['Money in',pf(ti),[224,246,236],C.ok],['Money out',pf(to),[255,232,228],C.bad],['Balance',pf(run),C.tint,run<0?C.bad:C.pri]];
+ T('ACCOUNT',M,38,{s:7.5,b:1,c:C.mute});T(A.name,M,44,{s:11,b:1,w:84});T('+91 '+A.phone,M,49.5,{s:9,c:C.mute});T('Period: '+period,M,58,{s:9,c:C.mute});
+ const bw=(W-2*M-8)/3,bx=[['Cash & bank in',pf(ti),[224,246,236],C.ok],['Cash & bank out',pf(to),[255,232,228],C.bad],[dueOnly?'Cash & bank net':'Cash & bank balance',pf(run),C.tint,run<0?C.bad:C.pri]];
  bx.forEach((b,i)=>{const x=M+i*(bw+4);fill(b[2]);doc.roundedRect(x,63,bw,18,3,3,'F');T(b[0],x+4,70,{s:8,b:1,c:b[3]});T(b[1],x+4,77,{s:12.5,b:1,c:b[3],w:bw-6})});
  const X={d:M+2,n:M+30,g:M+126-2,t:M+154-2,b:W-M-2};let y=92;
- const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T('Money out',X.g,y,{s:8,b:1,c:C.mute,a:'r'});T('Money in',X.t,y,{s:8,b:1,c:C.mute,a:'r'});T('Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
+ const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T('Money out',X.g,y,{s:8,b:1,c:C.mute,a:'r'});T('Money in',X.t,y,{s:8,b:1,c:C.mute,a:'r'});T(dueOnly?'Net':'Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
  const need=h=>{if(y+h>H-24){doc.addPage();y=20;th()}},ln=()=>{doc.setDrawColor(C.line[0],C.line[1],C.line[2]);doc.setLineWidth(.2);doc.line(M,y,W-M,y)};
  const balT=(v,yy,o)=>T(pf(v),X.b,yy,Object.assign({s:9,a:'r',c:v>0?C.ok:v<0?C.bad:C.ink},o));
  th();
  if(showOpen){need(8);T('Opening balance',X.n,y+4.4,{s:9,b:1});if(!on&&g.od)T(dt(g.od),X.d,y+4.4,{s:8.5});balT(open,y+4.4,{b:1});y+=7;ln()}
  if(!rows.length){need(10);T('No entries in this period.',X.n,y+5,{s:9,c:C.mute});y+=10;ln()}
- rows.forEach(o=>{const e=o.e,Ls=wrap([g.accts.length?(AM[e.acc||0]||AM[0]):'',e.note||e.cat].filter(Boolean).join(' · ')||(e.dir==='i'?'Money in':'Money out'),66,{s:9},2),h=Ls.length>1?11:7;need(h);
-  T(dt(e.d),X.d,y+4.4,{s:8.5});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
-  if(e.dir==='o')T(pf(e.amt),X.g,y+4.4,{s:9,a:'r',c:C.bad});else T(pf(e.amt),X.t,y+4.4,{s:9,a:'r',c:C.ok});balT(o.run,y+4.4);y+=h;ln()});
+ rows.forEach(o=>{
+  const e=o.e,parts=[g.accts.length?(AM[e.acc||0]||AM[0]):'',e.note||e.cat].filter(Boolean);
+  const Ls=wrap(parts.join(' · ')||(e.dir==='i'?'Money in':'Money out'),66,{s:9},2);
+  if(o.credit)Ls.push('Card / loan '+(e.dir==='i'?'in ':'out ')+pf(e.amt));
+  const h=Math.max(Ls.length,e.due?2:1)*4+3;
+  need(h);T(dt(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+dt(e.due),X.d,y+8.4,{s:7,c:C.mute});
+  Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
+  if(!o.credit)T(pf(e.amt),e.dir==='o'?X.g:X.t,y+4.4,{s:9,a:'r',c:e.dir==='o'?C.bad:C.ok});
+  balT(o.run,y+4.4);y+=h;ln();
+ });
  need(18);fill(C.tint);doc.rect(M,y,W-2*M,8,'F');T('Total',X.n,y+5.3,{s:9,b:1});T(pf(to),X.g,y+5.3,{s:9,b:1,a:'r',c:C.bad});T(pf(ti),X.t,y+5.3,{s:9,b:1,a:'r',c:C.ok});y+=8;
- need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T('Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(pf(run),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
- const note="Balance = existing balance + money in - money out.";need(10);T(note,M,y,{s:8,c:C.mute});
+ need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T(dueOnly?'Net of selected entries':'Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(pf(run),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
+ const note=dueOnly?'Net = cash and bank inflows minus outflows with a due date only. Opening balances and undated entries are excluded.':'Cash and bank balance = opening balance + money in - money out. Pending entries are excluded.';
+ need(16);T(note,M,y,{s:8,c:C.mute});
+ if(debtIn||debtOut)T('Card / loan activity excluded from cash and bank totals. Money in '+pf(debtIn)+', money out '+pf(debtOut)+'.',M,y+5,{s:8,c:C.mute});
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
  return{blob:doc.output('blob'),fn:'Ledger-'+tod()+'.pdf'}}
 
@@ -721,7 +847,7 @@ accMap=(g=LG())=>{const m={0:'Cash'};g.accts.forEach(a=>{m[a.id]=a.name});return
 accBals=(g=LG())=>{const m={0:g.ob0};g.accts.forEach(a=>{m[a.id]=a.ob});g.rows.forEach(e=>{const k=(e.acc||0) in m?(e.acc||0):0;m[k]+=e.dir==='i'?e.amt:-e.amt});return m},
 accSv=k=>ICO[k==='c'?'card':k==='b'?'bank':k==='l'?'book':'cash'],accIc=k=>'<span class="ai">'+accSv(k)+'</span>',accTile=k=>'<span class="ait">'+accSv(k)+'</span>',
 /* Fast path: show the change at once, send it in the background, roll back only if the server refuses */
-opt=async(p,b,fn,again)=>{
+opt=async(p,b,fn,again,onSaved)=>{
  // Only one rollback snapshot may own the ledger. Leave the next form intact.
  if(ledgerBusy)return inf('Still saving','Wait for the previous save to finish, then try again.');
  const session=A,state=D,snap=JSON.stringify(state.ledger||null);
@@ -730,6 +856,7 @@ opt=async(p,b,fn,again)=>{
   if(!state.ledger)state.ledger={set:0,open:0,od:'',rows:[]};
   fn(state.ledger);again?again():shut();
   const result=await api(p,b,true);
+  if(onSaved&&session===A)onSaved();
   if(p==='/ledger/assign'&&result.updated!==b.ids.length)throw new Error('Some entries changed. Check the refreshed list before trying again.');
  }catch(e){
   if(session===A&&state===D){
@@ -752,10 +879,11 @@ function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g
  return '<div class="sum"><span class="sun"></span><small>Current balance</small><b>'+sfmt(lbal(B))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
  (tf||nf?'<div class="note" style="margin:0 0 10px">'+(tf||nf?'Showing only <b class="'+(V.lt==='i'?'ok':'bad')+'">'+(V.lt==='i'?'Money in':V.lt==='n'?'Needs account':'Money out')+'</b> · ':'')+E.length+(E.length===1?' entry':' entries')+' <button class="lnk" data-k="fx" style="min-height:0;padding:0 4px">Clear</button></div>':'')+
- '<!--S-->'+((E.length||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?list(E.map(e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+sfmt(RB[e.id])+'</small></div></div>').concat(
-  (!on&&!tf&&!sq&&(g.set||g.open)?['<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>']:[]))):
+ '<!--S-->'+((E.length||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+sfmt(RB[e.id])+'</small></div></div>',
+  (!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
   (on||tf||sq)?'<div class="empty"><b>No matching entries</b><p>Try another date range or entry type, or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Add money in or money out to start your ledger. Only you can see it.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lad">'+PLS+'Add entry</button>'}
-const owes=a=>a&&a.id!==0&&(a.kind==='c'||a.kind==='l'||/loan/i.test(tyl(a))),oweAmt=(ob,bal)=>ob>0?Math.max(0,ob-bal):Math.max(0,-bal),ddAll=()=>[{id:0,kind:'o',name:'Cash'}].concat(LG().accts),accSub=a=>a.id===0?'Cash and other':tyl(a)+(a.isdef?' · Default':''),
+// Only the saved account kind affects balances. Custom labels are device-local.
+const owes=a=>a&&a.id!==0&&(a.kind==='c'||a.kind==='l'),oweAmt=(ob,bal)=>ob>0?Math.max(0,ob-bal):Math.max(0,-bal),ddAll=()=>[{id:0,kind:'o',name:'Cash'}].concat(LG().accts),accSub=a=>a.id===0?'Cash and other':tyl(a)+(a.isdef?' · Default':''),
 resAcc=S=>{if(S.acc<0&&S.an){const a=LG().accts.find(x=>x.name===S.an);if(a)S.acc=a.id}},
 ddItem=(a,B,sel)=>'<button type="button" role="option" aria-selected="'+(sel?'true':'false')+'" class="ddo'+(sel?' on':'')+'" data-k="lddo" data-v="'+a.id+'">'+accTile(a.kind)+'<span class="dgt"><b>'+esc(a.name)+'</b><small>'+esc(accSub(a))+'</small></span><span class="dbl"><b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+sfmt(B[a.id]||0)+'</b></span></button>',
 lDd=()=>{const S=V.sh,L=ddAll(),B=accBals();resAcc(S);const cur=L.find(a=>a.id===S.acc)||L[0];S.acc=cur.id;
@@ -766,45 +894,46 @@ function optSheet(){V.sh={t:'lopt'};const g=LG();
  sheet(hd('Withdraw from / Credit to')+'<p style="margin:12px 0 0;color:var(--mute)">These are the choices in the Withdraw from / Credit to menu when you add an entry. Add as many as you need: banks, cards, wallets, UPI.</p><div class="list" style="margin-top:12px"><div class="row">'+accTile('o')+'<div class="g"><b>Cash</b><small>Always available</small></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="opd" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+esc(tyl(a))+'</small></div><div class="r"><small>Edit</small></div></div>').join('')+'</div><button class="pri w" data-k="opn">+ Add new option</button><button class="ghost w" data-k="x">Close</button>')}
 function sumView(){
  const g=LG(),L=ddAll(),ids={};L.forEach(a=>{ids[a.id]=1});
- const R=rng(V.f)||['',''],f0=R[0]||'',f1=R[1]||'';
- const dOf=e=>e.d||tod(),inR=d=>(!f0||d>=f0)&&(!f1||d<=f1),le=d=>!f1||d<=f1;
+ const R=rng(V.f),f1=R&&R[1]||'';
+ const dOf=e=>e.d||tod(),le=d=>!f1||d<=f1;
  const key=e=>((e.acc||0) in ids?(e.acc||0):0);
  /* balances as of the end date */
  const B={0:g.ob0};g.accts.forEach(a=>{B[a.id]=a.ob});
  g.rows.forEach(e=>{if(le(dOf(e))){const k=key(e);B[k]=(B[k]||0)+(e.dir==='i'?e.amt:-e.amt)}});
  /* transactions inside the chosen date range */
- const tx={};g.rows.forEach(e=>{if(!inR(dOf(e)))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
+ const tx={};g.rows.forEach(e=>{if(!inR(e,R))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
  const T=k=>tx[k]||{i:0,o:0,n:0};
  let cash=0,owedC=0;const cards=[],banks=[];
  L.forEach(a=>{const b=B[a.id]||0;if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{cash+=b;if(a.id!==0||b!==0||T(a.id).n)banks.push({a,b,t:T(a.id)})}});
  const KB={};D.entries.forEach(e=>{if(e.st==='a'&&le(e.d||tod()))KB[e.link]=(KB[e.link]||0)+(e.dir==='g'?e.amt:-e.amt)});
  let got=0,give=0,kt=0;Object.keys(KB).forEach(k=>{const b=KB[k];kt+=b;if(b>0)got+=b;else give-=b});
  const nw=(got+cash)-(give+owedC);
- let lin=0,lout=0,ln=0;g.rows.forEach(e=>{if(!inR(dOf(e)))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
+ let lin=0,lout=0,ln=0;g.rows.forEach(e=>{if(!inR(e,R))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
  const sr=(t,v,c,sub)=>'<div class="row"><div class="g"><b>'+t+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="r"><b class="'+(c||'')+'">'+v+'</b></div></div>';
  const nT=n=>n+(n===1?' transaction':' transactions');
  const bankRows=banks.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Balance',sfmt(x.b),x.b<0?'bad':'ok')+sr('Money in',fmt(x.t.i),'ok')+sr('Money out',fmt(x.t.o),'bad')+sr('Total transactions',fmt(x.t.i+x.t.o),'',nT(x.t.n))+'</div>').join('');
  const cardRows=cards.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Total due',fmt(x.o),x.o?'bad':'ok')+sr('Total spent',fmt(x.t.o),'bad',nT(x.t.n))+sr('Total paid',fmt(x.t.i),'ok')+'</div>').join('');
  /* khatabook: entries inside the date range, accepted only */
- let kg=0,kr=0,kn=0;D.entries.forEach(e=>{if(e.st==='a'&&inR(dOf(e))){kn++;if(e.dir==='g')kg+=e.amt;else kr+=e.amt}});
+ let kg=0,kr=0,kn=0;D.entries.forEach(e=>{if(e.st==='a'&&inR(e,R)){kn++;if(e.dir==='g')kg+=e.amt;else kr+=e.amt}});
  return '<div class="sum"><span class="sun"></span><small>Net worth'+(f1?' as on '+esc(dt(f1)):'')+'</small><b>'+sfmt(nw)+'</b><div class="strip"><div class="box okb"><small>Total balance</small><b>'+fmt(got+cash)+'</b></div><div class="box badb"><small>Total Due</small><b>'+fmt(give+owedC)+'</b></div></div></div><!--S-->'
  +'<div class="dfbar"><button class="dfb'+(fOn()?' on':'')+'" data-k="fl" aria-label="Filter by date: '+esc(fLabel())+'"><span class="dfi">'+ICO.cal+'</span><span class="dft"><small>Date filter</small><b>'+esc(fLabel())+'</b></span><svg class="dfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>'+(fOn()?'<button class="dfx" data-k="fx" aria-label="Clear date filter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>':'')+'</div>'
- +'<div class="sumb">'
- +'<h3>Bank accounts</h3>'+(bankRows?'<div class="list acl">'+bankRows+'</div>':'<div class="empty"><b>No bank accounts to show</b></div>')
- +'<h3>Credit cards and loans</h3>'+(cardRows?'<div class="list acl">'+cardRows+'</div>':'<div class="empty"><b>No card or loan to show</b></div>')
- +'<h3>Khatabook'+(fOn()?' · '+esc(fLabel()):'')+'</h3><div class="list">'+sr("Total I'll give",fmt(give),'bad')+sr("Total I'll receive",fmt(got),'ok')+sr('Total transactions',fmt(kg+kr),'',nT(kn))+'</div>'
- +'<h3>Ledger'+(fOn()?' · '+esc(fLabel()):'')+'</h3><div class="list">'+sr('Total money in',fmt(lin),'ok')+sr('Total money out',fmt(lout),'bad')+sr('Total transactions',fmt(lin+lout),'',nT(ln))+'</div>'
+ +'<div class="sumb" role="region" aria-label="Account and khata summary" tabindex="0">'
+ +(V.f.k==='due'?'<div class="note">Transaction totals include entries with a due date. Balances and net worth still include all posted entries.</div>':'')
+ +'<h2 class="section-title">Bank accounts</h2>'+(bankRows?'<div class="list acl">'+bankRows+'</div>':'<div class="empty"><b>No bank accounts to show</b></div>')
+ +'<h2 class="section-title">Credit cards and loans</h2>'+(cardRows?'<div class="list acl">'+cardRows+'</div>':'<div class="empty"><b>No card or loan to show</b></div>')
+ +'<h2 class="section-title">Khatabook'+(fOn()?' · '+esc(fLabel()):'')+'</h2><div class="list">'+sr("Total I'll give",fmt(give),'bad')+sr("Total I'll receive",fmt(got),'ok')+sr('Total transactions',fmt(kg+kr),'',nT(kn))+'</div>'
+ +'<h2 class="section-title">Ledger'+(fOn()?' · '+esc(fLabel()):'')+'</h2><div class="list">'+sr('Total money in',fmt(lin),'ok')+sr('Total money out',fmt(lout),'bad')+sr('Total transactions',fmt(lin+lout),'',nT(ln))+'</div>'
  +'<div style="height:70px"></div></div>'}
-function acctDetail(id){const g=LG(),B=accBals(g),a=id===0?{id:0,kind:'o',name:'Cash'}:g.accts.find(x=>x.id===id);if(!a)return '';const ob=id===0?g.ob0:a.ob,bal=B[id]||0,known={};g.accts.forEach(x=>{known[x.id]=1});
+function acctDetail(id,capture=joinRows){const g=LG(),B=accBals(g),a=id===0?{id:0,kind:'o',name:'Cash'}:g.accts.find(x=>x.id===id);if(!a)return '';const ob=id===0?g.ob0:a.ob,bal=B[id]||0,known={};g.accts.forEach(x=>{known[x.id]=1});
  const E=g.rows.filter(e=>{const k=(e.acc||0) in known||(e.acc||0)===0?(e.acc||0):0;return k===id}),asc=E.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)),RB={};let run=ob,ti=0,to=0;asc.forEach(e=>{if(e.dir==='i'){run+=e.amt;ti+=e.amt}else{run-=e.amt;to+=e.amt}RB[e.id]=run});
  const card=owes(a),lim=ob>0,used=card?oweAmt(ob,bal):to,pc=card&&lim?Math.min(100,Math.round(used/ob*100)):0;
  const list=E.slice().sort(byDate);
  return '<div class="adtop"><div class="hd adh"><button class="ib" data-k="adb" aria-label="Back">‹</button>'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+esc(id===0?'Cash and other':accSub(a))+'</small></div><button class="ib" data-k="acm" data-id="'+id+'" aria-label="Account options">'+ICO.more+'</button></div>'+
  '<div class="sum"><span class="sun"></span><small>Available balance</small><b>'+sfmt(bal)+'</b>'+(card&&lim?'<div class="ub"><i style="width:'+pc+'%"></i></div>':'')+
  '<div class="mini"><div><small>'+(card&&lim?'Total Limit':'Opening')+'</small><b>'+sfmt(ob)+'</b></div><div class="si"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="so"><small>'+(card?'You owe'+(lim?' · '+pc+'%':''):'Money out')+'</small><b>'+fmt(used)+'</b></div></div></div></div>'+
- '<h3 style="margin:2px 2px 8px">Transactions</h3><!--S-->'+
- '<div class="list">'+list.map(e=>'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(e.note||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+sfmt(RB[e.id])+'</small></div></div>').join('')+
- '<div class="row tap" data-k="lac" data-id="'+id+'" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(id===0&&g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(ob<0?'bad':'ok')+'">'+sfmt(ob)+'</b></div></div></div>'+
+ '<h2 class="section-title" style="margin:2px 2px 8px">Transactions</h2><!--S-->'+
+ transactionList(capture,list,e=>'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(e.note||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+sfmt(RB[e.id])+'</small></div></div>',
+ '<div class="row tap" data-k="lac" data-id="'+id+'" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(id===0&&g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(ob<0?'bad':'ok')+'">'+sfmt(ob)+'</b></div></div>')+
  (list.length?'':'<div class="empty"><b>No transactions yet</b><p>Entries you add with this account will show here.</p></div>')+
  '<div style="height:70px"></div><button class="pri fab" data-k="ade" data-id="'+id+'">'+PLS+'Add entry</button>'}
 function acctMenu(id){const g=LG(),a=id===0?{name:'Cash',kind:'o'}:g.accts.find(x=>x.id===id);if(!a)return;V.sh={t:'am',aid:id};
@@ -837,7 +966,7 @@ function olderTransfer(e){
    '<p class="note">No matching opposite entry on this date. Both records are required before editing or deleting a transfer.</p>')+
   '<div id="se" role="alert" class="err"></div><button class="w" data-k="legacyCopy">Copy to Khata</button>');
 }
-function lSheet(d,e,dr){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):dv,an:dr?dr.an:'',id:e?e.id:0};
+function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
  sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+amRow('ldl',AMI.del,'Delete entry',e.id,1,1)+'</div>':''))}
 function lDir(x){V.sh.dir=x;document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
@@ -861,6 +990,16 @@ if(A&&D.me?.phone===A.phone)try{
  }
 }catch{}
 const TYK='bk_types',ATK='bk_atype',jl=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}},TYS=()=>jl(labelKey(TYK),[]),ATM=()=>jl(labelKey(ATK),{}),tyl=a=>ATM()[(a.name||'').toLowerCase()]||(a.kind==='c'?'Credit card':a.kind==='l'?'Loan account':'Bank account'),tyOpts=cur=>{const L=TYS().slice();if(cur&&cur.indexOf('x:')===0&&L.indexOf(cur.slice(2))<0)L.push(cur.slice(2));return '<option value="b"'+(cur==='b'?' selected':'')+'>Bank account</option><option value="c"'+(cur==='c'?' selected':'')+'>Credit card</option>'+L.map(n=>'<option value="x:'+esc(n)+'"'+(cur==='x:'+n?' selected':'')+'>'+esc(n)+'</option>').join('')+'<option value="+">+ Add new type…</option>'},tyUp=()=>{const S=V.sh,kn=$('#lkn'),dl=$('#lkdel');if(dl)dl.hidden=!S.tn;if(kn)kn.hidden=!(S.kind==='c'||S.kind==='l');if(S.nw&&$('#oa')&&!$('#oa').value){S.neg=(S.kind==='c'||S.kind==='l')?1:0;lsg()}};
+function billingFields(){
+ const bday=Number($('#abd').value),dmode=$('#adm').value,raw=$('#adn').value.trim();
+ if(!bday)return {bday:0,dmode,dval:0};
+ const dval=Number(raw),fixed=dmode==='date';
+ if(!/^\d{1,2}$/.test(raw)||dval<(fixed?1:0)||dval>(fixed?31:60)){
+  msg('se',fixed?'Enter a day of the month from 1 to 31.':'Enter a whole number of days from 0 to 60.');
+  return null;
+ }
+ return {bday,dmode,dval};
+}
 const billSec=a=>{const bd=a&&a.bday||0,dm=a&&a.dmode==='date'?'date':'days',dv=a&&a.dval!=null&&bd?a.dval:'';let o='<label for="abd">Billing day of month</label><select id="abd"><option value="0">Not set</option>';for(let i=1;i<=31;i++)o+='<option value="'+i+'"'+(i===bd?' selected':'')+'>'+i+'</option>';return o+'</select><label for="adm">Payment due</label><select id="adm"><option value="days"'+(dm==='days'?' selected':'')+'>Days after billing date</option><option value="date"'+(dm==='date'?' selected':'')+'>On a fixed day of month</option></select><label for="adn">Due: days after billing, or day of month</label><input id="adn" inputmode="numeric" maxlength="2" value="'+esc(String(dv))+'"><div class="note">You get a bell reminder on the due date. Khata entries you give from this card get this due date automatically.</div>'};
 function billSheet(id){const a=LG().accts.find(x=>x.id===id);if(!a)return;V.sh={t:'lb',aid:id};
  sheet(hd('Billing and due date')+'<p style="margin:12px 0 0;color:var(--mute)"><b>'+esc(a.name)+'</b> · '+esc(tyl(a))+'</p>'+billSec(a)+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="abls">Save</button><button class="ghost w" data-k="x">Close</button>')}
@@ -904,12 +1043,20 @@ function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are no
  if(Notification.permission==='denied')return full?'<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>':'';
  if(pOn())return full?'<div class="note">Push alerts are on for this device.</div>':'';
  return '<div class="note">Get every bell notification on your phone, even when the app is closed.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
-async function pDrop(){const tok=A&&A.token;try{const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);const sub=reg&&await reg.pushManager.getSubscription();
- if(sub){const ep=sub.endpoint;await sub.unsubscribe();if(tok)fetch(API+'/push/unsub',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify({endpoint:ep}),keepalive:true}).catch(()=>{})}}catch(e){}
- try{localStorage.removeItem('bk_push')}catch(e){}}
-const pKeep=async()=>{try{if(!A||!PSUP()||Notification.permission!=='granted')return;if(localStorage.getItem('bk_push')!=='1'){if(localStorage.getItem('bk_poff')==='1')return;localStorage.setItem('bk_push','1')}   // lost flag or new login on a device that already allowed alerts: turn them back on, unless the user tapped Turn off
+async function pDrop(){
+ const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
+ const sub=reg&&await reg.pushManager.getSubscription();
+ const endpoint=sub?.endpoint||localStorage.getItem('bk_pe');
+ // The browser must stop delivery even if the server is offline.
+ if(sub&&!await sub.unsubscribe()&&await reg.pushManager.getSubscription())throw new Error('Could not stop notifications. Try again or disable them in your browser.');
+ localStorage.setItem('bk_poff','1');
+ for(const k of ['bk_pe','bk_pt','bk_pf','bk_push'])localStorage.removeItem(k);
+ pSave(null);
+ if(endpoint)await api('/push/unsub',{endpoint},true).catch(()=>{});
+}
+const pKeep=async()=>{try{if(!A||!PSUP()||Notification.permission!=='granted'||localStorage.getItem('bk_poff')==='1')return;   // lost flag or new login on a device that already allowed alerts: turn them back on, unless the user tapped Turn off
  const n=Date.now();let ch=0;try{const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href),s=rg&&await rg.pushManager.getSubscription();ch=!s||s.endpoint!==localStorage.getItem('bk_pe')}catch(e){}   // the browser changed or lost the subscription: tell the server right away
- if(!ch&&n-(+localStorage.getItem('bk_pt')||0)<216e5)return;await pSub(n-(+localStorage.getItem('bk_pf')||0)>2592e5);try{localStorage.setItem('bk_pt',Date.now())}catch(e){}}catch(e){}};
+ if(pOn()&&!ch&&n-(+localStorage.getItem('bk_pt')||0)<216e5)return;await pSub(n-(+localStorage.getItem('bk_pf')||0)>2592e5);if(localStorage.getItem('bk_poff')==='1')return pDrop();try{localStorage.setItem('bk_push','1');localStorage.setItem('bk_pt',Date.now());pUi()}catch(e){}}catch(e){}};
 if(PSUP()){addEventListener('load',()=>setTimeout(pKeep,3000));document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pKeep()})}   // keeps this device's subscription fresh: on open and every time the app comes back, at most every 6 hours; a brand-new subscription at least weekly
 
 /* Profile push section: status line + one row of actions (Test / Turn off / Password) */
@@ -917,23 +1064,23 @@ if(PSUP()){addEventListener('load',()=>setTimeout(pKeep,3000));document.addEvent
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
  const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Push alerts are off for this device.';
- const btns=on?'':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
+ const btns=on?'<button class="ghost" data-k="ptest">Test</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
 const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
   sheet(hd('Turn on 2FA')+'<p style="margin:12px 0 0;color:var(--mute)">1. Tap <b>Open Google Authenticator</b>. If it does not open, install the app, then in it choose <b>Enter a setup key</b> and type the key below (Time based).</p><div class="tpc"><small>Setup key</small><b style="font-size:17px;letter-spacing:2px;word-break:break-all">'+esc(r.secret.match(/.{1,4}/g).join(' '))+'</b><button type="button" class="ghost" data-k="tfk">Copy key</button></div><button class="ghost w" data-k="tfo">Open Google Authenticator</button><p style="margin:12px 0 0;color:var(--mute)">2. Type the 6-digit code the app shows, and '+(goOn()?'confirm with Google':'your password')+'.</p><label for="tfc2">6-digit code</label><input id="tfc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code">'+proofHtml('tfp')+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="tfc">Turn on 2FA</button><button class="ghost w" data-k="x">Cancel</button>');if(goOn())setTimeout(()=>gBtnX(0),0)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  tfo(){if(V.tfu)location.href=V.tfu},
  async tfk(){try{await navigator.clipboard.writeText(V.tfk||'');msg('se','Key copied.',1)}catch(e){prompt('Copy this setup key',V.tfk||'')}},
  async tfc(b){const c=($('#tfc2').value||'').replace(/\D/g,''),pr=proofGet('tfp');if(c.length!==6)return msg('se','Type the 6-digit code from the app.');if(!pr)return msg('se',proofMsg());b.disabled=true;
-  try{await api('/tfa/enable',{code:c,...pr});V.tfu=V.tfk='';V.sh={t:'tf2'};sheet(hd('2FA is on')+'<div class="note">From now on, signing in needs your password and a code from Google Authenticator. If you lose your phone, tap <b>Lost your authenticator?</b> on the sign in screen. The admin turns 2FA off after checking it is you.</div><button class="pri w" data-k="x">Done</button>');sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
+  try{await api('/tfa/enable',{code:c,...pr});V.tfu=V.tfk='';V.sh={t:'tf2'};sheet(hd('2FA is on')+'<div class="note">From now on, signing in needs Google and a code from Google Authenticator. If you lose your phone, tap <b>Lost your authenticator?</b> on the sign in screen. The admin turns 2FA off after checking it is you.</div><button class="pri w" data-k="x">Done</button>');sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  tfask(){tfOffSheet()},
  async tfx(b){const c=($('#tfo').value||'').replace(/\D/g,'');if(c.length!==6)return msg('se','Type the 6-digit code from Google Authenticator.');b.disabled=true;
-  try{await api('/tfa/off',{code:c});if(D&&D.me)D.me.tfa=0;V.sh={t:'tfd'};sheet(hd('2FA is off')+'<div class="note">Sign in with your password only. You can turn 2FA on again any time from Profile.</div><button class="pri w" data-k="x">Done</button>');sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
+  try{await api('/tfa/off',{code:c});if(D&&D.me)D.me.tfa=0;V.sh={t:'tfd'};sheet(hd('2FA is off')+'<div class="note">Sign in with Google without an authenticator code. You can turn 2FA on again any time from Profile.</div><button class="pri w" data-k="x">Done</button>');sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  async tfl(b){const m=($('#ap').value||'').replace(/\D/g,''),w=$('#aw').value;if(m.length!==10||!w){V.err='Type your mobile number and password above first.';$('#er').textContent=V.err;return}b.disabled=true;
   try{const r=await api('/tfa/lost',{phone:m,password:w});tfReqDone(m,r)}catch(e){V.err=isNA(e)?NA:e.message;$('#er').textContent=V.err}b.disabled=false},
  legal(b){const v=b.dataset.v;sheet(hd(v==='p'?'Privacy Policy':'Terms and Conditions')+'<div class="legal">'+LEGAL[v]+'</div>')},
  sec(b){if(goOn()&&b.dataset.v==='secpw')return gPwSheet();if(goOn()&&b.dataset.v==='secdel')return gDelSheet();const e=document.getElementById(b.dataset.v);if(e){e.hidden=false;e.scrollIntoView({behavior:'smooth',block:'start'})}},
  upa(b){doUpdate(b,(t,g)=>msg('ue',t,g))},
- pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR();localStorage.setItem('bk_push','1');try{localStorage.removeItem('bk_poff')}catch(e){}if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},poff(b){b.disabled=true;try{localStorage.setItem('bk_poff','1')}catch(e){}pDrop().then(pUi)},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token,pd0=PSUP()?(async()=>{try{const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href),sb=rg&&await rg.pushManager.getSubscription();if(sb&&tk0)await fetch(API+'/push/unsub',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:JSON.stringify({endpoint:sb.endpoint}),keepalive:true})}catch(e){}})():null;try{localStorage.removeItem('bk_pt')}catch(e){}   // logout: the server stops sending to this device, but the phone keeps its subscription and the On setting; the next login registers it again
+ pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR();localStorage.setItem('bk_push','1');try{localStorage.removeItem('bk_poff')}catch(e){}if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},async poff(b){b.disabled=true;try{await pDrop();pUi()}catch(e){b.disabled=false;inf('Couldn’t turn off alerts',e.message)}},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token,pd0=PSUP()?(async()=>{try{const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href),sb=rg&&await rg.pushManager.getSubscription();if(sb&&tk0)await fetch(API+'/push/unsub',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:JSON.stringify({endpoint:sb.endpoint}),keepalive:true})}catch(e){}})():null;try{localStorage.removeItem('bk_pt')}catch(e){}   // logout: the server stops sending to this device, but the phone keeps its subscription and the On setting; the next login registers it again
  if(tk0)Promise.resolve(pd0).catch(()=>0).then(()=>fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'})).catch(()=>0);endSession();},
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
@@ -996,9 +1143,15 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
   if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');if(dd&&dd<d)return msg('se','Due date cannot be before the entry date.');
   if(a===e.amt&&nt===(e.note||'')&&d===e.d&&dd===(e.due||''))return shut();
   eopt('/entry/edit',{id:e.id,amt:a,note:nt,date:d,due:dd,lnote:(nm(lk(e.link))+(nt?' · '+nt:'')).slice(0,60)},e,x=>{x.amt=a;x.note=nt;x.d=d;x.due=dd},'Couldn’t save change')},acc:b=>act(b.dataset.id,'accept'),rej:b=>act(b.dataset.id,'reject'),del:b=>{const e=D.entries.find(x=>x.id===+b.dataset.id);if(/^Ask/.test(b.textContent.trim()))return act(b.dataset.id,'delete');if(e&&e.st==='a'&&!e.del&&dirDel(e)){const l=lk(e.link);return cfm('Delete this entry?','It is removed from your khata for good. '+(l&&!l.rn?nm(l)+' is not on Bright Khata yet, so nobody else needs to agree.':'Nobody else needs to agree.'),'Delete',()=>act(e.id,'delete'),'quick')}if(tap3(b))act(b.dataset.id,'delete')},keep:b=>act(b.dataset.id,'keep'),eacc:b=>act(b.dataset.id,'eacc'),erej:b=>act(b.dataset.id,'erej'),
- wa(){const l=lk(V.pid),b=bal(l.id),u=myU();open('https://wa.me/91'+l.ph+'?text='+encodeURIComponent('Hi '+nm(l)+',\n\n'+(b>0?fmt(b)+' is pending in our khata. Please pay when convenient.'+(u?'\n\nUPI: '+u:''):b<0?'I owe you '+fmt(b)+' in our khata.':'Our khata is settled.')+'\n\nCheck your transactions here: https://tinyurl.com/bright-khata\n\nThank you!'),'_blank')},
+ wa(){const l=lk(V.pid),b=V.kh?khBal(l,V.kh):bal(l.id),u=myU();open('https://wa.me/91'+l.ph+'?text='+encodeURIComponent('Hi '+nm(l)+',\n\n'+(V.kh?'Khata: '+V.kh+'\n':'')+(b>0?fmt(b)+' is pending in our khata. Please pay when convenient.'+(u?'\n\nUPI: '+u:''):b<0?'I owe you '+fmt(b)+' in our khata.':'Our khata is settled.')+'\n\nCheck your transactions here: https://tinyurl.com/bright-khata\n\nThank you!'),'_blank')},
  bell,me:profile,mo(){more(0)},dp(){more(1)},
- async rp(b){const l=lk(V.pid);b.disabled=true;try{await api('/pay/request',{id:l.id});V.sh={t:'rq'};sheet(hd('Request sent')+'<div class="note"><b>'+esc(nm(l))+'</b> got a notification to clear <b>'+fmt(bal(l.id))+'</b>.</div><button class="pri w" data-k="x">Done</button>')}catch(e){const m=isNA(e)?NA:(e.message||''),w=nm(l),a=/^Request already sent/.test(m),c=/^Nothing to collect/.test(m);inf(a?'Request already sent':c?'Nothing to collect':'Couldn’t send request',a?w+' was already notified to clear this payment. You can send another request 1 hour after the last one.':c?w+' does not owe you anything right now.':m);b.disabled=false}},
+ async rp(b){if(b.disabled)return;
+  if(!D.scopedPay||OP||PT.length||SB)return inf('Refresh needed','Wait for syncing to finish and refresh before requesting payment.');
+  const l=lk(V.pid),kh=V.kh||'',amount=kh?khBal(l,kh):bal(l.id);
+  if(!(amount>0))return inf('Nothing to collect','Check this balance again.');
+  b.disabled=true;try{const saved=await api('/pay/request',{id:l.id,kh,amount});
+  if(saved.amount!==amount||saved.kh!==kh)throw Error('Request status unknown. Refresh before trying again.');
+  V.sh={t:'rq'};sheet(hd('Request sent')+'<div class="note"><b>'+esc(nm(l))+'</b> was sent a request for <b>'+fmt(saved.amount)+'</b> · '+esc(saved.kh||'All khata')+'.</div><button class="pri w" data-k="x">Done</button>')}catch(e){const m=isNA(e)?NA:(e.message||''),w=nm(l),a=/^Request already sent/.test(m),c=/^Nothing to collect/.test(m);inf(a?'Request already sent':c?'Nothing to collect':'Couldn’t send request',a?w+' was already notified to clear this payment. You can send another request 1 hour after the last one.':c?w+' does not owe you anything right now.':m);b.disabled=false}},
  async bk(b){const l=lk(V.pid);b.disabled=true;try{await api('/party/block',{id:l.id,on:1});shut();await sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  async ub(b){const l=lk(V.pid);b.disabled=true;try{await api('/party/block',{id:l.id,on:0});shut();await sync(1)}catch(e){if($('#se'))msg('se',isNA(e)?NA:e.message);else inf('Couldn’t unblock',isNA(e)?NA:e.message);b.disabled=false}}, async nclr(){try{await api('/note',{act:'clear'});shut();await sync(1)}catch(e){inf('Couldn’t clear notifications',e.message)}},
  async ndis(b){try{await api('/note',{act:'clear',id:+b.dataset.id});await sync(1)}catch(e){inf('Couldn’t dismiss notification',e.message)}},
@@ -1009,10 +1162,8 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  leo(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e)lSheet(e.dir,e)},
  ldo(){lDir('g')},ldi(){lDir('r')},
  lop(){V.sh.neg=0;lsg()},lon(){V.sh.neg=1;lsg()},lac(b){if(+b.dataset.id<0)return;V.dr=null;V.fo=0;accSheet(+b.dataset.id)},lan(){V.dr=null;V.fo=0;V.pa=null;accSheet()},adv(b){const id=+b.dataset.id;if(!(id>=0))return;history.pushState({tab:'a',ad:1,d:((history.state&&history.state.d)||0)+1},'');V.ad=id;render();scrollTo(0,0)},adb(){if(history.state&&history.state.ad)history.back();else{V.ad=null;render()}},acm(b){const id=+b.dataset.id;if(id>=0)acctMenu(id)},abl(b){const id=+b.dataset.id;if(id>0)billSheet(id)},abls(){const id=V.sh&&V.sh.aid,a=LG().accts.find(x=>x.id===id);if(!a)return;
-  const bdc={bday:+($('#abd')?$('#abd').value:0)||0,dmode:$('#adm')?$('#adm').value:'days',dval:parseInt($('#adn')?$('#adn').value:'0',10)||0};
-  if(bdc.bday&&($('#adn')&&!$('#adn').value.trim()))return msg('se','Enter the due days or the day of month.');
-  if(bdc.bday&&(bdc.dmode==='date'?(bdc.dval<1||bdc.dval>31):(bdc.dval<0||bdc.dval>60)))return msg('se','Enter a valid due date.');
-  opt('/ledger/acc',{act:'edit',id,name:a.name,kind:a.kind,amt:a.ob,...bdc},l=>{const x=(l.accts||[]).find(y=>y.id===id);if(x)Object.assign(x,bdc)})},ade(b){const id=+b.dataset.id;if(!(id>=0))return;const a=LG().accts.find(x=>x.id===id);V.la=id;lSheet(a&&a.kind==='c'?'o':'i')},lpa(b){const id=+b.dataset.id,g=LG();if(!g.pend.some(x=>x.id===id))return;V.sh={t:'pa',pid:id,acc:(g.accts.find(x=>x.isdef)||{}).id||0,all:g.pend.length>1?1:0};paSheet()},lpo(b){V.sh.acc=+b.dataset.v;paSheet()},lpan(){const S=V.sh;V.pa={pid:S.pid,all:S.all};accSheet()},lpall(){V.sh.all=V.sh.all?0:1;paSheet()},lps(){const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const P=LG().pend,ids=S.all?P.map(x=>x.id):[S.pid],acc=S.acc;if(!ids.length)return;const selected=new Set(ids);opt('/ledger/assign',{ids,acc},l=>{l.rows.forEach(e=>{if(selected.has(e.id)){e.acc=acc;e.pend=0}})})},
+  const bdc=billingFields();if(!bdc)return;
+  opt('/ledger/acc',{act:'edit',id,name:a.name,kind:a.kind,amt:a.ob,...bdc},l=>{const x=(l.accts||[]).find(y=>y.id===id);if(x)Object.assign(x,bdc)})},ade(b){const id=+b.dataset.id;if(!(id>=0))return;const a=LG().accts.find(x=>x.id===id);if(id&&!a)return inf('Account unavailable','Refresh your accounts and try again.');V.la=id;lSheet(a&&a.kind==='c'?'o':'i',null,null,id)},lpa(b){const id=+b.dataset.id,g=LG();if(!g.pend.some(x=>x.id===id))return;V.sh={t:'pa',pid:id,acc:(g.accts.find(x=>x.isdef)||{}).id||0,all:g.pend.length>1?1:0};paSheet()},lpo(b){V.sh.acc=+b.dataset.v;paSheet()},lpan(){const S=V.sh;V.pa={pid:S.pid,all:S.all};accSheet()},lpall(){V.sh.all=V.sh.all?0:1;paSheet()},lps(){const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const P=LG().pend,ids=S.all?P.map(x=>x.id):[S.pid],acc=S.acc;if(!ids.length)return;const selected=new Set(ids);opt('/ledger/assign',{ids,acc},l=>{l.rows.forEach(e=>{if(selected.has(e.id)){e.acc=acc;e.pend=0}})})},
 amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default',id},l=>{(l.accts||[]).forEach(x=>{x.isdef=x.id===id?1:0})})},amnd(){opt('/ledger/acc',{act:'undefault'},l=>{(l.accts||[]).forEach(x=>{x.isdef=0})})},amdel(){const id=V.sh&&V.sh.aid;if(!id)return;V.sh={t:'la',aid:id};K.lax()},
  ltyo(b){tySet(b.dataset.v)},
  lopt:optSheet,opn(){V.dr=null;V.fo=1;accSheet(undefined,1)},opd(b){if(+b.dataset.id<0)return;V.dr=null;V.fo=1;accSheet(+b.dataset.id,1)},lgoa(){V.tab='a';try{localStorage.setItem('bk_tab','a')}catch(e){}shut();scrollTo(0,0)},
@@ -1023,13 +1174,30 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  lak(b){const S=V.sh;S.kind=b.dataset.v;document.querySelectorAll('#lkt button').forEach(x=>x.classList.toggle('on',x===b));const kn=$('#lkn');if(kn)kn.hidden=!(S.kind==='c'||S.kind==='l');if(S.nw&&$('#oa')&&!$('#oa').value){S.neg=(S.kind==='c'||S.kind==='l')?1:0;lsg()}},
  las(b){const S=V.sh,a=S.om?0:readAmount(($('#oa').value||'0'));if(!(a>=0&&a<1e11))return msg('se','Enter a valid amount.');const v=S.om?(S.aid?(LG().accts.find(y=>y.id===S.aid)||{ob:0}).ob:0):(S.neg?-a:a);
   if(S.cash){const d=$('#od').value||tod();return opt('/ledger/open',{amt:v,date:d},l=>{l.open=v;l.od=d;l.set=1},accDone)}
-  const n2=$('#an2').value.trim();if(!n2)return msg('se','Enter a name for this account.');const id=S.aid,k=S.kind;if(V.dr&&S.nw){V.dr.an=n2;V.dr.acc=-1}if(V.pa&&S.nw)V.pa.an=n2;{const m=ATM();if(id){const o=LG().accts.find(y=>y.id===id);if(o)delete m[o.name.toLowerCase()]}if(S.tn)m[n2.toLowerCase()]=S.tn;else delete m[n2.toLowerCase()];try{localStorage.setItem(labelKey(ATK),JSON.stringify(m))}catch(e){}}
-  const o2=id?LG().accts.find(y=>y.id===id):null,bdc=(k==='c'||k==='l')?(!$('#abd')&&o2?{bday:o2.bday||0,dmode:o2.dmode||'days',dval:o2.dval||0}:{bday:+($('#abd')?$('#abd').value:0)||0,dmode:$('#adm')?$('#adm').value:'days',dval:parseInt($('#adn')?$('#adn').value:'0',10)||0}):{bday:0,dmode:'days',dval:0};
-  if(bdc.bday&&($('#adn')&&!$('#adn').value.trim()))return msg('se','Enter the due days or the day of month.');
-  if(bdc.bday&&(bdc.dmode==='date'?(bdc.dval<1||bdc.dval>31):(bdc.dval<0||bdc.dval>60)))return msg('se','Enter a valid due date.');
+  const n2=$('#an2').value.trim();if(!n2)return msg('se','Enter a name for this account.');const id=S.aid,k=S.kind;
+  const o2=id?LG().accts.find(y=>y.id===id):null;
+  let bdc={bday:0,dmode:'days',dval:0};
+  if(k==='c'||k==='l'){
+   if($('#abd'))bdc=billingFields();
+   else if(o2)bdc={bday:o2.bday||0,dmode:o2.dmode||'days',dval:o2.dval||0};
+   if(!bdc)return;
+  }
   if(id&&!S.om&&!tap3(b))return;
-  opt('/ledger/acc',{act:id?'edit':'add',id,name:n2,kind:k,amt:v,...bdc},l=>{l.accts=l.accts||[];if(id){const x=l.accts.find(y=>y.id===id);if(x){x.name=n2;x.kind=k;x.ob=v;Object.assign(x,bdc)}}else l.accts.push({id:-Date.now(),name:n2,kind:k,ob:v,...bdc});l.set=1},accDone)},
- lax(){const id=V.sh.aid;cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{l.accts=(l.accts||[]).filter(x=>x.id!==id);l.rows.forEach(e=>{if(e.acc===id)e.acc=0})},accDone))},
+  if(V.dr&&S.nw){V.dr.an=n2;V.dr.acc=-1}if(V.pa&&S.nw)V.pa.an=n2;
+  const previous=o2?.name,customType=S.tn;
+  const rememberLabel=()=>{
+   try{
+    const m=ATM();
+    if(previous)delete m[previous.toLowerCase()];
+    if(customType)m[n2.toLowerCase()]=customType;else delete m[n2.toLowerCase()];
+    localStorage.setItem(labelKey(ATK),JSON.stringify(m));
+   }catch{}
+  };
+  opt('/ledger/acc',{act:id?'edit':'add',id,name:n2,kind:k,amt:v,...bdc},l=>{l.accts=l.accts||[];if(id){const x=l.accts.find(y=>y.id===id);if(x){x.name=n2;x.kind=k;x.ob=v;Object.assign(x,bdc)}}else l.accts.push({id:-Date.now(),name:n2,kind:k,ob:v,...bdc});l.set=1},accDone,rememberLabel)},
+ lax(){const id=V.sh.aid;
+  if((D.ledger?.rows||[]).some(e=>e.acc===id&&(e.transfer_id||e.cat==='Transfer')))
+   return inf('Transfer history','This account is used by a transfer. Keep the account to preserve its history.');
+  cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{l.accts=(l.accts||[]).filter(x=>x.id!==id);l.rows.forEach(e=>{if(e.acc===id)e.acc=0})},accDone))},
  lsv(b){const a=readAmount($('#ea').value);if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const id=S.id,bd={id,dir:S.dir==='g'?'o':'i',amt:a,cat:'',acc:S.acc||0,note:$('#en').value.trim(),date:$('#ed').value||tod(),due:$('#edd').value||''};if(bd.due&&bd.due<bd.date)return msg('se','Due date cannot be before the entry date.');if(id){const o0=((D.ledger&&D.ledger.rows)||[]).find(x=>x.id===id);if(legacyTransfer(o0))return olderTransfer(o0);
   if(o0&&o0.transfer_id){
    if(o0.dir!==bd.dir)return msg('se','Keep the transfer direction.');
@@ -1047,7 +1215,9 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   if(e&&e.transfer_id)return cfm('Delete this transfer?','Both sides of this transfer will be removed.','Delete',()=>opt('/ledger/del',{id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
   cfm('Delete this entry?','This ledger entry will be removed.','Delete',()=>opt('/ledger/del',{id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}))},
- async lpdf(b){const t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';try{const p=await mkLPdf(),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.');b.disabled=false;b.innerHTML=t}}, ep(){const l=lk(V.pid);if(!l)return;V.sh={t:'ep'};sheet(hd('Edit party')+'<small>+91 '+esc(l.ph)+'</small><label for="epn">Name</label><input id="epn" maxlength="40" autocomplete="off" placeholder="'+esc(l.rn||'Enter name')+'" value="'+esc(l.n||'')+'"><div class="note">'+(l.rn?'On Bright Khata as <b>'+esc(l.rn)+'</b>. Leave the name empty to show this name.':'The mobile number cannot be changed. To use another number, add a new party.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="eps">Save</button><button class="ghost w" data-k="x">Cancel</button>')},
+ async lpdf(b){
+  if(((V.lq||'').trim()||['i','o','n'].includes(V.lt))&&!confirm('The statement includes all posted ledger entries for the date filter. Search and entry type filters do not apply. Continue?'))return;
+  const t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';try{const p=await mkLPdf(),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.');b.disabled=false;b.innerHTML=t}}, ep(){const l=lk(V.pid);if(!l)return;V.sh={t:'ep'};sheet(hd('Edit party')+'<small>+91 '+esc(l.ph)+'</small><label for="epn">Name</label><input id="epn" maxlength="40" autocomplete="off" placeholder="'+esc(l.rn||'Enter name')+'" value="'+esc(l.n||'')+'"><div class="note">'+(l.rn?'On Bright Khata as <b>'+esc(l.rn)+'</b>. Leave the name empty to show this name.':'The mobile number cannot be changed. To use another number, add a new party.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="eps">Save</button><button class="ghost w" data-k="x">Cancel</button>')},
  async eps(b){const l=lk(V.pid),v=$('#epn').value.trim().replace(/\s+/g,' ');if(!v&&!l.rn)return msg('se','Enter a name.');b.disabled=true;try{await api('/party/rename',{id:l.id,name:v});l.n=v;shut();await sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  async dpc(b){if(!tap3(b))return;const l=lk(V.pid);b.disabled=true;try{await api('/party/delete',{id:l.id});V.pid=0;shut();await sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  fp:forgot,
@@ -1065,10 +1235,28 @@ async cp(b){const o=$('#po').value,n=$('#pnw').value;if(!o)return msg('pe','Ente
  async cpy(){const l=lk(V.pid);try{await navigator.clipboard.writeText(l.u);inf('UPI ID copied','The UPI ID is copied to your clipboard.')}catch(e){prompt('Copy this UPI ID',l.u)}},
  xc(b){const e=D.entries.find(x=>x.id===+b.dataset.id);if(e)xSheet(e,'copy')},xm(b){const e=D.entries.find(x=>x.id===+b.dataset.id);if(e)xSheet(e,'move')},gop(b){shut();K.open(b)},
  xkc(b){const e=D.entries.find(x=>x.id===+b.dataset.id);if(e)xkSheet(e,'copy')},xkm(b){const e=D.entries.find(x=>x.id===+b.dataset.id);if(e)xkSheet(e,'move')},xkt:b=>xkGo(b.dataset.v,b),xkn(b){const v=$('#xkn').value.trim().replace(/\s+/g,' ').slice(0,30);if(!v)return msg('se','Enter a khata name.');xkGo(v,b)},
- async xt(b){const e=D.entries.find(x=>x.id===V.sh.id),t=lk(+b.dataset.id),mv=V.sh.mode==='move';if(!e||!t)return;b.style.opacity='.5';b.style.pointerEvents='none';let sent=0;
-  try{await api('/entry',{phone:t.ph,name:t.n,amt:e.amt,dir:e.dir,note:e.note,date:e.d});sent=1;if(mv)await api('/entry/act',{id:e.id,act:'delete'});await sync(1);
-   sheet(hd(mv?'Entry moved':'Entry copied')+'<div class="note">Sent to <b>'+esc(nm(t))+'</b>.'+(mv&&e.st==='a'&&!dirDel(e)?' The original will be removed once the other side agrees to delete it.':'')+'</div><button class="pri w" data-k="gop" data-id="'+t.id+'">Open '+esc(nm(t))+'</button><button class="ghost w" data-k="x">Close</button>');V.sh={t:'xd'}}
-  catch(er){b.style.opacity='';b.style.pointerEvents='';msg('se',sent?'Copied to '+nm(t)+', but the original could not be removed. Delete it manually.':er.message);if(sent)sync(1)}},
+ async xt(b){
+  const sheetState=V.sh;if(!sheetState||sheetState.t!=='x'||sheetState.busy)return;
+  const e=D.entries.find(x=>x.id===sheetState.id),t=lk(+b.dataset.id),mv=sheetState.mode==='move';
+  if(!e||!t||e.link===t.id)return;
+  const session=A;
+  sheetState.busy=true;b.style.opacity='.5';b.style.pointerEvents='none';let sent=false;
+  try{
+   await api('/entry',{phone:t.ph,name:t.n,amt:e.amt,dir:e.dir,note:e.note,date:e.d,kh:e.kh||'',due:e.due||''});
+   sent=true;
+   if(mv)await api('/entry/act',{id:e.id,act:'delete'});
+   await sync(1);
+   if(A!==session||V.sh!==sheetState)return;
+   sheet(hd(mv?'Entry moved':'Entry copied')+'<div class="note">Sent to <b>'+esc(nm(t))+'</b> · '+esc(khN(e))+(e.due?' · Due '+dt(e.due):'')+'.'+(mv&&e.st==='a'&&!dirDel(e)?' The original will be removed once the other side agrees to delete it.':'')+'</div><button class="pri w" data-k="gop" data-id="'+t.id+'">Open '+esc(nm(t))+'</button><button class="ghost w" data-k="x">Close</button>');V.sh={t:'xd'};
+  }catch(er){
+   if(A!==session)return;
+   if(V.sh===sheetState){
+    if(!sent){sheetState.busy=false;b.style.opacity='';b.style.pointerEvents=''}
+    msg('se',sent?'Copied to '+nm(t)+'. Check the original before trying to remove it.':er.message);
+   }
+   if(sent)sync(1);
+  }
+ },
 lfs:lfSheet,asr:asSheet,xfr:xfSheet,xdo(b){const S=V.sh,w=b.dataset.w,v=+b.dataset.v;if(w==='f'){if(v===S.to)S.to=S.from;S.from=v}else{if(v===S.from)S.from=S.to;S.to=v}$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xsw(){const S=V.sh,t=S.from;S.from=S.to;S.to=t;$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xfs(b){const S=V.sh,a=readAmount($('#xa').value);if(!(a>0&&a<1e11))return msg('se','Enter a valid positive amount with up to two decimal places.');if(S.from===S.to)return msg('se','Pick two different accounts.');const m=accMap(),d=$('#xd').value||tod(),n=$('#xn').value.trim(),no=(n||'Transfer to '+m[S.to]).slice(0,60),ni=(n||'Transfer from '+m[S.from]).slice(0,60),f=S.from,t=S.to;opt('/ledger/transfer',{from:f,to:t,amt:a,date:d,out:no,in:ni},l=>{const k=Date.now();l.rows.push({id:k,dir:'o',amt:a,cat:'Transfer',acc:f,note:no,d:d,due:''},{id:k+1,dir:'i',amt:a,cat:'Transfer',acc:t,note:ni,d:d,due:''})})},atf(b){V.at=b.dataset.v;shut()},lff(b){V.lf=b.dataset.v;shut()},lfq(b){V.lf=b.dataset.v;render()},lfso(b){V.ls=b.dataset.v;shut()},lfo(){V.lf=V.sh.f;V.ls=V.sh.s;shut()},lfr(){V.lf='all';V.ls='recent';shut()},fx(){V.f={k:'all',a:'',b:''};V.lt='all';render()},ltf(b){V.lt=b.dataset.v;shut()},
  lcp(){const a=readAmount(($('#ea').value||''));if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');const cd=$('#ed').value||tod(),cu=$('#edd').value||'';if(cu&&cu<cd)return msg('se','Due date cannot be before the entry date.');V.cp={dir:V.sh.dir,amt:a,note:$('#en').value.trim(),d:cd,due:cu};cpPick()},
  lcpp(b){cpForm(+b.dataset.id)},lcpb(){cpPick()},
@@ -1078,7 +1266,9 @@ lfs:lfSheet,asr:asSheet,xfr:xfSheet,xdo(b){const S=V.sh,w=b.dataset.w,v=+b.datas
  fq(b){const v=b.dataset.v;if(v==='cus'){const f=V.sh.f;f.k='cus';document.querySelectorAll('.dfg .chipb').forEach(x=>x.classList.toggle('on',x===b));$('#cu').hidden=false;return}V.f={k:v,a:'',b:''};shut()},
  fk(b){const f=V.sh.f;f.k=b.dataset.v;document.querySelectorAll('.chipb').forEach(x=>x.classList.toggle('on',x===b));$('#cu').hidden=f.k!=='cus';msg('se','')},
  fo(){const f=V.sh.f;if(f.k==='cus'){f.a=$('#fd1').value;f.b=$('#fd2').value;if(f.a&&f.b&&f.a>f.b)return msg('se','The "From" date must be before the "To" date.')}V.f=f;shut()},
- async stm(b){const l=lk(V.pid),t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';
+ async stm(b){
+  if((V.pq||'').trim()&&!confirm('The statement includes all accepted entries for the selected khata and date filter. Search does not apply. Continue?'))return;
+  const l=lk(V.pid),t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';
   try{const p=await mkPdf(l),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.')}b.disabled=false;b.innerHTML=t}, async pdfs(){if(V.pdf&&!(await shareP(V.pdf)))inf('Sharing not available','Sharing is not available on this device. Use Download instead.')},pdfd(){if(V.pdf)dl(V.pdf)},pdfo(){if(V.pdf){const u=URL.createObjectURL(V.pdf.blob);open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),6e4)}}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&K[b.dataset.k])K[b.dataset.k](b);else if(e.target.id==='ov')shut()});
 const inp=e=>e.target.closest&&e.target.closest('input,textarea');document.addEventListener('contextmenu',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('copy',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('cut',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('dragstart',e=>e.preventDefault());
@@ -1102,54 +1292,93 @@ document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='pq')return
 render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
-/* ===== Auto update: the app checks for a newer index.html and reloads itself the moment it is idle.
-   The version lives only here (BUILD); the GitHub workflow raises it on every push. sw.js never needs to change. ===== */
-const BUILD='1.1.1.62';
+/* Release maintainers increment BUILD with the HTML and regenerate _headers. */
+const BUILD='1.1.1.63';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
-let FU=null,UPN='',FUK=0;
+let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
+function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
 function showUpd(o){if(o&&o.nv)UPN=o.nv;if(o&&o.fu)FU=o.fu;const f=!!(FU&&FU.force);
  const txt=(FU&&FU.msg?FU.msg:'A new version of Bright Khata is ready with new features and fixes.')+(UPN?' (Version '+UPN+')':'');
  let M=document.getElementById('fup');
- if(M){const p=M.querySelector('#fum');if(p)p.textContent=txt;const l=M.querySelector('#ful');if(f){if(l)l.remove()}else if(!l){const b=document.createElement('button');b.className='no';b.id='ful';b.textContent='Later';b.onclick=()=>M.remove();M.querySelector('.c').appendChild(b)}return}
+ if(M){const p=M.querySelector('#fum');if(p)p.textContent=txt;const l=M.querySelector('#ful');if(f){if(l)l.remove()}else if(!l){const b=document.createElement('button');b.className='no';b.id='ful';b.textContent='Later';b.onclick=laterUpdate;M.querySelector('.c').appendChild(b)}return}
  const a=document.activeElement;if(!f&&a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)){clearTimeout(UPT);UPT=setTimeout(()=>showUpd(),3000);return}   // never cut in while someone is typing, unless the admin forced it
- M=document.createElement('div');M.id='fup';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
- M.innerHTML='<div class="c"><div class="ic">↑</div><h2>Update available</h2><p id="fum"></p><div id="fue" style="font-size:13.5px;margin-top:10px" role="alert"></div><button class="go" id="fug">Update now</button>'+(f?'':'<button class="no" id="ful">Later</button>')+'</div>';
+ M=document.createElement('div');M.id='fup';M.setAttribute('aria-labelledby','futitle');M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
+ M.innerHTML='<div class="c"><div class="ic">↑</div><h2 id="futitle">Update available</h2><p id="fum"></p><div id="fue" style="font-size:13.5px;margin-top:10px" role="alert"></div><button class="go" id="fug">Update now</button>'+(f?'':'<button class="no" id="ful">Later</button>')+'</div>';
  document.body.appendChild(M);modalFocus.watch(M);document.getElementById('fum').textContent=txt;
  const e=document.getElementById('fue');
- document.getElementById('fug').onclick=function(){doUpdate(this,(t,g)=>{e.textContent=t;e.style.color=g?'var(--ok)':'var(--bad)'},FU&&FU.id)};
- const l=document.getElementById('ful');if(l)l.onclick=()=>{M.remove()}}
-function applyUpdate(){if(RL)return;showUpd()}
-async function latestBuild(){try{const r=await fetch('index.html',{cache:'no-store'});if(!r.ok)return'';const m=(await r.text()).match(/\bBUILD='([\d.]+)'/);return m?m[1]:''}catch(e){return''}}
+ document.getElementById('fug').onclick=function(){doUpdate(this,(t,g)=>{e.textContent=t;e.style.color=g?'var(--ok)':'var(--bad)'})};
+ const l=document.getElementById('ful');if(l)l.onclick=laterUpdate}
+async function latestBuild(){
+ try{
+  const r=await fetch('index.html',{cache:'no-store'});
+  if(!r.ok)return '';
+  const text=await r.text();
+  if(!/<\/html>\s*$/i.test(text))return '';
+  const m=text.match(/\bconst BUILD='(\d+(?:\.\d+)*)'/);
+  return m?m[1]:''
+ }catch(e){return ''}
+}
 const verGE=(a,b)=>{const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(x[i]||0)-(y[i]||0);if(d)return d>0}return true};
+function offerBuild(nv){
+ if(RL||!nv||verGE(BUILD,nv)||UPN&&!verGE(nv,UPN))return;
+ UPN=nv;
+ if(postponed!==nv||FU?.force||document.getElementById('fup'))showUpd()
+}
 async function chkForce(f){const t=Date.now();if(!f&&t-FUK<2e4)return;FUK=t;
- try{const r=await fetch(API+'/app/ver',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});if(!r.ok)return;const u=(await r.json()).fu;
-  const hide=()=>{FU=null;const m=document.getElementById('fup');if(m&&!(UPN&&UPN!==BUILD))m.remove()};   // popup stays only if a newer build is really waiting
-  if(!u)return hide();                                    // admin switched it off
-  if(u.min&&verGE(BUILD,u.min))return hide();             // everyone on the target version already: stop by itself
-  let d='';try{d=localStorage.getItem('bk_fu')||''}catch(e){}
-  if(String(u.id)===d)return hide();                      // this popup was already handled on this phone
-  const nv=await latestBuild();if(!nv)return;             // offline: say nothing
-  if(nv===BUILD){try{localStorage.setItem('bk_fu',String(u.id))}catch(e){}return hide()}   // already on the newest version: nothing to update, never ask
-  showUpd({fu:u,nv})}catch(e){}}
-async function doUpdate(b,say,fid){const o=b.textContent;b.disabled=true;b.textContent='Checking...';say('');
- let nv='';try{const r=await fetch('index.html',{cache:'no-store'});if(!r.ok)throw 0;const m=(await r.text()).match(/\bBUILD='([\d.]+)'/);nv=m?m[1]:''}catch(e){b.disabled=false;b.textContent=o;return say('No internet. Connect and try again.')}
- b.textContent='Updating...';
- try{if(navigator.serviceWorker){const rs=await navigator.serviceWorker.getRegistrations();await Promise.all(rs.filter(r=>!/__push\/?$/.test(r.scope)).map(r=>r.unregister()))}}catch(e){}   // push worker stays, so alerts keep working
- try{if(window.caches){const ks=await caches.keys();await Promise.all(ks.map(k=>caches.delete(k)))}}catch(e){}
- try{await Promise.all(['index.html','sw.js','manifest.webmanifest','icon-192.png','icon-512.png'].map(u=>fetch(u,{cache:'reload'}).catch(()=>0)))}catch(e){}
- try{sessionStorage.setItem('bk_up',nv||BUILD)}catch(e){}
- if(fid){try{localStorage.setItem('bk_fu',String(fid))}catch(e){}}
- say(nv&&nv!==BUILD?'Updated to '+nv+'. Restarting...':'Fresh copy loaded. Restarting...',1);
- setTimeout(()=>{RL=1;location.reload()},600)}
+ const ticket=++forceCheck;
+ try{
+  const r=await fetch(API+'/app/ver',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+  if(!r.ok)return;
+  const u=(await r.json()).fu;
+  if(ticket!==forceCheck)return;
+  // An admin cancellation changes the message. It does not cancel a pending app update.
+  if(!u||u.min&&verGE(BUILD,u.min)){
+   FU=null;
+   if(document.getElementById('fup'))offerBuild(UPN);
+   return
+  }
+  const nv=await latestBuild();
+  // During a staged rollout an old HTML copy may still be served. Only a running BUILD proves installation.
+  if(ticket!==forceCheck||!nv||verGE(BUILD,nv)||u.min&&!verGE(nv,u.min))return;
+  FU=u;offerBuild(nv)
+ }catch(e){}
+}
+function waitForShell(w){
+ if(!w)return;
+ return new Promise((resolve,reject)=>{
+  const finish=ok=>{clearTimeout(timer);w.removeEventListener('statechange',check);if(ok)resolve();else reject(new Error('App update unavailable'))};
+  const check=()=>{if(w.state==='redundant')finish(false);else if(['installed','activating','activated'].includes(w.state))finish(true)};
+  const timer=setTimeout(()=>finish(false),15000);
+  w.addEventListener('statechange',check);check()
+ })
+}
+async function doUpdate(b,say){
+ if(RL||b.disabled)return;
+ const label=b.querySelector('span')||b,o=label.textContent;
+ b.disabled=true;label.textContent='Checking...';say('');
+ const stop=t=>{b.disabled=false;label.textContent=o;say(t)};
+ const nv=await latestBuild();
+ if(!nv)return stop('Could not check for updates. Check your connection and try again.');
+ if(UPN&&!verGE(nv,UPN)||FU?.min&&!verGE(nv,FU.min))return stop('The update is not available yet. Try again soon.');
+ if(verGE(BUILD,nv))return stop('You have the latest version.');
+ label.textContent='Updating...';
+ try{
+  // Leave the working shell, admin, push and any other scoped applications intact.
+  if(navigator.serviceWorker){
+   const scope=new URL('./',location.href).href;
+   const reg=await navigator.serviceWorker.getRegistration(scope);
+   if(reg?.scope===scope&&reg.active?.scriptURL===new URL('sw.js',scope).href){
+    await reg.update();await waitForShell(reg.installing)
+   }
+  }
+ }catch(e){return stop('Could not update. Your current version is still available.')}
+ RL=1;say('Restarting to load version '+nv+'...',1);
+ setTimeout(()=>location.reload(),600)
+}
 async function chkBuild(force){
  const t=Date.now();if(!force&&t-CK<2e4)return;CK=t;
- try{const r=await fetch('index.html',{cache:'no-store'});if(!r.ok)return;
-  const m=(await r.text()).match(/\bBUILD='([\d.]+)'/);
-  if(!m||m[1]===BUILD)return;
-  let seen='';try{seen=sessionStorage.getItem('bk_up')||''}catch(e){}
-  if(seen===m[1])return;                                        // already reloaded once for this build: never loop
-  try{sessionStorage.setItem('bk_up',m[1])}catch(e){}
-  applyUpdate()}catch(e){}}
+ offerBuild(await latestBuild())
+}
 function updWatch(reg){
  const go=w=>{try{w.postMessage('skip')}catch(e){}};            // a changed sw.js (rare) is switched on straight away
  if(reg.waiting&&navigator.serviceWorker.controller)go(reg.waiting);
@@ -1194,6 +1423,7 @@ function updWatch(reg){
  let M=null,tm=0;
  const can=()=>{
   if(!A||A.tmp)return false;                       // signed out, or on a temporary password
+  try{if(localStorage.getItem('bk_poff')==='1')return false}catch(e){}
   if(typeof PSUP!=='function'||!PSUP()||pOn())return false;
   if(Notification.permission==='denied')return false;
   const s=rd();if(s.done||s.n>=MAXL)return false;
@@ -1210,8 +1440,8 @@ function updWatch(reg){
    try{
     const p=await Notification.requestPermission();
     if(p!=='granted')throw new Error(p==='denied'?'Notifications are blocked. You can allow them later in your browser settings.':'Notifications were not allowed.');
-    await pSubR();localStorage.setItem('bk_push','1');wr({n:0,done:1});close();
-    api('/push/test',{},true).catch(()=>{});
+    await pSubR();localStorage.setItem('bk_push','1');localStorage.removeItem('bk_poff');wr({n:0,done:1});close();
+    api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{});
    }catch(e){b.disabled=false;b.textContent='Turn on';document.getElementById('pmsg').textContent=e.message||'Could not turn on push alerts.'}
   };
  }
@@ -1298,12 +1528,18 @@ body:not(.pm) #app{max-width:1080px;padding-bottom:0}
 <script>
 /* Sign in with Google: the button gives an ID token, the Worker (/google, /google/finish) checks it and returns the usual session */
 const GCID='915437309891-eo3lcevfvlps4iu8v7tekvtrm25h0okp.apps.googleusercontent.com';let GI=0,GT=0;
+function googleUnavailable(el){
+ if(!el.isConnected)return;
+ if(el.id==='gbtn')$('#gw').hidden=false;
+ el.innerHTML='<small role="alert">Google sign-in unavailable. Check your connection and reload.</small>'+(A?'':'<button class="ghost" data-k="retryGoogle">Reload</button>');
+}
+K.retryGoogle=()=>location.reload();
 function gBtn(n){const el=$('#gbtn');if(!el||el.dataset.g)return;n=n||0;
- if(!(window.google&&google.accounts&&google.accounts.id)){if(n<60)setTimeout(()=>gBtn(n+1),250);return}   // script still loading (or offline): the Google row stays hidden
+ if(!(window.google&&google.accounts&&google.accounts.id)){if(n<60)setTimeout(()=>gBtn(n+1),250);else googleUnavailable(el);return}
  try{if(!GI){google.accounts.id.initialize({client_id:GCID,callback:gCb,ux_mode:'popup',auto_select:false});GI=1}
   $('#gw').hidden=false;const w=Math.max(200,Math.min(400,Math.round(el.getBoundingClientRect().width)||300));
   el.innerHTML='';google.accounts.id.renderButton(el,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',logo_alignment:'left',width:w});el.dataset.g=1}
- catch(e){const g=$('#gw');if(g)g.hidden=true;if(n<60)setTimeout(()=>gBtn(n+1),400)}}
+ catch(e){const g=$('#gw');if(g)g.hidden=true;if(n<60)setTimeout(()=>gBtn(n+1),400);else googleUnavailable(el)}}
 addEventListener('load',()=>setTimeout(gBtn,0));
 function gOk(r){A=r;V.tf=0;V.gc=null;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
 async function gCb(r){const c=r&&r.credential;if(!c)return;if(V.sh&&$('#gcb')){gPick(c);return}V.gc=c;V.err='';
@@ -1314,11 +1550,19 @@ function gSheet(j){V.sh={t:'gf'};V.gtf=0;
  +'<label for="gm">Mobile number</label><input id="gm" type="tel" inputmode="numeric" maxlength="10" autocomplete="tel">'
  +'<label for="gn">Your name</label><input id="gn" maxlength="40" autocomplete="name" value="'+esc(j.name||'')+'">'
  +'<div id="gpw" hidden><label for="gp">Password or temporary password</label><input id="gp" type="password" autocomplete="current-password"></div>'
- +'<div id="gtw" hidden><label for="gtc">Google Authenticator code</label><input id="gtc" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"></div>'
- +'<div class="cons"><input type="checkbox" id="gc18"><span>I am 18 years or older.</span></div>'
- +'<div class="cons"><input type="checkbox" id="gct"><span>I agree to the <button class="lnk" data-k="legal" data-v="t">Terms</button> and <button class="lnk" data-k="legal" data-v="p">Privacy Policy</button>.</span></div>'
+ +'<div id="gtw" hidden><label for="gtc">Google Authenticator code</label><input id="gtc" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><button class="ghost w" data-k="grecover">Lost authenticator? Request review</button></div>'
+ +'<div class="cons"><input type="checkbox" id="gc18"><label for="gc18">I am 18 years or older.</label></div>'
+ +'<div class="cons"><input type="checkbox" id="gct"><span><label for="gct" aria-label="I agree to the Terms and Privacy Policy">I agree to the </label><button class="lnk" data-k="legal" data-v="t">Terms</button> and <button class="lnk" data-k="legal" data-v="p">Privacy Policy</button>.</span></div>'
  +'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="gfin">Continue</button><button class="ghost w" data-k="x">Cancel</button>')}
-Object.assign(K,{async gfin(b){const ph=($('#gm').value||'').replace(/\D/g,'').slice(-10),pw=($('#gp')||{}).value||'';
+Object.assign(K,{
+ async grecover(b){
+  if(!V.gc||b.disabled)return;
+  b.disabled=true;
+  try{await api('/google/recovery',{cred:V.gc,phone:$('#gm')?.value,password:$('#gp')?.value,name:$('#gn')?.value});
+   if(b.isConnected){V.gc=null;sheet(hd('Review requested')+'<p>Contact the administrator to verify ownership. Two-step verification stays on until approved.</p><button class="ghost w" data-k="x">Close</button>')}
+  }catch(e){msg('se',e.message);b.disabled=false}
+ },
+ async gfin(b){const ph=($('#gm').value||'').replace(/\D/g,'').slice(-10),pw=($('#gp')||{}).value||'';
  if(ph.length!==10)return msg('se','Enter a 10-digit mobile number.');
  const ok=$('#gc18').checked&&$('#gct').checked;b.disabled=true;
  try{const r=await api('/google/finish',{cred:V.gc,phone:ph,password:pw,name:$('#gn').value,consent:ok?{age:1,terms:1,v:'2026-12-05'}:undefined,code:(($('#gtc')||{}).value||'').trim()});
@@ -1326,7 +1570,7 @@ Object.assign(K,{async gfin(b){const ph=($('#gm').value||'').replace(/\D/g,'').s
   if(r.tfa){V.gtf=1;$('#gtw').hidden=false;msg('se','Enter the 6-digit code from Google Authenticator.');$('#gtc').focus();b.disabled=false;return}
   gOk(r)}catch(e){msg('se',e.message);b.disabled=false}}});
 
-function gTfaSheet(){V.sh={t:'gt'};sheet(hd('Two-step check')+'<div class="note">This account has two-step sign in on. Open Google Authenticator and type the current 6-digit code for Bright Khata.</div><label for="gtc2">Google Authenticator code</label><input id="gtc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="gtfa">Continue</button><button class="ghost w" data-k="x">Cancel</button>');setTimeout(()=>{const i=$('#gtc2');if(i)i.focus()},60)}
+function gTfaSheet(){V.sh={t:'gt'};sheet(hd('Two-step check')+'<div class="note">This account has two-step sign in on. Open Google Authenticator and type the current 6-digit code for Bright Khata.</div><label for="gtc2">Google Authenticator code</label><input id="gtc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="gtfa">Continue</button><button class="ghost w" data-k="grecover">Lost authenticator? Request review</button><button class="ghost w" data-k="x">Cancel</button>');setTimeout(()=>{const i=$('#gtc2');if(i)i.focus()},60)}
 Object.assign(K,{async gtfa(b){const c=(($('#gtc2')||{}).value||'').replace(/\D/g,'');if(c.length!==6)return msg('se','Enter the 6-digit code from Google Authenticator.');b.disabled=true;
  try{const r=await api('/google',{cred:V.gc,code:c});if(r.token)return gOk(r);msg('se','Please try again.');b.disabled=false}catch(e){msg('se',e.message);b.disabled=false}}});
 
@@ -1336,11 +1580,11 @@ function proofHtml(id){V.gcc=null;return goOn()?'<label for="gcb">Confirm with G
 function proofGet(id){if(goOn())return V.gcc?{cred:V.gcc}:null;const w=(($('#'+id)||{}).value||'');return w?{password:w}:null}
 const proofMsg=()=>goOn()?'Tap the Google button and confirm first.':'Enter your password.';
 function gBtnX(n){const el=$('#gcb');if(!el||el.dataset.g)return;n=n||0;
- if(!(window.google&&google.accounts&&google.accounts.id)){if(n<60)setTimeout(()=>gBtnX(n+1),250);return}
+ if(!(window.google&&google.accounts&&google.accounts.id)){if(n<60)setTimeout(()=>gBtnX(n+1),250);else googleUnavailable(el);return}
  try{if(!GI){google.accounts.id.initialize({client_id:GCID,callback:gCb,ux_mode:'popup',auto_select:false});GI=1}
   const w=Math.max(200,Math.min(400,Math.round(el.getBoundingClientRect().width)||300));
   el.innerHTML='';google.accounts.id.renderButton(el,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',logo_alignment:'left',width:w});el.dataset.g=1}
- catch(e){if(n<60)setTimeout(()=>gBtnX(n+1),400)}}
+ catch(e){if(n<60)setTimeout(()=>gBtnX(n+1),400);else googleUnavailable(el)}}
 function gPick(c){let m='';try{m=JSON.parse(atob(c.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).email||''}catch(e){}
  const s=$('#gsel'),er=document.querySelector('#ov .err');if(er)er.textContent='';
  if(V.sh&&V.sh.t==='gc'&&goOn()&&V.gst===0){V.gco=c;V.gst=1;   // Google-only account: first confirm the current Google, then choose the new one
@@ -1455,12 +1699,12 @@ small{color:var(--mute)}
 .ait{width:30px;height:30px;border-radius:50%;background:#fff;border:1px solid var(--line);color:var(--ink)}.ait svg{width:16px;height:16px}
 .list{background:#fff;border:1px solid var(--line);border-radius:14px;padding:0 12px;box-shadow:none}
 .list .row{padding:8px 0;gap:10px}
-.list:has(>.row.tap){background:none;border:0;border-radius:0;box-shadow:none;padding-left:0;padding-right:0;padding-top:0}
-.list>.row.tap{align-items:flex-start;background:#fff;border:1px solid var(--line);border-radius:14px;padding:9px 12px;margin-bottom:7px;box-shadow:0 3px 8px -4px rgba(22,24,29,.1)}
-.list>.row.tap:last-child{border:1px solid var(--line)}
-.list>.row.tap:has(.rm),.list>.row.tap:has(>.ait){align-items:center}
-.list>.row.tap:has(.dr){align-items:flex-start}
-.list>.row.tap:active{background:var(--bg)}
+.list:has(>.row.tap),.list.ledger-pages{background:none;border:0;border-radius:0;box-shadow:none;padding-left:0;padding-right:0;padding-top:0}
+:is(.list,.ledger-page)>.row.tap{align-items:flex-start;background:#fff;border:1px solid var(--line);border-radius:14px;padding:9px 12px;margin-bottom:7px;box-shadow:0 3px 8px -4px rgba(22,24,29,.1)}
+:is(.list,.ledger-page)>.row.tap:last-child{border:1px solid var(--line)}
+:is(.list,.ledger-page)>.row.tap:has(.rm),:is(.list,.ledger-page)>.row.tap:has(>.ait){align-items:center}
+:is(.list,.ledger-page)>.row.tap:has(.dr){align-items:flex-start}
+:is(.list,.ledger-page)>.row.tap:active{background:var(--bg)}
 .list .row .g b{font-size:13px;font-weight:600;letter-spacing:0;color:var(--ink)}
 .list .row .g small,.list .row .r small{font-size:11px;font-weight:500;color:var(--mute)}
 .list .row .r b{font-size:13px;font-weight:700;letter-spacing:0}
@@ -1585,7 +1829,13 @@ body.lt .fab{box-shadow:0 6px 16px rgba(22,24,29,.25)}
 .car{display:inline-grid;place-items:center;color:var(--mute);font-size:0}
 .fb .cv{margin-left:auto}
 .row .g small.kl{gap:4px 0}
-.plist h3,.sumb h3{text-transform:uppercase;letter-spacing:.5px;margin:10px 2px 6px}
+.plist h3,.sumb h3,.sumb .section-title{text-transform:uppercase;letter-spacing:.5px;margin:10px 2px 6px}
+
+.sh .cons label{display:inline;font:inherit;color:inherit;margin:0}
+.ptop .section-title{font-size:11px;font-weight:600;letter-spacing:.4px;color:var(--mute)}
+.sumb .section-title{font-size:11px;font-weight:600;color:var(--mute)}
+.ledger-pages{overflow-anchor:none}
+.ledger-page{display:flow-root}
 .mini small{display:flex;align-items:center;gap:5px}
 .mini small:before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:#fff}
 .mini .si small:before{background:#8FE8B5}.mini .so small:before{background:#FFB4AB}

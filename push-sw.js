@@ -17,6 +17,7 @@ const store=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('bk-push',
 self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or expired the subscription: get a new one and tell the server now
   e.waitUntil((async()=>{
     const c=await store('readonly',s=>s.get('cfg')).catch(()=>null);
+    if(!c)return;   // Cleared on opt-out. Never renew a disabled subscription.
     let sub=e.newSubscription;
     if(!sub){
       let k=e.oldSubscription&&e.oldSubscription.options&&e.oldSubscription.options.applicationServerKey;
@@ -24,7 +25,6 @@ self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or
       if(!k)return;
       sub=await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k});
     }
-    if(!c)return;   // no saved details yet: the app sends it on the next open
     const j=sub.toJSON(),r=await fetch(c.api+'/push/swap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({old:c.ep,auth:c.auth,sub:j})});
     if(r.ok)await store('readwrite',s=>s.put({...c,ep:j.endpoint,auth:j.keys.auth},'cfg'));
   })().catch(()=>{}));
@@ -34,7 +34,12 @@ self.addEventListener('notificationclick',e=>{
   const root=self.registration.scope.replace(/__push\/$/,'');
   e.waitUntil((async()=>{
     const all=await self.clients.matchAll({type:'window',includeUncontrolled:true});
-    const mine=all.find(c=>c.url.startsWith(root));
+    const index=new URL('index.html',root).href;
+    const mine=all.find(c=>{
+      const url=new URL(c.url);
+      url.search='';url.hash='';
+      return url.href===root||url.href===index;
+    });
     if(mine){try{await mine.focus();return}catch(x){}}
     await self.clients.openWindow(root);
   })());

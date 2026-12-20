@@ -1,42 +1,18 @@
-# Put this file in your repo at:  .github/workflows/bump-version.yml
-# On every push that changes the app, it raises the version number by one (1.1.1.12 -> 1.1.1.13 ...) in index.html only.
-# sw.js is NOT touched. Open apps notice the new number and reload themselves, so nobody has to tap Update.
-name: Bump app version
-
-on:
-  push:
-    branches: [main, master]
-    paths:
-      - 'index.html'
-      - 'manifest.webmanifest'
-      - 'icon-*.png'
-
+# Inactive, manual-only example. GitHub Actions ignores this repository-root file.
+# Releases increment BUILD in index.html and regenerate _headers in the reviewed
+# change. See DEPLOY.md. Even if enabled, this example cannot push or deploy.
+name: Check release version
+on: workflow_dispatch
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  bump:
-    if: github.actor != 'github-actions[bot]'
-    runs-on: ubuntu-latest
+  version:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Increase the version number
+        with:
+          persist-credentials: false
+      - name: Show the reviewed BUILD and verify matching headers
         run: |
-          CUR=$(grep -oE "const BUILD='[^']*'" index.html | sed -E "s/.*'([^']*)'/\1/")
-          if echo "$CUR" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
-            NEW=$(echo "$CUR" | awk -F. -v OFS=. '{$NF=$NF+1; print}')
-          else
-            NEW="1.1.1.1"
-          fi
-          sed -E -i "s/(const BUILD=')[^']*(')/\1${NEW}\2/" index.html
-          python3 make_csp.py
-          echo "Version is now ${NEW}"
-
-      - name: Commit the change
-        run: |
-          if git diff --quiet; then echo "Nothing to commit"; exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Bump app version [skip ci]"
-          git push
+          grep -E "^const BUILD='[0-9]+(\.[0-9]+)*';" index.html
+          python3 make_csp.py --check

@@ -62,6 +62,16 @@ try{
   return data;
  };
  await post('ledger/acc',{act:'add',name:'Bank',kind:'b',amt:0});
+ // Malformed billing settings must leave existing accounts untouched.
+ const beforeScheduleTests=db.prepare('SELECT * FROM laccts ORDER BY id').all();
+ for(const invalid of [
+  {dval:'zz'},{dval:'4w'},{dval:''},{dval:3.5},{dval:-1},{dval:61},
+  {dmode:'date',dval:0},{dmode:'date',dval:32},{dmode:'other'},
+  {bday:32},{bday:'3x'},{bday:-1}
+ ]){
+  await post('ledger/acc',{act:'edit',id:1,name:'Invalid',kind:'c',amt:0,bday:1,dmode:'days',dval:20,...invalid},false);
+ }
+ assert.deepEqual(db.prepare('SELECT * FROM laccts ORDER BY id').all(),beforeScheduleTests);
  for(const amt of [1.1,null,'123',0,-1,1e11])await post('ledger/add',{amt},false);
  await post('ledger/add',{amt:123,dir:'i'});
  await post('ledger/edit',{id:1,amt:234,dir:'o'});

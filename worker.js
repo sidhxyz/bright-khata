@@ -9,8 +9,8 @@ const th=async t=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().enc
 const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
 // sessions: one row per signed-in device (only the SHA-256 of the token is stored). 30 days idle or 180 days total, then it must sign in again.
 const SIDLE=30*864e5,SMAX=180*864e5;
-const newSess=async(q,uid,req)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
- await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) VALUES(?,?,?,?,?)').bind(h,uid,now,now,dev),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return t};
+const newSess=async(q,uid,req,sub,tfon=0,tfs=null)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
+ const [r]=await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) SELECT ?,id,?,?,? FROM users WHERE id=? AND dis=0 AND gsub=? AND tfon=? AND tfs IS ?').bind(h,now,now,dev,uid,sub,tfon,tfs),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return r.meta.changes?t:null};
 // Read the current session on every authenticated request, including writes.
 const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now();
  const u=await q.prepare('SELECT u.*,s.at _sat,s.seen _sseen FROM sess s JOIN users u ON u.id=s.uid WHERE s.h=?').bind(h).first();   // session + user in ONE database trip
@@ -18,8 +18,20 @@ const authTok=async(q,t)=>{if(!t)return null;const h=await th(t),now=Date.now();
  if(u._sseen<now-SIDLE||u._sat<now-SMAX){await q.prepare('DELETE FROM sess WHERE h=?').bind(h).run();return null}
  if(u._sseen<now-36e5)await bg((async()=>{await q.prepare('UPDATE sess SET seen=? WHERE h=?').bind(now,h).run();if(Math.random()<.02)await q.prepare('DELETE FROM sess WHERE seen<?').bind(now-SIDLE).run();if(Math.random()<.2)await q.prepare('DELETE FROM rl WHERE t<?').bind(now-2*864e5).run()})());   // after the reply, not before it
  delete u._sat;delete u._sseen;u._h=h;return u};
-const killSess=async(q,uid)=>{await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
-const killOthers=(q,uid,h)=>(q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h).run());   // sign out every device except this one
+const killSess=async(q,uid)=>{await q.batch([q.prepare('DELETE FROM sess WHERE uid=?').bind(uid),q.prepare('DELETE FROM push_subs WHERE uid=?').bind(uid),q.prepare('UPDATE users SET tok=? WHERE id=?').bind(await th(crypto.randomUUID()+crypto.randomUUID()),uid)])};   // sign out of EVERY device
+// The rotated legacy token marks the exact account updated by this batch.
+// A failed compare-and-set cannot revoke sessions for a different identity.
+async function recoveryChange(q,x,update,finish=false){
+ const marker=await th(crypto.randomUUID()+crypto.randomUUID());
+ const guard='EXISTS(SELECT 1 FROM users WHERE id=? AND tok=?)';
+ const batch=[await update(marker),
+  q.prepare('DELETE FROM sess WHERE uid=? AND '+guard).bind(x.id,x.id,marker),
+  q.prepare('DELETE FROM push_subs WHERE uid=? AND '+guard).bind(x.id,x.id,marker)];
+ if(finish)batch.push(q.prepare('UPDATE tfreq SET done=1 WHERE ph=? AND '+guard).bind(x.ph,x.id,marker));
+ return (await q.batch(batch))[0];
+}
+const killOthers=(q,uid,h)=>q.batch([q.prepare('DELETE FROM sess WHERE uid=? AND h<>?').bind(uid,h),
+ q.prepare("DELETE FROM push_subs WHERE uid=? AND NOT EXISTS (SELECT 1 FROM meta WHERE k='ps:'||push_subs.id AND v=?)").bind(uid,h)]);   // sign out every device except this one
 // brute-force guard: counts only FAILED attempts per key (phone or IP) in a rolling window
 const WIN15=9e5;
 const rlOk=async(q,k,max,win)=>{const r=await q.prepare('SELECT n,t FROM rl WHERE k=?').bind(k).first();return !r||r.t<Date.now()-win||r.n<max};
@@ -34,8 +46,52 @@ const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 const pingRows=async(env,rows,ex)=>{const p=Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev+(ex&&ex.id===x.id?'&e='+encodeURIComponent(JSON.stringify(ex.e)):'')).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p};   // tell the open apps to refresh (never blocks the reply)
 async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await pingRows(env,r.results)}
 
-// balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
-const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
+// Use the same accepted entries and per-user visibility as /sync. Empty scope means all khatas.
+const BALQ=`SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) balance
+ FROM entries e WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))
+ AND (e.id>COALESCE((SELECT cut FROM cuts WHERE uid=?3 AND ph=?2),0)
+      OR e.id IN (SELECT eid FROM cutx WHERE uid=?3))
+ AND (?4='' OR COALESCE(NULLIF(kh,''),'Personal')=?4)`;
+async function requestPayment(env,u,b){
+ const q=env.DB;
+ const party=await q.prepare('SELECT p.ph,y.id FROM parties p LEFT JOIN users y ON y.ph=p.ph WHERE p.id=? AND p.uid=?').bind(+b.id,u.id).first();
+ if(!party)return er('Party not found.',404);
+ if(!party.id)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
+ const {ph,id}=party,kh=b.kh??'',expected=b.amount??null;
+ if(typeof kh!=='string'||kh.length>30||kh!==kh.trim()||
+    (expected!==null&&(!Number.isSafeInteger(expected)||expected<=0)))return er('Check the amount and khata.');
+ const now=Date.now(),key='pay:'+u.id+':'+id,info=JSON.stringify({kh,request:crypto.randomUUID()});
+ // One D1 transaction. The unique marker ties the rate limit and revision to this insert.
+ // Existing clients omit amount and receive the current visible all-khata balance.
+ const made="EXISTS(SELECT 1 FROM notes WHERE uid=?1 AND kind='pay' AND info=?2)";
+ const result=await q.batch([
+  q.prepare(`INSERT INTO notes(uid,kind,ph,name,amt,at,info)
+   SELECT ?5,'pay',?1,?6,balance,?7,?8 FROM (${BALQ}) WHERE balance>0
+   AND (?9 IS NULL OR balance=?9)
+   AND EXISTS(SELECT 1 FROM parties p JOIN users y ON y.ph=p.ph WHERE p.uid=?3 AND p.ph=?2 AND p.id=?10 AND y.id=?5)
+   AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=?3 AND ph=?2) OR (uid=?5 AND ph=?1))
+   AND NOT EXISTS(SELECT 1 FROM rl WHERE k=?11 AND t>?7-3600000)
+   AND NOT EXISTS(SELECT 1 FROM notes WHERE uid=?5 AND kind='pay' AND ph=?1 AND at>?7-3600000)
+   RETURNING amt`).bind(u.ph,ph,u.id,kh,id,u.name,now,info,expected,+b.id,key),
+  q.prepare(`INSERT INTO rl(k,n,t) SELECT ?3,1,?4 WHERE ${made}
+    ON CONFLICT(k) DO UPDATE SET t=excluded.t,n=1`).bind(id,info,key,now),
+  q.prepare(`UPDATE users SET rev=rev+1 WHERE id=?1 AND ${made} RETURNING id,rev`).bind(id,info),
+  q.prepare(`DELETE FROM notes WHERE uid=?1 AND ${made} AND id NOT IN
+    (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)`).bind(id,info)
+ ]);
+ const saved=result[0].results[0];
+ if(!saved){
+  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=? AND ph=?) OR (uid=? AND ph=?)').bind(u.id,ph,id,u.ph).first())return er('You cannot send a request to this party.');
+  if(await q.prepare("SELECT 1 FROM rl WHERE k=?1 AND t>?2 UNION ALL SELECT 1 FROM notes WHERE uid=?3 AND kind='pay' AND ph=?4 AND at>?2").bind(key,now-36e5,id,u.ph).first())
+   return er('Request already sent. You can send it again after 1 hour.',429);
+  const balance=(await q.prepare(BALQ).bind(u.ph,ph,u.id,kh).first()).balance;
+  return balance<=0?er('Nothing to collect. This party does not owe you.'):er('Your balance changed. Refresh and check it before requesting payment.',409);
+ }
+ await pingRows(env,result[2].results);
+ await bg(pushNote(env,id,'pay',u.ph,u.name,saved.amt,info));
+ await bg(lg(q,'user','pay_request',u.ph,ph));
+ return J({ok:1,amount:saved.amt,kh});
+}
 // in-app notification for a user (shows in the bell), then ping their devices
 const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB,r=await q.batch([q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null),
  q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid),
@@ -59,22 +115,70 @@ async function pushEncrypt(sub,text){const te=new TextEncoder(),ua=unb64u(sub.p)
  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},await crypto.subtle.importKey('raw',cek,'AES-GCM',false,['encrypt']),bcat(te.encode(text),new Uint8Array([2]))));
  return bcat(salt,new Uint8Array([0,0,16,0,65]),asPub,ct)}
 // send `msg` {title,body} to every saved device matching the WHERE; returns how many were accepted. Dead devices are removed, temporary failures are retried.
-async function pushOne(env,s,msg){if(!PUSHOK.test(s.ep)){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();return 'drop'}
+async function pushOne(env,s,msg){if(!PUSHOK.test(s.ep)){await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=?').bind(s.id,s.uid,s.at).run();return 'drop'}
  try{const body=await pushEncrypt(s,JSON.stringify({id:msg.id,title:msg.title||'Bright Khata',body:msg.body||'',url:'./'})),res=await fetch(s.ep,{method:'POST',signal:AbortSignal.timeout(10000),headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:'604800',Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
-  if(res.ok)return 'ok';if(res.status===404||res.status===410){await env.DB.prepare('DELETE FROM push_subs WHERE id=?').bind(s.id).run();return 'drop'}
+  if(res.ok)return 'ok';if(res.status===404||res.status===410){await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=?').bind(s.id,s.uid,s.at).run();return 'drop'}
   return res.status===429||res.status>=500?'retry':'drop'}catch(e){return 'retry'}}
-async function pushSend(env,where,binds,msg){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return 0;let n=0;const again=[],m={...msg,id:crypto.randomUUID()};
- const r=await env.DB.prepare('SELECT id,ep,p,a FROM push_subs WHERE '+where+' LIMIT 300').bind(...binds).all();
- for(const s of r.results){try{const x=await pushOne(env,s,m);if(x==='ok')n++;else if(x==='retry')again.push({sid:s.id,msg:m})}catch(e){}}
- if(again.length)await hub(env,'retry').fetch('https://hub/retry',{method:'POST',body:JSON.stringify(again)}).catch(()=>0);
- return n}
+// Subscriptions created before session binding still require a live session
+// for their owner. Current registrations require the exact session as well.
+async function devices(q,where,binds,limit){
+ const now=Date.now();
+ return (await q.prepare(`SELECT id,uid,ep,p,a,at FROM push_subs s WHERE ${where}
+  AND EXISTS (SELECT 1 FROM users WHERE id=s.uid AND dis=0)
+  AND EXISTS (SELECT 1 FROM sess t WHERE t.uid=s.uid AND t.at>=? AND t.seen>=?
+   AND t.h=COALESCE((SELECT v FROM meta WHERE k='ps:'||s.id),t.h))
+  ORDER BY id LIMIT ?`).bind(...binds,now-SMAX,now-SIDLE,limit).all()).results;
+}
+async function deliver(env,rows,msg){
+ const again=[];let n=0;
+ for(const s of rows){
+  const x=await pushOne(env,s,msg);
+  if(x==='ok')n++;
+  else if(x==='retry')again.push({sid:s.id,uid:s.uid,registered:s.at,msg});
+ }
+ if(again.length)await hub(env,'retry').fetch('https://hub/retry',{method:'POST',body:JSON.stringify(again)});
+ return n;
+}
+async function pushSend(env,where,binds,msg){
+ if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return 0;
+ // Per-user pushes have at most five devices. Broadcasts use durable pages.
+ return deliver(env,await devices(env.DB,where,binds,5),{id:crypto.randomUUID(),...msg});
+}
+// Each job gets an independent alarm and cursor. A page that fails can be
+// retried without skipping recipients. Notification tags are stable on replay.
+async function queueFanout(env,job){
+ const id=crypto.randomUUID();
+ const response=await hub(env,'fanout:'+id).fetch('https://hub/fanout',{method:'POST',body:JSON.stringify({...job,id,started:Date.now()})});
+ if(response&&!response.ok)throw new Error('Could not schedule notification delivery');
+}
+async function fanoutPage(env,j){
+ const q=env.DB;
+ if(j.notes){
+  const ids=j.notes.slice(0,4);
+  const rows=(await q.prepare("SELECT id,uid,kind,name,amt FROM notes WHERE id IN (SELECT value FROM json_each(?)) AND kind IN ('acdue','ldue')").bind(JSON.stringify(ids)).all()).results;
+  for(const x of rows)await pushNote(env,x.uid,x.kind,'',x.name,x.amt,null,'note:'+x.id);
+  j.notes.splice(0,4);
+ }else if(j.msg&&env.VAPID_PUBLIC&&env.VAPID_PRIVATE){
+  const rows=await devices(q,'id>? AND at<=?',[j.after||0,j.started],10);
+  await deliver(env,rows,{...j.msg,id:j.id});
+  if(rows.length===10)j.after=rows.at(-1).id;else j.msg=null;
+ }else j.msg=null;
+ if(j.users?.length||j.pingAll){
+  const rows=j.pingAll?(await q.prepare("SELECT id,rev FROM users WHERE dis=0 AND id>? ORDER BY id LIMIT 10").bind(j.lastUser||0).all()).results:
+   (await q.prepare("SELECT id,rev FROM users WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(j.users.slice(0,10))).all()).results;
+  await Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev).catch(()=>0)));
+  if(j.pingAll){if(rows.length===10)j.lastUser=rows.at(-1).id;else j.pingAll=false}
+  else j.users.splice(0,10);
+ }
+ return !!(j.msg||j.notes?.length||j.users?.length||j.pingAll);
+}
 const RETRY=[60e3,300e3,1800e3];   // waits before retry 1, 2 and 3
 const bg=async p=>{const x=p.catch(()=>0);if(WCTX)WCTX.waitUntil(x);else await x};   // run in the background after the reply when we can
 const inr=a=>'₹'+((+a||0)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const pName=async(env,uid,ph,fb)=>{const r=await env.DB.prepare('SELECT p.n,x.name rn FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=? AND p.ph=?').bind(uid,ph).first();if(r&&(r.n||r.rn))return r.n||r.rn;   // same order as the app: the name I saved, then their profile name, then the number
  const x=await env.DB.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return (x&&x.name)||fb||('+91 '+ph)};
 // the same wording as the bell, as a push
-async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)return;let c={};try{c=JSON.parse(info||'{}')}catch(e){}
+async function pushNote(env,uid,kind,ph,name,amt,info,id){if(!env.VAPID_PUBLIC)return;let c={};try{c=JSON.parse(info||'{}')}catch(e){}
  const w=['msg','acdue','ldue'].includes(kind)?name:await pName(env,uid,ph,kind==='due'?'':name),a=inr(amt);let t;
  if(kind==='msg')t=name;else if(kind==='due'){const s0=c.s||'d0',n0=+c.n||0,lead=s0==='od'?'Overdue'+(n0>0?' by '+n0+(n0===1?' day':' days'):''):s0==='d1'?'Due tomorrow':s0==='d7'?'Due in '+n0+' days':'Due today';t=lead+': '+(name==='get'?'collect '+a+' from '+w:'pay '+a+' to '+w)+(c.k&&c.k!=='Personal'?' ('+c.k+')':'')+'.'}
  else if(kind==='ldue')t=name==='i'?'Ledger due: '+a+' money in.':'Ledger due: '+a+' money out.';
@@ -87,9 +191,9 @@ async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)retu
  else if(kind==='orok')t=w+' accepted the khata you shared. It is now in their khata.';
  else if(kind==='orno')t=w+' did not accept the khata you shared. Nothing changed.';
  else if(kind==='edit')t=w+' edited an entry ('+a+').';
- else if(kind==='pay')t=w+' requests payment of '+a+'. Please clear it.';
+ else if(kind==='pay')t=w+' requests payment of '+a+(c.kh?' for '+c.kh:'')+'. Please clear it.';
  else t=w+' deleted you from their khata.';
- await pushSend(env,'uid=?',[uid],{title:'Bright Khata',body:t})}
+ await pushSend(env,'uid=?',[uid],{title:'Bright Khata',body:t,...(id?{id}:{})})}
 
 // activity log: who='user' (ph = that user) or who='admin'. No amounts or notes are ever logged.
 const lg=async(q,who,kind,ph,info)=>{const p=(async()=>{try{await q.prepare('INSERT INTO logs(at,who,kind,ph,info) VALUES(?,?,?,?,?)').bind(Date.now(),who,kind,ph||null,info||null).run();
@@ -129,38 +233,94 @@ async function dueCheck(env,q,ph){const now=new Date(Date.now()+19800000),today=
  if(Math.random()<.02){try{await q.prepare('DELETE FROM dstage WHERE eid NOT IN (SELECT id FROM entries)').run();await q.prepare('DELETE FROM cutx WHERE eid NOT IN (SELECT id FROM entries)').run()}catch(e){}}
  return n}
 
-// card / loan bill reminders: bell notice once per cycle, on the due date or up to 3 days later (IST)
-async function acctDueCheck(env,q,uid){const now=new Date(Date.now()+19800000),today=now.toISOString().slice(0,10),y=now.getUTCFullYear(),m=now.getUTCMonth();
- const dim=(yy,mm)=>new Date(Date.UTC(yy,mm+1,0)).getUTCDate(),iso=(yy,mm,d)=>new Date(Date.UTC(yy,mm,Math.min(d,dim(yy,mm)))).toISOString().slice(0,10);
- const floor=new Date(Date.parse(today+'T00:00:00Z')-3*864e5).toISOString().slice(0,10);
- const r=await q.prepare("SELECT id,name,ob,bday,dmode,dval,dued FROM laccts WHERE uid=? AND bday>0 AND (kind='c' OR ob<0)").bind(uid).all();let n=0;
- for(const a of r.results){let best=null;
-  for(const k of [-1,0]){const bill=iso(y,m+k,a.bday);
-   const due=a.dmode==='date'?iso(y,m+k,a.dval||1):new Date(Date.parse(bill+'T00:00:00Z')+a.dval*864e5).toISOString().slice(0,10);
-   if(due<=today&&due>=floor&&(!best||due>best))best=due}
-  if(!best||best===a.dued)continue;
-  // Match Accounts: a positive opening value is a limit. Only posted rows count.
-  // Calculate and claim in one statement so concurrent sync and cron cannot both notify.
-  const claim=await q.prepare(`WITH bill AS MATERIALIZED (
-    SELECT MAX(0, -MIN(a.ob,0) + COALESCE(SUM(
-      CASE l.dir WHEN 'o' THEN l.amt WHEN 'i' THEN -l.amt ELSE 0 END),0)) AS outstanding
-    FROM laccts a LEFT JOIN lentries l ON l.uid=a.uid AND l.acc=a.id AND l.pend=0
-    WHERE a.uid=?1 AND a.id=?2 GROUP BY a.id
-   )
-   UPDATE laccts SET dued=?3 WHERE uid=?1 AND id=?2 AND dued IS NOT ?3
-    AND bday=?4 AND dmode=?5 AND dval=?6 AND (SELECT outstanding FROM bill)>0
-   RETURNING name,(SELECT outstanding FROM bill) AS amount`)
-   .bind(uid,a.id,best,a.bday,a.dmode,a.dval).all();
-  const bill=claim.results[0];
-  if(!bill)continue;
-  await note(env,uid,'acdue','',bill.name,bill.amount);n++}
- return n}
-
-// ledger (my own ledger) due dates: one bell notice per entry on its due date (IST); a changed due date gets a new notice
-async function ledgerDueCheck(env,q,uid){const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
- const r=await q.prepare('SELECT id,dir,amt FROM lentries WHERE uid=? AND due IS NOT NULL AND due<=? AND dued=0 LIMIT 50').bind(uid,today).all();let n=0;
- for(const e of r.results){const c=await q.prepare('UPDATE lentries SET dued=1 WHERE id=? AND dued=0').bind(e.id).run();if(!(c.meta&&c.meta.changes))continue;await note(env,uid,'ldue','',e.dir,e.amt);n++}
- return n}
+// A bill is due today or up to three days ago (IST). Work backwards from
+// each possible deadline. A 60-day offset can cross several calendar months.
+function billDeadline(a,today){
+ const start=Date.parse(today+'T00:00:00Z');
+ for(let lag=0;lag<=3;lag++){
+  const due=start-lag*864e5;
+  const fixed=a.dmode==='date',bill=new Date(due-(fixed?0:a.dval)*864e5);
+  const end=new Date(Date.UTC(bill.getUTCFullYear(),bill.getUTCMonth()+1,0)).getUTCDate();
+  if(bill.getUTCDate()===Math.min(end,fixed?(a.dval||1):a.bday))return new Date(due).toISOString().slice(0,10);
+ }
+ return null;
+}
+// Cron scans by row id and checkpoints after each completed page. A user's
+// own sync runs independently. Never let paid accounts occupy a fixed prefix.
+async function reminderPages(q,uid,key,select,handle){
+ const size=512;
+ let after=uid?0:Number((await q.prepare('SELECT v FROM meta WHERE k=?').bind(key).first())?.v||0),n=0;
+ for(let page=0;page<(uid?1:2);page++){
+  const filter=uid?' AND uid=?':'';
+  const stmt=q.prepare(select+' AND id>?'+filter+' ORDER BY id LIMIT '+size);
+  const rows=(await (uid?stmt.bind(after,uid):stmt.bind(after)).all()).results;
+  if(rows.length)n+=await handle(rows);
+  if(uid)break;
+  const next=rows.length===size?rows.at(-1).id:0;
+  if(after!==next)await q.prepare('INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').bind(key,String(next)).run();
+  if(!next)break;
+  after=next;
+ }
+ return n;
+}
+// Inside one D1 transaction insert only still-due notices, mark their exact
+// sources, and bump revisions. The temporary marker never leaves the batch.
+// A failed insert rolls the whole page back and leaves the cursor unchanged.
+async function saveReminders(env,q,items,card,today){
+ if(!items.length)return 0;
+ const tag=crypto.randomUUID()+':',ids=JSON.stringify(items);
+ const insert=card?q.prepare(`WITH bills AS (
+   SELECT a.id,a.uid,a.name,MAX(0,-MIN(a.ob,0)+COALESCE(SUM(
+    CASE l.dir WHEN 'o' THEN l.amt WHEN 'i' THEN -l.amt ELSE 0 END),0)) AS amount
+   FROM json_each(?1) i JOIN laccts a ON a.id=json_extract(i.value,'$[0]')
+   LEFT JOIN lentries l ON l.uid=a.uid AND l.acc=a.id AND l.pend=0
+   WHERE a.dued IS NOT json_extract(i.value,'$[1]') AND a.bday=json_extract(i.value,'$[2]')
+    AND a.dmode=json_extract(i.value,'$[3]') AND a.dval=json_extract(i.value,'$[4]')
+    AND (a.kind='c' OR a.ob<0) GROUP BY a.id
+  ) INSERT INTO notes(uid,kind,ph,name,amt,at,info)
+   SELECT uid,'acdue','',name,amount,?2,?3||id FROM bills WHERE amount>0
+   RETURNING id,uid,kind,name,amt`).bind(ids,Date.now(),tag):
+  q.prepare(`INSERT INTO notes(uid,kind,ph,name,amt,at,info)
+   SELECT uid,'ldue','',dir,amt,?2,?3||id FROM lentries
+   WHERE id IN (SELECT value FROM json_each(?1)) AND dued=0 AND due IS NOT NULL AND due<=?4
+   RETURNING id,uid,kind,name,amt`).bind(ids,Date.now(),tag,today);
+ // At most one page of rows has been inserted since the transaction began.
+ const matching="id IN (SELECT id FROM notes ORDER BY id DESC LIMIT 512) AND info GLOB ?1||'*'";
+ const owners='SELECT DISTINCT uid FROM notes WHERE '+matching;
+ const sources='SELECT CAST(substr(info,length(?1)+1) AS INTEGER) FROM notes WHERE '+matching;
+ const mark=card?q.prepare(`UPDATE laccts SET dued=json_extract(i.value,'$[1]') FROM json_each(?2) i
+   WHERE laccts.id=json_extract(i.value,'$[0]') AND laccts.id IN (${sources})`).bind(tag,ids):
+   q.prepare('UPDATE lentries SET dued=1 WHERE id IN ('+sources+')').bind(tag);
+ const [added,,users]=await q.batch([insert,mark,
+  q.prepare('UPDATE users SET rev=rev+1 WHERE id IN ('+owners+') RETURNING id,rev').bind(tag),
+  q.prepare(`DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,
+   ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) n FROM notes WHERE uid IN (${owners})) WHERE n>100)`).bind(tag),
+  q.prepare('UPDATE notes SET info=NULL WHERE '+matching).bind(tag)
+ ]);
+ if(added.results.length>4){
+  await queueFanout(env,{notes:added.results.map(x=>x.id),users:users.results.map(x=>x.id)});
+ }else{
+  await pingRows(env,users.results);
+  for(const x of added.results)await bg(pushNote(env,x.uid,x.kind,'',x.name,x.amt));
+ }
+ return added.results.length;
+}
+async function acctDueCheck(env,q,uid){
+ const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ return reminderPages(q,uid,'billCursor',"SELECT id,bday,dmode,dval,dued FROM laccts WHERE bday>0 AND (kind='c' OR ob<0)",rows=>{
+  const items=[];
+  for(const a of rows){
+   const best=billDeadline(a,today);
+   if(best&&best!==a.dued)items.push([a.id,best,a.bday,a.dmode,a.dval]);
+  }
+  return saveReminders(env,q,items,true,today);
+ });
+}
+async function ledgerDueCheck(env,q,uid){
+ const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ return reminderPages(q,uid,'ledgerCursor',"SELECT id FROM lentries WHERE due IS NOT NULL AND due<='"+today+"' AND dued=0",
+  rows=>saveReminders(env,q,rows.map(x=>x.id),false,today));
+}
 
 const paise=value=>Number.isSafeInteger(value)?value:NaN;
 const MIG=[
@@ -244,7 +404,7 @@ const DELTA=['CREATE TABLE IF NOT EXISTS chg(seq INTEGER PRIMARY KEY AUTOINCREME
 let DOK=false;
 let ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
  await q.prepare('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT)').run();
- for(const r of (await q.prepare('SELECT k,v FROM meta').all()).results)M[r.k]=r.v;
+ for(const r of (await q.prepare("SELECT k,v FROM meta WHERE k NOT GLOB 'khrestored:*' AND k NOT GLOB 'ps:*'").all()).results)M[r.k]=r.v;
  const mf=k=>M[k]===undefined?null:{v:M[k]};let m0=mf('mig');   // all the 'already done' flags in ONE query
  if(m0&&Number(m0.v)>Number(MIGV))throw new Error('Database schema is newer than this Worker');
  if(!m0||m0.v!==MIGV){
@@ -301,16 +461,120 @@ const KNM="COALESCE(NULLIF(kh,''),'Personal')",KPR='((a=?1 AND b=?2) OR (a=?2 AN
 const LNB="(CASE WHEN instr(note,' · ')>0 THEN substr(note,1,instr(note,' · ')-1) ELSE note END)";   // the party part of a linked Ledger note ('Party · note')
 const lf=(q,eid,amt,d,nt)=>q.prepare("UPDATE lentries SET amt=?1,d=?2,note=substr(CASE WHEN ?3<>'' THEN "+LNB+"||' · '||?3 ELSE "+LNB+" END,1,60) WHERE eid=?4 AND own=0").bind(amt,d,nt,eid);   // linked Ledger rows follow an edited Khatabook entry, unless I changed that row by hand
 const khApply=(q,x,y,f,t)=>q.prepare('UPDATE entries SET kh=?3 WHERE '+KPR+' AND '+KNM+'=?4').bind(x,y,t.toLowerCase()==='personal'?null:t,f).run();   // rename a khata for both sides
-// erase ONE khata (all its entries) for both sides, for good
-// keep a copy of a khata's entries for 15 days before they are erased (admin can restore them)
+// Preserve existing archives. The 15-day limit governs availability for restore.
+// Permanent purging requires an approved retention plan, independent of reads.
 const KBIN=15*864e5;
-const khSave=async(q,x,y,k,mx)=>{try{await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
- const lim=mx!==undefined,r=await q.prepare('SELECT * FROM entries WHERE '+KPR+' AND '+KNM+'=?3'+(lim?' AND id<=?4':'')).bind(...(lim?[x,y,k,mx]:[x,y,k])).all();
- if(r.results.length)await q.prepare('INSERT INTO khbin(a,b,k,at,n,ent) VALUES(?,?,?,?,?,?)').bind(x,y,k,Date.now(),r.results.length,JSON.stringify(r.results)).run()}catch(e){}};
-const khPurge=async(q,x,y,k)=>{await khSave(q,x,y,k);try{await q.prepare('DELETE FROM cutx WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
- try{await q.prepare('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3)').bind(x,y,k).run()}catch(e){}
- await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3').bind(x,y,k).run();
- await q.prepare('DELETE FROM khren WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND f=?3').bind(x,y,k).run()};
+const binFields={
+ entries:'id,a,b,amt,dir,note,d,st,del,kh,ereq,due',
+ lentries:'id,uid,dir,amt,cat,note,d,acc,due,dued,eid,own,pend,transfer_id',
+ cutx:'uid,eid',dues:'eid',dstage:'eid,due,s'
+};
+const binAggregate=(table,filter)=>{
+ const pairs=binFields[table].split(',').map(c=>"'"+c+"',"+c).join(',');
+ return "json((SELECT json_group_array(json_object("+pairs+")) FROM "+table+" WHERE "+filter+"))";
+};
+const binOwners=(x,y)=>`(SELECT json_group_array(json_object('id',id,'ph',ph,'cut',cut))
+ FROM (SELECT u.id,u.ph,c.cut FROM users u LEFT JOIN cuts c ON c.uid=u.id
+ AND c.ph=CASE WHEN u.ph=${x} THEN ${y} ELSE ${x} END WHERE u.ph IN (${x},${y}) ORDER BY u.id))`;
+// One D1 batch takes the snapshot and deletes that exact set. No intermediate
+// network roundtrip. A rollback, stale approval or empty selection deletes nothing.
+async function khPurge(q,u,y,k,{cut=null,request=null}={}){
+ const x=u.ph,token=crypto.randomUUID(),limited=cut!==null;
+ const eligible=limited?`EXISTS(SELECT 1 FROM cuts c JOIN users o ON c.uid=o.id
+   WHERE o.ph=?2 AND c.ph=?1 AND c.cut=?7 AND NOT EXISTS(SELECT 1 FROM parties WHERE uid=o.id AND ph=?1))`
+ :request?`EXISTS(SELECT 1 FROM khdel WHERE id=?7 AND a=?2 AND b=?1 AND k=?3)
+   AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=?6 AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1))`
+ :`NOT EXISTS(SELECT 1 FROM users WHERE ph=?2)`;
+ const where=KPR+' AND '+KNM+'=?3'+(limited?' AND id<=?7':'');
+ const saved=Object.keys(binFields).map(t=>"'"+t+"',"+binAggregate(t,
+   (t==='entries'?'id':'eid')+' IN (SELECT id FROM picked)'+(t==='lentries'?' AND own=0':'')));
+ const args=[x,y,k,Date.now(),token,u.id];if(limited||request)args.push(limited?cut:request);
+ const save=q.prepare(`WITH picked AS MATERIALIZED (SELECT id FROM entries WHERE ${where})
+  INSERT INTO khbin(a,b,k,at,n,ent)
+  SELECT ?1,?2,?3,?4,count(*),json_object('v',2,'token',?5,'owners',json(${binOwners('?1','?2')}),${saved.join(',')})
+  FROM picked HAVING count(*)>0 AND EXISTS(SELECT 1 FROM users WHERE ph=?1 AND id=?6) AND ${eligible}
+  RETURNING id`).bind(...args);
+ // The random token prevents an ignored insert from reusing a previous batch's archive.
+ const latest="SELECT ent FROM khbin WHERE id=(SELECT MAX(id) FROM khbin) AND json_extract(ent,'$.token')=?1";
+ const ids="SELECT json_extract(value,'$.id') FROM json_each(("+latest+"),'$.entries')";
+ const statements=[save];
+ for(const table of ['cutx','dues','dstage','lentries','entries']){
+  statements.push(q.prepare('DELETE FROM '+table+' WHERE '+(table==='lentries'?'own=0 AND ':'')+
+    (table==='entries'?'id':'eid')+' IN ('+ids+')').bind(token));
+ }
+ if(!limited)statements.push(q.prepare(`DELETE FROM khren WHERE ((a=?2 AND b=?3) OR (a=?3 AND b=?2))
+   AND f=?4 AND EXISTS(${latest})`).bind(token,x,y,k));
+ if(request)statements.push(q.prepare(`DELETE FROM khdel WHERE id=?2 AND EXISTS(${latest})`).bind(token,request));
+ statements.push(q.prepare(`UPDATE users SET rev=rev+1 WHERE ph IN (?2,?3) AND EXISTS(${latest}) RETURNING id,rev`).bind(token,x,y));
+ try{
+  const result=await q.batch(statements);
+  return result[0].results.length?result.at(-1).results:er('Khata or approval changed. Refresh and check both records.',409);
+ }catch(e){return er('Could not safely archive the khata. Deletion cancelled. Refresh before retrying.',409)}
+}
+
+async function binRestore(env,q,id){
+ if(!Number.isSafeInteger(id)||id<=0)return er('Choose a valid archive.');
+ const r=await q.prepare('SELECT * FROM khbin WHERE id=?').bind(id).first();
+ if(!r)return er('Archive not found.',404);
+ const key='khrestored:'+id,receipt=()=>q.prepare('SELECT 1 FROM meta WHERE k=?').bind(key).first();
+ const replay=()=>J({ok:1,n:r.n,replayed:1});
+ if(await receipt())return replay();
+ if(Date.now()-r.at>KBIN)return er('This archive is outside the 15-day restoration window.');
+ let data;
+ try{data=JSON.parse(r.ent)}catch(e){}
+ const legacy=Array.isArray(data);
+ const invalid=()=>er('The archive is incomplete or inconsistent. It has been preserved for review.',409);
+ if(legacy)data={entries:data};
+ else if(!data||data.v!==2||!Array.isArray(data.owners))return invalid();
+ const tables=legacy?['entries']:Object.keys(binFields);
+ if(tables.some(t=>!Array.isArray(data[t]))||!r.n||data.entries.length!==r.n)return invalid();
+ const ids=new Set();
+ for(const e of data.entries){
+  if(!e||!Number.isSafeInteger(e.id)||e.id<=0||ids.has(e.id)||(e.kh||'Personal')!==r.k||
+    !((e.a===r.a&&e.b===r.b)||(e.a===r.b&&e.b===r.a)))return invalid();
+  ids.add(e.id);
+ }
+ if(!legacy){
+  for(const table of tables.slice(1))for(const row of data[table]){
+   if(!row||!ids.has(row.eid)||('uid' in row&&!data.owners.some(o=>o.id===row.uid)))return invalid();
+   if(table==='lentries'&&(row.own!==0||row.transfer_id!=null))return invalid();
+  }
+ }
+ const token=crypto.randomUUID(),today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ // Guard every insert with the same receipt. A competing retry must never
+ // reassign an entry ID or attach a ledger row to a new owner or account.
+ const owners=legacy?`NOT EXISTS(SELECT 1 FROM users WHERE ph IN (h.a,h.b) AND created>h.at)`
+ :`json_extract(h.ent,'$.owners')=${binOwners('h.a','h.b')}
+   AND NOT EXISTS(SELECT 1 FROM json_each(h.ent,'$.lentries') j
+    WHERE json_extract(j.value,'$.acc')<>0 AND NOT EXISTS(
+     SELECT 1 FROM laccts WHERE id=json_extract(j.value,'$.acc') AND uid=json_extract(j.value,'$.uid')))`;
+ const claim=q.prepare(`INSERT INTO meta(k,v) SELECT ?,? FROM khbin h
+  WHERE h.id=? AND h.ent=? AND h.at>=? AND ${owners}
+  ON CONFLICT(k) DO NOTHING RETURNING k`).bind(key,token,id,r.ent,Date.now()-KBIN);
+ const won='EXISTS(SELECT 1 FROM meta WHERE k=?1 AND v=?2)';
+ const archive='(SELECT ent FROM khbin WHERE id=?3)';
+ const entries=`json_each(${archive},'${legacy?'$':'$.entries'}')`;
+ const statements=[claim];
+ for(const table of tables){
+  const columns=binFields[table],values=columns.split(',').map(c=>"json_extract(value,'$."+c+"')");
+  statements.push(q.prepare(`INSERT INTO ${table}(${columns}) SELECT ${values.join(',')}
+   FROM json_each(${archive},'${legacy?'$':'$.'+table}') WHERE ${won}`).bind(key,token,id));
+ }
+ // Do not alert users again about debts already overdue at restore time.
+ for(const [name,fields] of [['dues',''],['dstage',",json_extract(value,'$.due'),'od'"]]){
+  statements.push(q.prepare(`INSERT OR IGNORE INTO ${name}(${binFields[name]})
+   SELECT json_extract(value,'$.id')${fields} FROM ${entries}
+   WHERE ${won} AND json_extract(value,'$.due')<?4`).bind(key,token,id,today));
+ }
+ statements.push(q.prepare(`UPDATE users SET rev=rev+1 WHERE ${won} AND ph IN (?3,?4) RETURNING id,rev`).bind(key,token,r.a,r.b));
+ let res;
+ try{res=await q.batch(statements)}catch(e){return er('Restore cancelled. Check for conflicting records. The archive is preserved.',409)}
+ if(!res[0].results.length)return await receipt()?replay():er('The owner, account or archive changed. Review before restoring.',409);
+ await pingRows(env,res.at(-1).results);
+ await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);
+ const pa=await q.prepare('SELECT 1 FROM parties WHERE (uid=(SELECT id FROM users WHERE ph=?1) AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1)').bind(r.a,r.b).first();
+ return J({ok:1,n:r.n,orphan:pa?0:1,legacy:legacy?1:0});
+}
 // erase EVERYTHING between two numbers for good (used once both sides have deleted the party)
 const pairPurge=async(q,x,y)=>{try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
  try{await q.prepare('DELETE FROM cutx WHERE eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(x,y).run()}catch(e){}
@@ -339,11 +603,19 @@ async function totpStep(key,code,last){try{const now=Math.floor(Date.now()/3e4);
 const tfKey=async env=>env.TFA_KEY?crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',new TextEncoder().encode(env.TFA_KEY)),'AES-GCM',false,['encrypt','decrypt']):null;
 const tfSeal=async(env,sec)=>{const k=await tfKey(env);if(!k)return 'p:'+sec;const iv=crypto.getRandomValues(new Uint8Array(12));return 'e:'+b64u(iv)+'.'+b64u(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(sec)))};
 const tfOpen=async(env,v)=>{v=String(v||'');if(v.startsWith('p:'))return v.slice(2);if(!v.startsWith('e:'))return '';const k=await tfKey(env);if(!k)return '';try{const[i,c]=v.slice(2).split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(i)},k,unb64u(c)))}catch(e){return ''}};
-// a 2FA-off request: just tells the admin (no code, no SMS); the admin checks with the user and turns 2FA off from the panel
-const tfReq=async(q,x)=>{const now=Date.now(),tp='';await q.prepare('DELETE FROM tfreq WHERE at<?').bind(now-7*TMPMS).run();
- await q.prepare('DELETE FROM tfreq WHERE ph=? AND acc=0 AND done=0').bind(x.ph).run();   // a new click replaces the waiting one
- await q.prepare('INSERT INTO tfreq(ph,name,at,tp) VALUES(?,?,?,?)').bind(x.ph,x.name,now,tp).run();await lg(q,'user','tfa_request',x.ph);
- return{ok:1}};
+// Recovery requests authorize review only. Bind to the exact account and factor at request time.
+// Legacy requests have no binding and must be resubmitted before approval.
+const tfBinding=async x=>'v1.'+await th(JSON.stringify([x.id,x.ph,x.gsub,x.grm,x.tfs,x.pw]));
+const tfReq=async(q,x)=>{const now=Date.now(),tp=await tfBinding(x);
+ const r=await q.prepare('INSERT INTO tfreq(ph,name,at,tp) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tfreq WHERE ph=? AND tp=? AND done=0 AND at>?)').bind(x.ph,x.name,now,tp,x.ph,tp,now-TMPMS).run();
+ if(r.meta.changes)await lg(q,'user','tfa_request',x.ph);
+ return {ok:1}};
+const tfPending=async q=>(await q.prepare("SELECT id,ph phone,name,at,at+? exp,tp LIKE 'v1.%' verified FROM tfreq WHERE done=0 AND at>? ORDER BY at DESC LIMIT 100").bind(TMPMS,Date.now()-TMPMS).all()).results;
+const adminStep=async(q,env,code)=>{const cd=String(code||'').trim();
+ if(!env.ADMIN_TOTP||!/^\d{6}$/.test(cd))return false;
+ const step=await totpStep(b32d(env.ADMIN_TOTP),cd,0);if(!step)return false;
+ const r=await q.prepare("INSERT INTO meta(k,v) VALUES('admtfl',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(meta.v AS INTEGER)<CAST(excluded.v AS INTEGER)").bind(String(step)).run();
+ return !!r.meta.changes};
 
 // ---- Sign in with Google: checks the ID token (RS256 signature, issuer, audience, expiry, verified email) ----
 const GCID='915437309891-eo3lcevfvlps4iu8v7tekvtrm25h0okp.apps.googleusercontent.com';   // public web client id; env.GOOGLE_CLIENT_ID overrides it
@@ -364,7 +636,8 @@ const proof=async(env,u,b,k)=>{if(u.gonly){const g=await gVerify(env,b[k||'cred'
 const tfaGate=async(env,q,u,b)=>{const raw0=String(b.code||'').trim();if(!raw0)return{need:1};const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return{err:er('Enter the 6-digit code from Google Authenticator.')};
  const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return{err:er('Too many wrong codes. Try again after 15 minutes.',429)};
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return{err:er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}}
- await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run();return{ok:1}};
+ const r=await q.prepare('UPDATE users SET tfl=? WHERE id=? AND tfon=1 AND tfl<? AND tfs=? AND dis=0').bind(st,u.id,st,u.tfs).run();
+ return r.meta.changes?{ok:1}:{err:er('Account or code changed. Sign in again.',409)}};
 
 // at most once in 10 minutes per user per server instance; the new notice pings the app by itself
 const DUEAT=new Map();
@@ -413,31 +686,37 @@ if(p==='/ws'){const w=(await q.prepare('DELETE FROM wst WHERE h=? AND exp>? RETU
 if(req.method!=='POST')return er('Not found',404);
 const raw=await req.text();if(raw.length>262144)return er('Request too large.',413);const b=(()=>{try{return JSON.parse(raw)||{}}catch(e){return{}}})();   // raw kept so /sms still works when the SMS text breaks the JSON
 if(p==='/signup'||p==='/login')return er('Password sign in is turned off. Tap Continue with Google.',410);
-if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ik,20,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
+if(p==='/google'||p==='/google/finish'||p==='/google/recovery'){const ik='gl:'+(req.headers.get('cf-connecting-ip')||'?');if(!await rlOk(q,ik,20,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
  const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ik,WIN15);return er('Google sign in failed. Please try again.',401)}
  const out=async u=>{if(u.dis){await lg(q,'user','login_blocked',u.ph);return er('This account is disabled. Contact the admin.',403)}
-  await q.prepare('UPDATE users SET lastin=?,gonly=1 WHERE id=?').bind(Date.now(),u.id).run();const nt=await newSess(q,u.id,req);await lg(q,'user','login_google',u.ph);return J({token:nt,name:u.name,phone:u.ph})};
+  const nt=await newSess(q,u.id,req,g.sub,u.tfon,u.tfs);if(!nt)return er('Account changed. Sign in again.',409);
+  await q.prepare('UPDATE users SET lastin=?,gonly=1 WHERE id=? AND gsub=?').bind(Date.now(),u.id,g.sub).run();await lg(q,'user','login_google',u.ph);return J({token:nt,name:u.name,phone:u.ph})};
  const byG=await q.prepare('SELECT * FROM users WHERE gsub=?').bind(g.sub).first();
- if(byG){if(byG.tfon&&!byG.dis){const g2=await tfaGate(env,q,byG,b);if(g2.need)return J({tfa:1});if(g2.err)return g2.err}return out(byG)}   // already linked: Google is the sign in, plus the authenticator code when 2FA is on
+ const recovery=p==='/google/recovery',request=async x=>{
+  if(!env.ADMIN_TOTP)return er('Recovery is unavailable. Contact the administrator.',503);
+  if(x.dis||!x.tfon)return er('Recovery is unavailable for this account.',403);
+  return J(await tfReq(q,x))};
+ if(byG){if(recovery)return request(byG);if(byG.tfon&&!byG.dis){const g2=await tfaGate(env,q,byG,b);if(g2.need)return J({tfa:1});if(g2.err)return g2.err}return out(byG)}   // already linked: Google is the sign in, plus the authenticator code when 2FA is on
  if(p==='/google')return J({need:1,name:g.name,email:g.email});   // first time: the app now asks for a mobile number
  const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile number.');
  const ex=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
  if(ex){   // existing account: link Google once, but only with the account's own password (and 2FA code if on)
   if(ex.gsub)return er('This mobile is linked to a different Google account.',409);
-  const rl=!!ex.gonly&&ex.gre>Date.now();   // the admin unlinked the old Google: any Gmail may link for 30 minutes, with the registered mobile + name, no password
+  const rl=!!ex.gonly&&ex.gre>Date.now();   // New relink windows always require a specific admin-confirmed destination.
   if(rl&&String(b.name||'').trim().toLowerCase().replace(/\s+/g,' ')!==String(ex.name||'').trim().toLowerCase().replace(/\s+/g,' '))return er('Enter your name exactly as registered on this mobile.',400);
   if(rl&&ex.grm&&String(g.email||'').toLowerCase()!==String(ex.grm).toLowerCase())return er('Use the Gmail the admin verified for you.',403);
    if(rl&&await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,ex.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
-  if(ex.gonly&&!rl)return er('This mobile signs in with Google only. Ask the admin to unlink the old Google first.',409);
+  if(ex.gonly&&!rl)return er('The relink window expired. Ask the admin to verify you and renew it.',409);
   const lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
-  if(!rl){if(!b.password)return J({pw:1});   // this mobile already has an account: the app now asks for its password
+  if(!rl){if(!b.password)return recovery?er('Account proof required.',403):J({pw:1});   // this mobile already has an account: the app now asks for its password
    if(!safeEq(ex.pw,await hash(String(b.password||''),ex.salt))&&!(ex.tpw&&ex.tpx>Date.now()&&safeEq(ex.tpw,await hash(String(b.password).trim().toUpperCase(),ex.salt)))){await rlFail(q,lk,WIN15);await lg(q,'user','login_fail',ph);return er('Wrong mobile or password.',401)}}
   if(ex.dis){await lg(q,'user','login_blocked',ph);return er('This account is disabled. Contact the admin.',403)}
-  if(ex.tfon){const raw0=String(b.code||'').trim();if(!raw0)return J({tfa:1});const cd=raw0.replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
-   const tk='tfa:'+ex.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
-   const st=await totpStep(b32d(await tfOpen(env,ex.tfs)),cd,ex.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',ex.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
-   await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,ex.id).run()}
-  await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL,gonly=1,tpw=NULL,tpx=0 WHERE id=?').bind(g.sub,g.email,ex.id).run();await lg(q,'user','google_link',ph);return out(ex)}
+  if(recovery)return rl&&!ex.grm?er('Ask the admin to verify the destination first.',403):request(ex);
+  if(ex.tfon){const gate=await tfaGate(env,q,ex,b);if(gate.need)return J({tfa:1});if(gate.err)return gate.err}
+  const link=await q.prepare('UPDATE users SET gsub=?,gem=?,gre=0,grm=NULL,gonly=1,tpw=NULL,tpx=0 WHERE id=? AND dis=0 AND gsub IS NULL AND gonly=? AND grm IS ? AND gre=? AND (gonly=0 OR gre>?) AND tfon=? AND tfs IS ? AND pw IS ? AND tpw IS ?').bind(g.sub,g.email,ex.id,ex.gonly,ex.grm,ex.gre,Date.now(),ex.tfon,ex.tfs,ex.pw,ex.tpw).run();
+  if(!link.meta.changes)return er('Account changed. Sign in again.',409);
+  await lg(q,'user','google_link',ph);return out(ex)}
+ if(recovery)return er('Recovery requires an existing account.',403);
  // new account (same rules as /signup)
  const name=String(b.name||g.name||'').trim().slice(0,40),pw=String(b.password||'');
  if(!name)return er('Enter your name.');if(pw&&pw.length<6)return er('Password must be at least 6 characters.');   // the password is optional here: a Google account has none until it sets one
@@ -448,13 +727,14 @@ if(p==='/google'||p==='/google/finish'){const ik='gl:'+(req.headers.get('cf-conn
  await q.prepare('INSERT INTO users(ph,name,salt,pw,tok,created,lastin,gsub,gem,gonly) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(ph,name,salt,await hash(pw||crypto.randomUUID()+crypto.randomUUID(),salt),await th(tok),Date.now(),Date.now(),g.sub,g.email,1).run();
  await lg(q,'user','signup_google',ph);await q.prepare('INSERT INTO consents(ph,v,at) VALUES(?,?,?)').bind(ph,String(b.consent.v||'').slice(0,20),Date.now()).run();
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);
- const nu=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();return J({token:await newSess(q,nu.id,req),name,phone:ph})}
+ const nu=await q.prepare('SELECT id FROM users WHERE ph=? AND gsub=?').bind(ph,g.sub).first(),nt=nu&&await newSess(q,nu.id,req,g.sub);
+ return nt?J({token:nt,name,phone:ph}):er('Account changed. Sign in again.',409)}
 if(p==='/sms'||p==='/forgot')return er('Password reset by SMS is turned off. Sign in with Google.',410);   // forgot-password SMS-to-admin flow removed
 
 if(p==='/tfa/reset')return er('Password reset is turned off. Sign in with Google.',410);
 if(p==='/tfa/lost'){const ph=ph10(b.phone),lk='login:'+ph;if(!await rlOk(q,lk,10,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
  const x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
- if(!x||!(safeEq(x.pw,await hash(String(b.password||''),x.salt))||await findTemp(q,x.ph,b.password))){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
+ if(!x||x.gonly||x.gsub||!b.password||!(safeEq(x.pw,await hash(String(b.password||''),x.salt))||await findTemp(q,x.ph,b.password))){await rlFail(q,lk,WIN15);return er('Wrong mobile or password.',401)}
  if(x.dis)return er('This account is disabled. Contact the admin.',403);if(!x.tfon)return er('2FA is not on for this account.');
  return J(await tfReq(q,x))}
 if(p==='/app/ver'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}   // public: the admin's "update now" popup, if any
@@ -463,11 +743,14 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  if(!await rlOk(q,ak,8,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);if(!env.ADMIN_KEY)return er('Admin is not set up.',403);
  if(b.act==='login'){const al='al:'+(req.headers.get('cf-connecting-ip')||'?');if(!await throttle(q,al,8,WIN15))return er('Too many wrong attempts. Try again after 15 minutes.',429);
    if(!safeEq(b.key||'',env.ADMIN_KEY)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_key');return er('Wrong admin key.',403)}
-  if(env.ADMIN_TOTP){const cd=String(b.code||'').replace(/\D/g,''),m=await q.prepare("SELECT v FROM meta WHERE k='admtfl'").first(),st=cd.length===6?await totpStep(b32d(env.ADMIN_TOTP),cd,+(m&&m.v)||0):0;   // optional second factor: secret ADMIN_TOTP (base32)
-   if(!st){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Wrong admin code.',403)}await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('admtfl',?)").bind(String(st)).run()}
+  if(env.ADMIN_TOTP&&!await adminStep(q,env,b.code)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Wrong or reused admin code.',403)}
   await q.prepare('DELETE FROM rl WHERE k=?').bind(al).run();await lg(q,'admin','login');return J({tok:await admTok(env)})}
  if(!await admOk(env,b.tok)){await rlFail(q,ak,WIN15);return er('Admin session expired. Sign in again.',401)}
- if(b.act==='list')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(['gunlink','grenew','tfoff'].includes(b.act)){
+  if(!env.ADMIN_TOTP)return er('Configure admin two-step verification before using recovery.',503);
+  if(b.confirmed!==true)return er('Independent ownership verification is required.');
+  if(!await adminStep(q,env,b.code)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Enter a fresh admin authenticator code. Wait for the next code if already used.')}}
+ if(b.act==='list')return J({tf:await tfPending(q),reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
   if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
    if(r0.done)return er('This temporary password was already used.');if(Date.now()-r0.at>TMPMS)return er('This request expired. Ask the user to send a new one.');
@@ -478,21 +761,29 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE ph=?').bind(salt,await hash(pw,salt),r.ph).run();await q.prepare('DELETE FROM sess WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph).run();
   await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
- if(b.act==='tflist')return J({reqs:(await q.prepare('SELECT id,ph phone,name,at,acc,auto,tp code,at+? exp FROM tfreq WHERE done=0 ORDER BY at DESC LIMIT 100').bind(TMPMS).all()).results});   // acc 1 = the SMS from the user's own number matched
- if(b.act==='tfoff'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,tfon FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);if(!x.tfon)return er('2FA is already off for this user.');
-  const r=await q.prepare('SELECT id,acc FROM tfreq WHERE ph=? AND done=0 AND at>? ORDER BY id DESC').bind(ph,Date.now()-7*TMPMS).first();
-  await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(x.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(ph).run();
-  await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,r?'with request':'no request');return J({ok:1})}
+ if(b.act==='tflist')return J({reqs:await tfPending(q)});
+ if(b.act==='tfoff'){const ph=ph10(b.phone),x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
+  if(!x||!x.tfon||x.dis||!Number.isSafeInteger(b.id))return er('Active account and pending request required.',409);
+  const binding=await tfBinding(x);
+  const r=await recoveryChange(q,x,marker=>q.prepare('UPDATE users SET tok=?,tfon=0,tfs=NULL,tfl=0 WHERE id=? AND dis=0 AND tfon=1 AND tfs=? AND gsub IS ? AND grm IS ? AND pw IS ? AND EXISTS (SELECT 1 FROM tfreq WHERE id=? AND ph=? AND done=0 AND at>? AND tp=?)').bind(marker,x.id,x.tfs,x.gsub,x.grm,x.pw,b.id,ph,Date.now()-TMPMS,binding),true);
+  if(!r.meta.changes)return er('Request expired, cancelled or changed. Ask for a new request.',409);
+
+  await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,'verified request '+b.id);return J({ok:1})}
  if(b.act==='temppw'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,salt,gsub,gonly,dis FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(x.gsub||x.gonly)return er('A temporary password is only for old accounts without Gmail.');if(x.dis)return er('Enable this account first.');
   const pw=tcode(),exp=Date.now()+18e5;await q.prepare('UPDATE users SET tpw=?,tpx=? WHERE id=?').bind(await hash(pw,x.salt),exp,x.id).run();await lg(q,'admin','temp_pw',ph,'valid 30 min');return J({ok:1,pw,exp})}
- if(b.act==='gunlink'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,gsub FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
-  if(!x.gsub)return er('No Google account is linked to this user.');
-  await q.prepare('UPDATE users SET gsub=NULL,gem=NULL,gre=?,grm=?,gonly=1 WHERE id=?').bind(Date.now()+18e5,String(b.email||'').trim().toLowerCase().slice(0,120)||null,x.id).run();await killSess(q,x.id);   // signed out everywhere; for 30 minutes the user can link ANY Gmail with the registered mobile + name
-  await bump(env,'id=?',x.id);await lg(q,'admin','google_unlink',ph,'30 min relink window');return J({ok:1,relink:1})}
- if(b.act==='tfdismiss'){await q.prepare('DELETE FROM tfreq WHERE id=?').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
+ if(b.act==='gunlink'||b.act==='grenew'){const ph=ph10(b.phone),renew=b.act==='grenew',email=String(b.email||'').trim().toLowerCase();
+  if(email.length>120||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return er('Enter the verified Google email.');
+  const x=await q.prepare('SELECT id,gsub,gonly,gre,dis FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
+  if(x.dis||(renew?(x.gsub||!x.gonly||x.gre>Date.now()):!x.gsub))return er('Account cannot be relinked now. Refresh users.',409);
+  if(await q.prepare('SELECT id FROM users WHERE lower(gem)=? AND id<>?').bind(email,x.id).first())return er('This email is already linked to another account.',409);
+  const exp=Date.now()+18e5;
+  const r=await recoveryChange(q,x,marker=>q.prepare('UPDATE users SET tok=?,gsub=NULL,gem=NULL,gre=?,grm=?,gonly=1 WHERE id=? AND gsub IS ? AND gre=? AND gonly=? AND dis=0').bind(marker,exp,email,x.id,x.gsub,x.gre,x.gonly));
+  if(!r.meta.changes)return er('Account changed. Refresh users.',409);
+  await bump(env,'id=?',x.id);await lg(q,'admin',renew?'google_renew':'google_unlink',ph,'30 min restricted relink window');return J({ok:1,relink:1,exp})}
+ if(b.act==='tfdismiss'){await q.prepare('UPDATE tfreq SET done=1 WHERE id=? AND done=0').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
-  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
+  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.gre,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
   const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
  if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(on){await q.prepare('UPDATE users SET dis=1 WHERE id=?').bind(x.id).run();await killSess(q,x.id)}   // new token signs them out everywhere
@@ -503,28 +794,27 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   if(b.entries){await d('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE a=? OR b=?)',ph,ph);await d('DELETE FROM entries WHERE a=? OR b=?',ph,ph)}   // optional: other people lose these entries too
   await d('DELETE FROM sess WHERE uid=?',x.id);await d('DELETE FROM push_subs WHERE uid=?',x.id);await d('DELETE FROM parties WHERE uid=?',x.id);await d('DELETE FROM cuts WHERE uid=?',x.id);await d('DELETE FROM cutx WHERE uid=?',x.id);await d('DELETE FROM blocks WHERE uid=?',x.id);await d('DELETE FROM notes WHERE uid=?',x.id);await d('DELETE FROM resets WHERE ph=?',ph);await d('DELETE FROM tfreq WHERE ph=?',ph);await d('DELETE FROM khren WHERE a=? OR b=?',ph,ph);await d('DELETE FROM khdel WHERE a=? OR b=?',ph,ph);await d('DELETE FROM oldreq WHERE a=? OR b=?',ph,ph);await d('DELETE FROM lentries WHERE uid=?',x.id);await d('DELETE FROM laccts WHERE uid=?',x.id);await d('DELETE FROM ledgers WHERE uid=?',x.id);await d('DELETE FROM receipts WHERE uid=?',x.id);await d('DELETE FROM users WHERE id=?',x.id);
   await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',ph);await lg(q,'admin','delete_user',ph,b.entries?'entries deleted':'entries kept');return J({ok:1})}
- if(b.act==='binlist'){await q.prepare('DELETE FROM khbin WHERE at<?').bind(Date.now()-KBIN).run();
-  const r=await q.prepare('SELECT id,a,b,k,at,n,at+? exp,(SELECT name FROM users WHERE ph=khbin.a) an,(SELECT name FROM users WHERE ph=khbin.b) bn FROM khbin ORDER BY id DESC LIMIT 100').bind(KBIN).all();return J({rows:r.results})}
- if(b.act==='binrestore'){const r=await q.prepare('SELECT * FROM khbin WHERE id=?').bind(+b.id).first();if(!r)return er('Not found. It may have expired or was already restored.',404);
-  if(Date.now()-r.at>KBIN)return er('This khata was deleted more than 15 days ago and cannot be restored.');
-  let rows=[];try{rows=JSON.parse(r.ent)}catch(e){}if(!rows.length)return er('Nothing to restore.');
-  const today=new Date().toISOString().slice(0,10);let n=0;
-  for(const e of rows){const ks=Object.keys(e).filter(c=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(c)),ph=a=>a.map(()=>'?').join(',');let ok=0;
-   try{const i1=await q.prepare('INSERT OR IGNORE INTO entries('+ks.join(',')+') VALUES('+ph(ks)+')').bind(...ks.map(c=>e[c])).run();ok=i1.meta&&i1.meta.changes}catch(x){}
-   if(!ok){const k2=ks.filter(c=>c!=='id');await q.prepare('INSERT INTO entries('+k2.join(',')+') VALUES('+ph(k2)+')').bind(...k2.map(c=>e[c])).run()}   // old id already taken: save under a new id
-   n++;
-   if(e.id&&e.due&&e.due<today){try{await q.prepare('INSERT OR IGNORE INTO dues(eid) VALUES(?)').bind(e.id).run();await q.prepare("INSERT OR IGNORE INTO dstage(eid,due,s) VALUES(?,?,'od')").bind(e.id,e.due).run()}catch(x){}}}   // a past due date must not send an old notice again
-  const pa=await q.prepare('SELECT 1 FROM parties WHERE (uid=(SELECT id FROM users WHERE ph=?1) AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1)').bind(r.a,r.b).first();
-  await q.prepare('DELETE FROM khbin WHERE id=?').bind(r.id).run();await bump(env,'ph IN (?,?)',r.a,r.b);await lg(q,'admin','khata_restore',r.a,r.b+' · '+r.k);return J({ok:1,n,orphan:pa?0:1})}
+ if(b.act==='binlist'){
+  const before=Number(b.before||0);
+  if(!Number.isSafeInteger(before)||before<0)return er('Invalid archive cursor.');
+  const r=await q.prepare(`SELECT id,a,b,k,at,n,at+?1 exp,
+    (SELECT name FROM users WHERE ph=khbin.a) an,(SELECT name FROM users WHERE ph=khbin.b) bn,
+    CASE WHEN json_valid(ent) THEN json_type(ent)='array' ELSE 0 END legacy
+    FROM khbin WHERE at>=?2 AND (?3=0 OR id<?3)
+    AND NOT EXISTS(SELECT 1 FROM meta WHERE k='khrestored:'||khbin.id)
+    ORDER BY id DESC LIMIT 101`).bind(KBIN,Date.now()-KBIN,before).all();
+  return J({rows:r.results.slice(0,100),next:r.results.length>100?r.results[99].id:0})}
+ if(b.act==='binrestore')return binRestore(env,q,+b.id);
  if(b.act==='fuget'){const r=await q.prepare("SELECT v FROM meta WHERE k='fu'").first();let fu=null;try{fu=r&&JSON.parse(r.v)}catch(e){}return J({fu:fu||null})}
  if(b.act==='fuclear'){await q.prepare("DELETE FROM meta WHERE k='fu'").run();await lg(q,'admin','fu_clear');return J({ok:1})}
  if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0,mn=String(b.min||'').trim(),mv=/^\d+(\.\d+)*$/.test(mn)&&mn.length<=20?mn:'';   // min = target BUILD; users on it or newer stop getting the popup by themselves
   await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('fu',?)").bind(JSON.stringify({id:Date.now(),msg:t,force:fo,min:mv||null})).run();
-  await bg(pushSend(env,'uid IN (SELECT id FROM users WHERE dis=0)',[],{title:'Bright Khata',body:'A new update is ready. Open the app to update.'}));await lg(q,'admin','fu_set',null,(fo?'force: ':'')+t.slice(0,60));return J({ok:1})}
+  await queueFanout(env,{msg:{title:'Bright Khata',body:'A new update is ready. Open the app to update.'}});await lg(q,'admin','fu_set',null,(fo?'force: ':'')+t.slice(0,60));return J({ok:1})}
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   const r=await q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()).run();
   await q.prepare('DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) r FROM notes) WHERE r>100)').run();
-  await bump(env,'dis=0');await bg(pushSend(env,'uid IN (SELECT id FROM users WHERE dis=0)',[],{title:'Bright Khata',body:t}));await lg(q,'admin','notice',null,t.slice(0,80));return J({ok:1,sent:r.meta&&r.meta.changes||0})}
+  await q.prepare('UPDATE users SET rev=rev+1 WHERE dis=0').run();
+  await queueFanout(env,{msg:{title:'Bright Khata',body:t},pingAll:true});await lg(q,'admin','notice',null,t.slice(0,80));return J({ok:1,sent:r.meta&&r.meta.changes||0})}
  if(b.act==='export'){if(!await throttle(q,'admexp',6,36e5))return er('Too many exports. Try again in an hour.',429);const m={users:'SELECT id,ph,name,upi,dis,created,lastin FROM users ORDER BY id',parties:'SELECT p.id,p.uid,u.ph owner,p.ph,p.n FROM parties p LEFT JOIN users u ON u.id=p.uid ORDER BY p.id',entries:'SELECT * FROM entries ORDER BY id'}[b.what];if(!m)return er('Unknown export.');
   const r=await q.prepare(m+' LIMIT 100000').all();await lg(q,'admin','export',null,b.what);return J({rows:r.results})}
  if(b.act==='logs'){const w=b.who==='user'?'user':'admin',ph=ph10(b.phone),off=Math.max(0,+b.off||0);
@@ -532,8 +822,8 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  return er('Unknown action.')}
 // the push worker reports a replaced subscription while the app is closed; the old address + its secret prove it is the same device. Only updates, never adds.
 if(p==='/push/swap'){const k=b.sub&&b.sub.keys||{},ep=String(b.sub&&b.sub.endpoint||''),old=String(b.old||''),au=String(b.auth||'');if(!old||!au||!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
- const row=await q.prepare('SELECT id FROM push_subs WHERE ep=? AND a=?').bind(old,au).first();if(!row)return er('Not found.',404);
- await q.prepare('DELETE FROM push_subs WHERE ep=? AND id<>?').bind(ep,row.id).run();await q.prepare('UPDATE push_subs SET ep=?,p=?,a=?,at=? WHERE id=?').bind(ep,String(k.p256dh),String(k.auth),Date.now(),row.id).run();return J({ok:1})}
+ const r=await q.prepare('UPDATE OR IGNORE push_subs SET ep=?,p=?,a=?,at=? WHERE ep=? AND a=?').bind(ep,String(k.p256dh),String(k.auth),Date.now(),old,au).run();
+ return r.meta.changes?J({ok:1}):er('Subscription changed. Open the app to refresh.',409)}
 const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t);
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
@@ -550,14 +840,19 @@ if(op){
 
 
 if(p==='/ws/ticket'){const t2=newTok(),R=await q.batch([thrStmt(q,'wst:'+u.id,300,36e5),q.prepare('DELETE FROM wst WHERE exp<?').bind(Date.now()),q.prepare('INSERT INTO wst(h,uid,exp) VALUES(?,?,?)').bind(await th(t2),u.id,Date.now()+6e4)]);if(!thrOk(R[0],300))return er('Too many connections. Try again later.',429);return J({t:t2})}
-if(p==='/logout'){await q.prepare('DELETE FROM sess WHERE h=?').bind(u._h).run();return J({ok:1})}
+if(p==='/logout'){await q.batch([q.prepare('DELETE FROM sess WHERE h=?').bind(u._h),
+ q.prepare("DELETE FROM push_subs WHERE uid=? AND EXISTS(SELECT 1 FROM meta WHERE k='ps:'||push_subs.id AND v=?)").bind(u.id,u._h)]);return J({ok:1})}
 if(p==='/logout/all'){await killSess(q,u.id);return J({ok:1})}
 if(p==='/push/key')return J({key:env.VAPID_PUBLIC||''});
 if(p==='/push/sub'){if(!await throttle(q,'ps:'+u.id,20,36e5))return er('Too many requests. Try again in a while.',429);const sb=b.sub||{},k=sb.keys||{},ep=String(sb.endpoint||'');if(!PUSHOK.test(ep)||ep.length>1000||!k.p256dh||!k.auth)return er('Bad subscription.');
- await q.prepare('INSERT INTO push_subs(uid,ep,p,a,at) VALUES(?,?,?,?,?) ON CONFLICT(ep) DO UPDATE SET uid=excluded.uid,p=excluded.p,a=excluded.a,at=excluded.at').bind(u.id,ep,String(k.p256dh),String(k.auth),Date.now()).run();
- await q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY at DESC LIMIT 5)').bind(u.id).run();return J({ok:1})}
+ const [registered]=await q.batch([
+  q.prepare(`INSERT INTO push_subs(uid,ep,p,a,at) SELECT uid,?,?,?,? FROM sess WHERE uid=? AND h=?
+    ON CONFLICT(ep) DO UPDATE SET uid=excluded.uid,p=excluded.p,a=excluded.a,at=excluded.at RETURNING id`).bind(ep,String(k.p256dh),String(k.auth),Date.now(),u.id,u._h),
+  q.prepare("INSERT OR REPLACE INTO meta(k,v) SELECT 'ps:'||id,?1 FROM push_subs WHERE uid=?2 AND ep=?3 AND EXISTS(SELECT 1 FROM sess WHERE h=?1 AND uid=?2)").bind(u._h,u.id,ep),
+  q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY at DESC,id DESC LIMIT 5)').bind(u.id)]);
+ return registered.results.length?J({ok:1}):er('Please sign in again.',401)}
 if(p==='/push/unsub'){await q.prepare('DELETE FROM push_subs WHERE ep=? AND uid=?').bind(String(b.endpoint||''),u.id).run();return J({ok:1})}
-if(p==='/push/test'){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return er('Push is not set up on the server yet.',503);const n=await pushSend(env,'uid=?',[u.id],{title:'Bright Khata',body:'Push alerts are working on this device.'});return n?J({ok:1,sent:n}):er('No device could be reached. Turn push alerts off and on again.',409)}
+if(p==='/push/test'){if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE)return er('Push is not set up on the server yet.',503);const n=await pushSend(env,b.endpoint?'uid=? AND ep=?':'uid=?',b.endpoint?[u.id,String(b.endpoint)]:[u.id],{title:'Bright Khata',body:'Push alerts are working on this device.'});return n?J({ok:1,sent:n}):er('No device could be reached. Turn push alerts off and on again.',409)}
 if(p==='/lookup'){if(!await throttle(q,'lk:'+u.id,60,36e5))return er('Too many lookups. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10)return er('Enter a 10-digit mobile.');if(ph===u.ph)return er('That is your own number.');
  const x=await q.prepare('SELECT name FROM users WHERE ph=?').bind(ph).first();return J(x?{found:1,name:x.name}:{found:0})} // signed-in users only; returns the name, nothing else
 
@@ -566,19 +861,22 @@ if(p==='/account/delete'){const dk='del:'+u.ph;if(!await rlOk(q,dk,5,WIN15))retu
  await bump(env,'id IN (SELECT uid FROM parties WHERE ph=?)',u.ph);   // other sides' screens refresh
  await d('DELETE FROM sess WHERE uid=?',u.id);await d('DELETE FROM push_subs WHERE uid=?',u.id);await d('DELETE FROM parties WHERE uid=?',u.id);await d('DELETE FROM cuts WHERE uid=?',u.id);await d('DELETE FROM cutx WHERE uid=?',u.id);await d('DELETE FROM blocks WHERE uid=?',u.id);await d('DELETE FROM notes WHERE uid=?',u.id);await d('DELETE FROM resets WHERE ph=?',u.ph);await d('DELETE FROM tfreq WHERE ph=?',u.ph);await d('DELETE FROM lentries WHERE uid=?',u.id);await d('DELETE FROM laccts WHERE uid=?',u.id);await d('DELETE FROM ledgers WHERE uid=?',u.id);await d('DELETE FROM receipts WHERE uid=?',u.id);await d('DELETE FROM users WHERE id=?',u.id);   // shared entries stay with the other person
  await lg(q,'user','delete_account',u.ph);return J({ok:1})}
-if(p==='/tfa/setup'){if(u.tfon)return er('2FA is already on. To turn it off, ask the admin.');
- const sec=b32e(crypto.getRandomValues(new Uint8Array(20)));await q.prepare('UPDATE users SET tfs=?,tfon=0,tfl=0 WHERE id=?').bind(await tfSeal(env,sec),u.id).run();   // waits here until the first code is confirmed
+if(p==='/tfa/setup'){if(u.tfon)return er('2FA is already on.');if(!env.TFA_KEY)return er('Secure setup unavailable. Contact the administrator.',503);
+ const sec=b32e(crypto.getRandomValues(new Uint8Array(20)));if(!(await q.prepare('UPDATE users SET tfs=?,tfl=0 WHERE id=? AND tfon=0 AND dis=0 AND tfs IS ?').bind(await tfSeal(env,sec),u.id,u.tfs).run()).meta.changes)return er('Setup changed. Start again.',409);   // waits here until the first code is confirmed
  return J({secret:sec,uri:'otpauth://totp/'+encodeURIComponent('Bright Khata')+':'+u.ph+'?secret='+sec+'&issuer='+encodeURIComponent('Bright Khata')+'&algorithm=SHA1&digits=6&period=30'})}
 if(p==='/tfa/enable'){if(u.tfon)return er('2FA is already on.');if(!u.tfs)return er('Start the 2FA setup again.');
  const ek='tfe:'+u.ph;if(!await rlOk(q,ek,5,WIN15))return er('Too many wrong tries. Try again after 15 minutes.',429);
  if(!await proof(env,u,b)){await rlFail(q,ek,WIN15);return er(u.gonly?GFAIL:'Password is wrong.',400)}
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),String(b.code||'').replace(/\D/g,''),0);if(!st){await rlFail(q,ek,WIN15);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
- await q.prepare('UPDATE users SET tfon=1,tfl=? WHERE id=?').bind(st,u.id).run();await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user','tfa_on',u.ph);return J({ok:1})}
-if(p==='/tfa/ask'){if(!u.tfon)return er('2FA is not on.');return J(await tfReq(q,u))}
+ if(!(await q.prepare('UPDATE users SET tfon=1,tfl=? WHERE id=? AND dis=0 AND tfon=0 AND tfs=? AND gsub IS ? AND pw IS ?').bind(st,u.id,u.tfs,u.gsub,u.pw).run()).meta.changes)return er('Setup changed. Start again.',409);await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user','tfa_on',u.ph);return J({ok:1})}
+if(p==='/tfa/ask'){if(!u.tfon)return er('2FA is not on.');
+ const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many attempts. Try again after 15 minutes.',429);
+ if(!await proof(env,u,b)){await rlFail(q,tk,WIN15);return er('Confirm your account first.',403)}
+ return J(await tfReq(q,u))}
 if(p==='/tfa/off'){if(!u.tfon)return er('2FA is not on.');const cd=String(b.code||'').replace(/\D/g,'');if(cd.length!==6)return er('Type the 6-digit code from Google Authenticator.',400);   // the user turns 2FA off themselves with a current code, no admin
  const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);   // same counter as sign in
  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return er('That code is not right. Type the current 6-digit code from Google Authenticator.',400)}
- await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=?').bind(u.id).run();await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(u.ph).run();await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user','tfa_off_self',u.ph);return J({ok:1})}
+ if(!(await q.prepare('UPDATE users SET tfon=0,tfs=NULL,tfl=0 WHERE id=? AND dis=0 AND tfon=1 AND tfs=? AND tfl<?').bind(u.id,u.tfs,st).run()).meta.changes)return er('Code or account changed. Try again.',409);await q.prepare('UPDATE tfreq SET done=1 WHERE ph=?').bind(u.ph).run();await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user','tfa_off_self',u.ph);return J({ok:1})}
 if(p==='/profile'){const name=String(b.name||'').trim().slice(0,40),upi=String(b.upi||'').trim().toLowerCase().slice(0,64);
  if(!name)return er('Enter your name.');if(upi&&!UPI.test(upi))return er('Enter a valid UPI ID like name@bank.');
  await q.prepare('UPDATE users SET name=?,upi=? WHERE id=?').bind(name,upi||null,u.id).run();
@@ -589,11 +887,10 @@ if(p==='/google/change'){const ck='gch:'+u.ph;if(!await rlOk(q,ck,8,WIN15))retur
  const g=await gVerify(env,b.cred);if(!g){await rlFail(q,ck,WIN15);return er('Google sign in failed. Please try again.',401)}
  if(u.gsub===g.sub)return er('This Google account is already linked to your account.',409);
  if(await q.prepare('SELECT 1 FROM users WHERE gsub=? AND id<>?').bind(g.sub,u.id).first())return er('This Google account is already linked to another Bright Khata account.',409);
- if(u.tfon){const cd=String(b.code||'').replace(/\D/g,'');if(cd.length!==6)return er('Enter the 6-digit code from Google Authenticator.');
-  const tk='tfa:'+u.ph;if(!await rlOk(q,tk,5,WIN15))return er('Too many wrong codes. Try again after 15 minutes.',429);
-  const st=await totpStep(b32d(await tfOpen(env,u.tfs)),cd,u.tfl);if(!st){await rlFail(q,tk,WIN15);await lg(q,'user','tfa_fail',u.ph);return er('Wrong code. Open Google Authenticator and type the current 6-digit code.',401)}
-  await q.prepare('UPDATE users SET tfl=? WHERE id=?').bind(st,u.id).run()}
- await q.prepare('UPDATE users SET gsub=?,gem=? WHERE id=?').bind(g.sub,g.email,u.id).run();await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user',u.gsub?'google_change':'google_link',u.ph,g.email);return J({ok:1,email:g.email})}
+ if(u.tfon){const gate=await tfaGate(env,q,u,b);if(gate.need)return er('Enter the 6-digit code from Google Authenticator.');if(gate.err)return gate.err}
+ const r=await q.prepare('UPDATE users SET gsub=?,gem=?,gonly=1,gre=0,grm=NULL WHERE id=? AND gsub IS ? AND dis=0 AND tfon=? AND tfs IS ? AND pw IS ?').bind(g.sub,g.email,u.id,u.gsub,u.tfon,u.tfs,u.pw).run();
+ if(!r.meta.changes)return er('Account changed. Try again.',409);
+ await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user',u.gsub?'google_change':'google_link',u.ph,g.email);return J({ok:1,email:g.email})}
 if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allowed.',403);if(nw.length<6)return er('New password must be at least 6 characters.');
  const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
 if(p==='/password')return er('Passwords are turned off. Sign in with Google.',410);
@@ -648,13 +945,7 @@ if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
  await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
 
-if(p==='/pay/request'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
- const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,l.ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
- const bl=(await q.prepare(BALQ).bind(u.ph,l.ph).first()).b;if(bl<=0)return er('Nothing to collect. This party does not owe you.');
- const last=await q.prepare("SELECT at FROM notes WHERE uid=? AND kind='pay' AND ph=? ORDER BY id DESC LIMIT 1").bind(o.id,u.ph).first();
- if(last&&Date.now()-last.at<36e5)return er('Request already sent. You can send it again after 1 hour.');
- await note(env,o.id,'pay',u.ph,u.name,bl);await lg(q,'user','pay_request',u.ph,l.ph);return J({ok:1})}
+if(p==='/pay/request')return requestPayment(env,u,b);
 
 if(p==='/note'){if(b.act==='read')await q.prepare(b.id?'UPDATE notes SET seen=1 WHERE uid=? AND id=?':'UPDATE notes SET seen=1 WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();
  else if(b.act==='clear')await q.prepare(b.id?'DELETE FROM notes WHERE uid=? AND id=?':'DELETE FROM notes WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();else return er('Unknown action.');
@@ -692,15 +983,16 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=paise(b.amt);if(!(amt>0&&amt
     note=CASE WHEN id=?3 THEN ?4 ELSE note END,
     acc=CASE WHEN id=?3 THEN ?5 ELSE acc END,
     due=CASE WHEN id=?3 THEN ?6 ELSE due END,
-    dued=CASE WHEN id=?3 THEN 0 ELSE dued END
+    dued=CASE WHEN id=?3 AND due IS NOT ?6 THEN 0 ELSE dued END
     WHERE uid=?7 AND transfer_id=?8 AND EXISTS
     (SELECT 1 FROM lentries a JOIN lentries z ON a.uid=z.uid AND a.transfer_id=z.transfer_id
      WHERE a.uid=?7 AND a.transfer_id=?8 AND a.id=?3 AND a.dir=?9 AND z.dir<>a.dir AND z.acc<>?5
+       AND (?5=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?7 AND id=?5))
        AND (z.due IS NULL OR z.due='' OR z.due>=?2)) RETURNING id`)
     .bind(amt,d,+b.id,note,acc,due,u.id,b.transfer_id,dir).all();
   if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
  }
- else{const r=await q.prepare(`UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=0,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'`).bind(dir,amt,cat,note,d,acc,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ else{const r=await q.prepare(`UPDATE lentries SET dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'`).bind(dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
@@ -708,20 +1000,44 @@ if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return e
  if(fa===ta)return er('Pick two different accounts.');
  for(const a of[fa,ta])if(a&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(a,u.id).first()))return er('This account was removed. Pick another.');
  if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=19999)return er('Your ledger is full.');
- const transfer=crypto.randomUUID(),ins=q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id) VALUES(?,?,?,?,?,?,?,NULL,?)');
- return createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,'Transfer',n1,d,fa,transfer),ins.bind(u.id,'i',amt,'Transfer',n2,d,ta,transfer)])}
+ // Recheck inside the batch. A concurrent removal must roll back both legs and the receipt.
+ const transfer=crypto.randomUUID(),ins=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id)
+  VALUES(?1,?2,?3,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
+ try{return await createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,n1,d,fa,transfer),ins.bind(u.id,'i',amt,n2,d,ta,transfer)])}
+ catch(error){
+  if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh before transferring.',409);
+  throw error
+ }}
 if(p==='/ledger/acc'){
- if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
-  await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
+ if(b.act==='del'){
+  const id=Number(b.id);
+  if(!Number.isSafeInteger(id)||id<=0)return er('Account not found.');
+  // Never collapse linked or legacy transfers into Cash. Both statements use the same
+  // predicate in a single transaction, so rejection leaves all ordinary rows untouched too.
+  const safe=`EXISTS(SELECT 1 FROM laccts WHERE id=?2 AND uid=?1)
+    AND NOT EXISTS(SELECT 1 FROM lentries WHERE uid=?1 AND acc=?2
+      AND (transfer_id IS NOT NULL OR cat='Transfer'))`;
+  const [,removed]=await q.batch([
+   q.prepare(`UPDATE lentries SET acc=0 WHERE uid=?1 AND acc=?2 AND ${safe}`).bind(u.id,id),
+   q.prepare(`DELETE FROM laccts WHERE uid=?1 AND id=?2 AND ${safe} RETURNING id`).bind(u.id,id)]);
+  if(!removed.results.length)return er('Account unavailable or contains transfer history. Accounts with transfers must be kept.',409);
+  await bump(env,'id=?',u.id);return J({ok:1})}
  if(b.act==='default'||b.act==='undefault'){const id=Math.floor(+b.id),on=b.act==='default';
   if(on&&!(id>0&&await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(id,u.id).first()))return er('Account not found.');
   const ss=[q.prepare('UPDATE laccts SET isdef=0 WHERE uid=? AND isdef=1').bind(u.id)];if(on)ss.push(q.prepare('UPDATE laccts SET isdef=1 WHERE id=? AND uid=?').bind(id,u.id));
   await q.batch(ss);await bump(env,'id=?',u.id);return J({ok:1})}   // one default account per person; none = Cash
- const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':b.kind==='l'?'l':'b',ob=paise(b.amt),bday=kind==='b'?0:Math.min(31,Math.max(0,Math.floor(+b.bday||0))),dmode=b.dmode==='date'?'date':'days',dval=b.dmode==='date'?Math.min(31,Math.max(0,Math.floor(+b.dval||0))):Math.min(60,Math.max(0,Math.floor(+b.dval||0)));
+ const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':b.kind==='l'?'l':'b',ob=paise(b.amt);
+ // Reject malformed and out-of-range values before storing the billing schedule.
+ const dayNumber=v=>Number.isInteger(v)?v:typeof v==='string'&&/^\d{1,2}$/.test(v)?Number(v):NaN;
+ const bday=kind==='b'?0:dayNumber(b.bday??0),dmode=b.dmode==='date'?'date':'days';
+ const dval=bday?dayNumber(b.dval):0;
+ if(!Number.isInteger(bday)||bday<0||bday>31||
+    (bday&&(b.dmode!=null&&!['days','date'].includes(b.dmode)||
+     !Number.isInteger(dval)||dval<(dmode==='date'?1:0)||dval>(dmode==='date'?31:60))))return er('Enter a valid billing schedule.');
  if(!name)return er('Enter a name for this account.');if(!Number.isFinite(ob)||Math.abs(ob)>=1e11)return er('Enter a valid amount.');
  if(b.act==='add'){if((await q.prepare('SELECT COUNT(*) n FROM laccts WHERE uid=?').bind(u.id).first()).n>=20)return er('You can add up to 20 accounts.');
   await q.prepare('INSERT INTO laccts(uid,name,kind,ob,bday,dmode,dval) VALUES(?,?,?,?,?,?,?)').bind(u.id,name,kind,ob,bday,dmode,dval).run()}
- else if(b.act==='edit'){const r=await q.prepare('UPDATE laccts SET name=?,kind=?,ob=?,bday=?,dmode=?,dval=?,dued=NULL WHERE id=? AND uid=?').bind(name,kind,ob,bday,dmode,dval,Math.floor(+b.id),u.id).run();if(!(r.meta&&r.meta.changes))return er('Account not found.')}
+ else if(b.act==='edit'){const r=await q.prepare('UPDATE laccts SET name=?,kind=?,ob=?,bday=?,dmode=?,dval=? WHERE id=? AND uid=?').bind(name,kind,ob,bday,dmode,dval,Math.floor(+b.id),u.id).run();if(!(r.meta&&r.meta.changes))return er('Account not found.')}
  else return er('Unknown action.');
  await bump(env,'id=?',u.id);return J({ok:1})}
 
@@ -747,10 +1063,10 @@ if(p==='/khata/delete'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too 
  if(!ex.includes(k))return er('Khata not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();
  const oc=o?await q.prepare('SELECT c.cut FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=?1 AND c.ph=?2 AND NOT EXISTS(SELECT 1 FROM parties z WHERE z.uid=y.id AND z.ph=?2)').bind(ph,u.ph).first():null;
-if(oc){await khSave(q,u.ph,ph,k,oc.cut);try{await q.prepare('DELETE FROM dues WHERE eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
- try{await q.prepare('DELETE FROM lentries WHERE own=0 AND eid IN (SELECT id FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4)').bind(u.ph,ph,k,oc.cut).run()}catch(e){}
- await q.prepare('DELETE FROM entries WHERE '+KPR+' AND '+KNM+'=?3 AND id<=?4').bind(u.ph,ph,k,oc.cut).run();await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}
-if(!o){await khPurge(q,u.ph,ph,k);await lg(q,'user','khata_delete',u.ph,ph);await bump(env,'ph IN (?,?)',u.ph,ph);return J({ok:1,direct:1})}   // nobody on the other side to ask
+ if(oc||!o){
+  const result=await khPurge(q,u,ph,k,oc?{cut:oc.cut}:{});
+  if(result instanceof Response)return result;
+  await pingRows(env,result);await lg(q,'user','khata_delete',u.ph,ph);return J({ok:1,direct:1})}
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
  await q.prepare('DELETE FROM khdel WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND k=?3').bind(u.ph,ph,k).run();   // a new request replaces the waiting one
  await q.prepare('INSERT INTO khdel(a,b,k,at) VALUES(?,?,?,?)').bind(u.ph,ph,k,Date.now()).run();await bg((async()=>{await pushSend(env,'uid=?',[o.id],{title:'Bright Khata',body:(await pName(env,o.id,u.ph,u.name))+' wants to delete khata “'+k+'”.'})})());
@@ -761,10 +1077,14 @@ if(p==='/khata/delete/act'){const r=await q.prepare('SELECT * FROM khdel WHERE i
  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (ph=?3 AND uid=(SELECT id FROM users WHERE ph=?2))').bind(u.id,oth,u.ph).first())return er('This party is blocked. Unblock to continue.');
  if(b.act==='cancel'&&mine){await drop()}
  else if((b.act==='accept'||b.act==='reject')&&!mine){
-  if(b.act==='accept')await khPurge(q,u.ph,oth,r.k);
-  await drop();const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.a).first();if(o)await note(env,o.id,b.act==='accept'?'kdok':'kdno',u.ph,u.name,0,JSON.stringify({k:r.k}))}
+  if(b.act==='accept'){
+   const result=await khPurge(q,u,oth,r.k,{request:r.id});
+   if(result instanceof Response)return result;
+   await pingRows(env,result);
+  }else await drop();
+  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.a).first();if(o)await note(env,o.id,b.act==='accept'?'kdok':'kdno',u.ph,u.name,0,JSON.stringify({k:r.k}))}
  else return er('That action is not allowed.');
- await lg(q,'user','khata_delete_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
+ await lg(q,'user','khata_delete_'+b.act,u.ph,oth);if(b.act!=='accept')await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
 if(p==='/old/share'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too many requests. Try again in a while.',429);const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
  const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so there is nobody to share with.');
@@ -807,7 +1127,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   DOK?P('SELECT COALESCE(MAX(seq),0) m FROM chg').bind():S1(),
   dl?P('SELECT eid FROM chg WHERE (a=?1 OR b=?1) AND seq>?2').bind(u.ph,cs):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ return J({scopedPay:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
@@ -895,8 +1215,11 @@ return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){await init(env.DB,env);try{await dueCheck(env,env.DB,null)}catch(e){}
  // card bill + Ledger reminders also go out with the app closed (each one is marked done once, so no repeats)
- try{const us=await env.DB.prepare("SELECT DISTINCT uid FROM laccts WHERE bday>0 AND (kind='c' OR ob<0) LIMIT 500").all();for(const x of us.results){try{await acctDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}
- try{const today=new Date(Date.now()+19800000).toISOString().slice(0,10),us=await env.DB.prepare('SELECT DISTINCT uid FROM lentries WHERE due IS NOT NULL AND due<=? AND dued=0 LIMIT 500').bind(today).all();for(const x of us.results){try{await ledgerDueCheck(env,env.DB,x.uid)}catch(e){}}}catch(e){}},
+ // Forget detached non-secret registration-to-session hashes after logout or expiry.
+ await env.DB.prepare("DELETE FROM meta WHERE k GLOB 'ps:*' AND NOT EXISTS (SELECT 1 FROM push_subs WHERE id=CAST(substr(meta.k,4) AS INTEGER))").run();
+ for(const run of [acctDueCheck,ledgerDueCheck]){
+  try{await run(env,env.DB,null)}catch(e){console.error('Scheduled reminder batch failed',run.name)}
+ }},
 async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,ctx)}catch(e){console.error('worker error',req.method,new URL(req.url).pathname,e&&e.stack||e);res=new Response(JSON.stringify({error:'Server error. Please try again in a moment.'}),{status:500,headers:H})}if(res.status===101)return res;res.headers.set('server-timing','worker;dur='+(Date.now()-t0));
  const al=String(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);if(!al.length)return res;
  const o=req.headers.get('origin')||'',h=new Headers(res.headers);if(al.includes(o))h.set('access-control-allow-origin',o);else h.delete('access-control-allow-origin');h.set('vary','Origin');
@@ -906,12 +1229,27 @@ async fetch(req,env,ctx){const t0=Date.now();let res;try{res=await main(req,env,
 export class Hub{constructor(s,env){this.s=s;this.env=env;try{s.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping','pong'))}catch(e){}}   // keep-alive pings are answered without waking the Hub
 async fetch(r){if(r.headers.get('Upgrade')==='websocket'){const[c,s]=Object.values(new WebSocketPair());this.s.acceptWebSocket(s);return new Response(null,{status:101,webSocket:c})}
  const U=new URL(r.url);
+ if(U.pathname==='/fanout'){
+  const job=await r.json();
+  await this.s.storage.put('fanout',job);
+  await this.arm(Date.now()+100);
+  return new Response('ok');
+ }
  if(U.pathname==='/retry'){const at=Date.now()+RETRY[0];for(const x of await r.json())await this.s.storage.put('r:'+crypto.randomUUID(),{...x,n:0,at});await this.arm(at);return new Response('ok')}
  let e=null;try{e=JSON.parse(U.searchParams.get('e')||'null')}catch(x){}
  const m=JSON.stringify(e?{r:+U.searchParams.get('r'),e}:{r:+U.searchParams.get('r')});this.s.getWebSockets().forEach(w=>{try{w.send(m)}catch(e){}});return new Response('ok')}
 async arm(at){const c=await this.s.storage.getAlarm();if(c===null||at<c)await this.s.storage.setAlarm(at)}
-async alarm(){const all=[...await this.s.storage.list({prefix:'r:'})].sort((a,b)=>a[1].at-b[1].at),due=all.filter(x=>x[1].at<=Date.now()).slice(0,15);   // small batches stay inside Worker limits
- for(const[k,v]of due){let x='retry';try{const s=await this.env.DB.prepare('SELECT id,ep,p,a FROM push_subs WHERE id=?').bind(v.sid).first();x=s?await pushOne(this.env,s,v.msg):'drop'}catch(e){}
+async alarm(){
+ const job=await this.s.storage.get('fanout');
+ if(job){
+  if(await fanoutPage(this.env,job)){
+   await this.s.storage.put('fanout',job);
+   await this.s.storage.setAlarm(Date.now()+250);
+  }else await this.s.storage.delete('fanout');
+  return;
+ }
+ const all=[...await this.s.storage.list({prefix:'r:'})].sort((a,b)=>a[1].at-b[1].at),due=all.filter(x=>x[1].at<=Date.now()).slice(0,15);   // small batches stay inside Worker limits
+ for(const[k,v]of due){let x='retry';try{const s=v.uid&&v.registered&&(await devices(this.env.DB,'id=? AND uid=? AND at=?',[v.sid,v.uid,v.registered],1))[0];x=s?await pushOne(this.env,s,v.msg):'drop'}catch(e){}
   if(x!=='retry'||v.n+1>=RETRY.length)await this.s.storage.delete(k);else await this.s.storage.put(k,{...v,n:v.n+1,at:Date.now()+RETRY[v.n+1]})}
  const rest=[...(await this.s.storage.list({prefix:'r:'})).values()];if(rest.length)await this.arm(Math.max(Date.now()+1000,Math.min(...rest.map(v=>v.at))))}
 webSocketMessage(w,m){if(m==='ping')w.send('pong')}

@@ -63,6 +63,7 @@ const digest=s=>createHash('sha256').update(s).digest('hex');
    return {samples,html:output.join('\n')};
   });
   await page.close();
+  for(const [view,ms] of Object.entries(result.samples))assert(ms<2000,view+' median exceeded two seconds');
   console.log(path,result.samples,'median ms');
   return digest(result.html);
  }
