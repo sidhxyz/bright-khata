@@ -62,3 +62,23 @@ list markup, test both empty and populated states and compare with a full render
 After HTML or version changes, run `python3 make_csp.py` and commit the generated
 `_headers` with the HTML. See [deployment and staging checks](DEPLOY.md).
 The checks workflow has read-only repository access and does not deploy the app.
+
+### Release checks and compatibility paths
+
+Run `node tests/shell.cjs` with Node 24 for synthetic lookup failures,
+network diagnostics, update prompts and offline shell checks. For each
+client release, increment `BUILD` manually and regenerate `_headers` together.
+The repository-root `bump-version.yml` is an inactive example. It never
+commits changes. Follow the [release and recovery checklist](DEPLOY.md).
+
+The current sign-in flow uses Google. Legacy password sign-up, sign-in,
+SMS password reset and ordinary password-change endpoints are retired.
+Their older forms and handlers are retained for compatibility review.
+A second-factor recovery request is separate from SMS password reset.
+Do not use the legacy paths as evidence of active recovery support.
+
+In `index.html`, the historical `filterSheet` and `loSheet` helpers and
+the hidden `#upd` banner are not the current action targets. The ledger
+filter opens `lfSheet`, Cash opens `accSheet(0)` and application updates
+use the `#fup` dialog. Preserve old handlers until compatibility with
+cached clients and active menu paths has been reviewed.
