@@ -221,6 +221,7 @@ const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary neg
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
 function endSession(deleted=false,external=false){
  const prior=A;
+ resetReads(deleted);priorReads=[];
  A=null;
  if(!external){
   try{
@@ -305,7 +306,7 @@ const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='
 let PT=[];   // entries shown at once while they are still being saved in the background
 const sameE=(a,b)=>a.link===b.link&&a.dir===b.dir&&a.amt===b.amt&&a.d===b.d&&!!a.mine===!!b.mine,   // a saved entry and the temporary one shown while it was saving
 mergeE=(old,j)=>{const x=new Set(j.gone.concat(j.entries.map(e=>e.id)));return old.filter(e=>e.id>0&&!x.has(e.id)).concat(j.entries).sort((a,b)=>a.id-b.id)};
-function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{rev:f?0:R,lv:!R||!D?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);LSY=Date.now();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;D=j;if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
+function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f?0:R,lv:!R||!D?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);LSY=Date.now();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;acceptReads(j);D=j;resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;try{localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:D,r:R}))}catch(e){}if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){}SB=null;if(SP){SP=0;await sync()}})();return SB}
 function ws(){if(!A||WP||(WS&&WS.readyState<2))return;const session=A;WP=1;
  api('/ws/ticket',{},true).then(j=>{WP=0;if(session!==A||!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
  w.onopen=()=>{WO=WA=Date.now();sync()};
@@ -355,10 +356,112 @@ function auth(){const F=[['M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3-3m-3 3 3 3','Sh
 <footer class="lpz"><ul class="lpt"><li>${ck}Encrypted in transit</li><li>${ck}No ads</li><li>${ck}Highly secured</li></ul><span>© 2026 Sidharth Bright Networks</span></footer></div>`}
 const LGO='<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5z"/><path d="M12 6.5v13M7 9.5h2.5M7 12.5h2.5M14.5 9.5H17M14.5 12.5H17"/></svg>';
 function hdr(){const L=V.tab!=='k';return '<div class="hd"><span class="logo'+(L?' lg':'')+'">'+(L?LGO:'₹')+'</span><div class="g"><b class="bn '+(L?'bl':'bk')+'">'+(L?'Bright Ledger':'Bright Khata')+'</b><small>'+(V.tab==='a'?'Accounts &amp; balance':V.tab==='s'?'Summary &amp; net worth':V.tab==='l'?'My Ledger':'My Khatabook')+'</small></div>'+bellBtn()+'<button class="ib me" data-k="me" aria-label="Profile">'+esc(ini(A.name))+'</button></div>'}
-const seenMap=(latest=maxId)=>{let m=null;try{m=JSON.parse(localStorage.getItem('bk_seen')||'null')}catch(e){}if(!m){m={};D.links.forEach(l=>{m[l.ph]=latest(l)});try{localStorage.setItem('bk_seen',JSON.stringify(m))}catch(e){}}return m};
-const maxId=l=>ent(l.id).reduce((x,e)=>Math.max(x,e.id),0);
-const markSeen=l=>{if(!l)return;const m=seenMap();m[l.ph]=maxId(l);try{localStorage.setItem('bk_seen',JSON.stringify(m))}catch(e){}};
-let NEWV=0;
+// Acknowledgements are per incoming ID. A filtered view must not clear hidden rows.
+// Separate immutable batches let two tabs enqueue offline without replacing one another.
+let viewed=new Set(D.readIds||[]),viewStart=null,readBatch=new Map(),readFlight=null,readTimer=0;
+function resetReads(deleted=false){
+ clearTimeout(readTimer);
+ if(deleted)for(const key of readBatch.keys())try{localStorage.removeItem(key)}catch{}
+ readBatch.clear();viewed.clear();viewStart=null;readFlight=null;
+}
+function loadPending(){
+ if(!D.owner)return;
+ const prefix='bk_pending_read:'+D.owner+':';
+ try{
+  for(const key of Object.keys(localStorage)){
+   if(!key.startsWith(prefix))continue;
+   const ids=JSON.parse(localStorage.getItem(key));
+   if(Array.isArray(ids)&&ids.length<=500&&ids.every(n=>Number.isSafeInteger(n)&&n>0)){
+    readBatch.set(key,ids);
+    for(const id of ids)viewed.add(id);
+   }
+  }
+ }catch{}
+}
+function queueReads(ids){
+ if(!A||!ids.length)return;
+ for(const id of ids)viewed.add(id);
+ if(!D.owner){
+  // A cached older client may open a party before the first upgraded sync.
+  priorReads.push(...ids);
+  return;
+ }
+ for(let i=0;i<ids.length;i+=500){
+  const key='bk_pending_read:'+D.owner+':'+Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),batch=ids.slice(i,i+500);
+  readBatch.set(key,batch);
+  try{localStorage.setItem(key,JSON.stringify(batch))}catch{} // In-memory retry still works.
+ }
+ flushReads();
+}
+async function flushReads(){
+ if(!A||!D.owner||readFlight||!readBatch.size||navigator.onLine===false)return;
+ const session=A,owner=D.owner,flight=readFlight={};
+ clearTimeout(readTimer);
+ try{
+  while(readBatch.size&&session===A&&D.owner===owner){
+   const [key,ids]=readBatch.entries().next().value;
+   const result=await api('/party/read',{owner,ids},true);
+   if(!result.ok||session!==A||D.owner!==owner)break;
+   readBatch.delete(key);
+   // Refresh the account cache even if the socket missed our revision signal.
+   if(!readBatch.size)sync(0,1);
+   try{localStorage.removeItem(key)}catch{}
+  }
+ }catch{}finally{
+  if(readFlight===flight){
+   readFlight=null;
+   if(readBatch.size)readTimer=setTimeout(flushReads,15000);
+  }
+ }
+}
+// Older clients stored a phone-keyed maximum. Only import IDs identifiable in
+// this session's owner-checked cache, never extrapolate to later arrivals.
+function legacyReads(){
+ if(!A||D.owner)return [];
+ try{
+  const saved=JSON.parse(localStorage.getItem('bk_seen')||'{}');
+  const limits=new Map(D.links.map(l=>[l.id,saved[l.ph]]));
+  return D.entries.filter(e=>!e.mine&&e.id>0&&Number.isSafeInteger(limits.get(e.link))&&
+    e.id<=limits.get(e.link)).map(e=>e.id);
+ }catch{return []}
+}
+let priorReads=legacyReads();
+for(const id of priorReads)viewed.add(id);
+loadPending();
+function acceptReads(j){
+ if(!j.owner)return;
+ const same=D.owner===j.owner;
+ if(!same&&D.owner)resetReads();
+ const confirmed=new Set(j.delta&&same?D.readIds:[]);
+ for(const id of j.readIds||[])confirmed.add(id);
+ j.readIds=Array.from(confirmed);
+ for(const id of confirmed)viewed.add(id);
+}
+function resumeReads(){
+ if(!D.owner)return;
+ loadPending();
+ if(priorReads.length){
+  const confirmed=new Set(D.readIds),incoming=new Set(D.entries.filter(e=>!e.mine).map(e=>e.id));
+  queueReads(priorReads.filter(id=>incoming.has(id)&&!confirmed.has(id)));
+  priorReads=[];
+ }
+ flushReads();
+}
+
+function acknowledgeParty(l){
+ if(!l||V.sh||document.hidden||document.querySelector('#inst,#fup,.cfo'))return;
+ const ids=[];
+ for(const row of document.querySelectorAll('#app .plist [data-k="eo"][data-id]')){
+  const id=Number(row.dataset.id);
+  if(id>0&&!viewed.has(id))ids.push(id);
+ }
+ const shown=new Set(ids);
+ queueReads(ent(l.id).filter(e=>!e.mine&&shown.has(e.id)).map(e=>e.id));
+}
+addEventListener('online',flushReads);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&A){acknowledgeParty(lk(V.pid));flushReads()}
+});
 // Index one render at a time. Optimistic edits can mutate entries in place.
 function partySummaries(){
  const groups=new Map(D.links.map(l=>[l.id,{
@@ -371,12 +474,12 @@ function partySummaries(){
   group.latest=Math.max(group.latest,e.id);
   if(e.st==='a')group.balance+=e.dir==='g'?e.amt:-e.amt;
  }
- const seen=seenMap(l=>groups.get(l.id).latest);
+
  for(const l of D.links){
-  const group=groups.get(l.id),last=seen[l.ph]||0;
+  const group=groups.get(l.id);
   let dated=false;
   for(const e of group.entries){
-   if(!e.mine&&e.id>last)group.pending++;
+   if(!e.mine&&e.id>0&&!viewed.has(e.id))group.pending++;
    if(e.st==='a'&&e.due)dated=true;
   }
   if(!dated)continue;
@@ -430,7 +533,7 @@ function party(l){if(V.khp!==l.id){V.khp=l.id;V.kh='';V.nk=[];V.khx=0}if(V.kh&&!
  ''+(l.bl?'<div class="note bd2" style="margin:0 0 10px">You blocked this party. New entries and payment requests are off until you unblock.</div>':'')+(l.bb?'<div class="note bd2" style="margin:0 0 10px">'+esc(nm(l))+' has blocked you too. Entries stay locked until they unblock you.</div>':'')+
  '<div class="frow one"><button class="fb'+(V.kh||V.khx?' on':'')+'" data-k="kh" aria-label="Choose khata" aria-expanded="'+(V.khx?'true':'false')+'">'+ic('<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>')+'<span>'+esc(V.kh||'All khata')+'</span><i class="cv'+(V.khx?' up':'')+'">'+CHV+'</i></button><button class="fb'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+'<span>'+esc(fLabel())+'</span><i class="cv">'+CHV+'</i></button><button class="ib'+(V.ps||V.pq?' on':'')+'" data-k="psr" aria-label="Search entries"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button></div>'+(V.khx?khPanel(l):'')+(on&&V.f.k!=='due'?'<div class="frow"><button class="ghost" data-k="fx">Clear date filter</button></div>':'')+(V.ps||V.pq?'<div class="sr" style="margin:0 0 10px"><input id="pq" type="search" aria-label="Search note, amount or date" name="s_pq" autocomplete="off" data-lpignore="true" placeholder="Search note, amount or date" autocomplete="off" value="'+esc(V.pq||'')+'"></div>':'')+
  (on&&V.f.k!=='due'?'<div class="note" style="margin:0 0 10px">This period: You gave <b class="bad">'+fmt(tg)+'</b> · You got <b class="ok">'+fmt(tr)+'</b> · '+E.length+(E.length===1?' entry':' entries')+'</div>':'')+
- '</div><div class="plist">'+(E.length?'<div class="list">'+E.map(e=>'<div class="row tap" data-k="eo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?ICO.up:ICO.dn)+'</span><div class="g"><b>'+esc(e.note||(e.dir==='g'?'You gave':'You got'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(()=>{const t=dueC(e,DM)+(KM?'<span class="kn">• '+esc(khN(e))+'</span>':'')+(e.st==='p'?'<span class="chip w">'+(e.mine?'Waiting for them':'Needs your OK')+'</span>':e.st==='x'?'<span class="chip x">Rejected</span>':e.del?'<span class="chip w">Delete requested</span>':'')+(!e.mine&&e.id>NEWV?'<span class="chip rd">New</span>':'');return t?'<small class="kl">'+t+'</small>':''})()+'</div><div class="r"><b class="'+(e.dir==='g'?'bad':'ok')+'" style="opacity:'+(e.st==='a'?1:.55)+'">'+(e.dir==='g'?'−':'+')+fmt(e.amt)+'</b>'+(e.st==='a'&&RB[e.id]!=null?'<small class="bl">Bal '+fmt(RB[e.id])+(RB[e.id]>0?' get':RB[e.id]<0?' give':'')+'</small>':'')+'</div></div>').join('')+'</div>':(V.pq?'<div class="empty"><b>No matches</b><p>Try a different word, amount or date.</p></div>':on?'<div class="empty"><b>No entries in this period</b><p>Try another date range or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Record what you gave or got. Both khatas update right away.</p></div>'))+
+ '</div><div class="plist">'+(E.length?'<div class="list">'+E.map(e=>'<div class="row tap" data-k="eo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?ICO.up:ICO.dn)+'</span><div class="g"><b>'+esc(e.note||(e.dir==='g'?'You gave':'You got'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(()=>{const t=dueC(e,DM)+(KM?'<span class="kn">• '+esc(khN(e))+'</span>':'')+(e.st==='p'?'<span class="chip w">'+(e.mine?'Waiting for them':'Needs your OK')+'</span>':e.st==='x'?'<span class="chip x">Rejected</span>':e.del?'<span class="chip w">Delete requested</span>':'')+(!e.mine&&e.id>0&&!(viewStart||viewed).has(e.id)?'<span class="chip rd">New</span>':'');return t?'<small class="kl">'+t+'</small>':''})()+'</div><div class="r"><b class="'+(e.dir==='g'?'bad':'ok')+'" style="opacity:'+(e.st==='a'?1:.55)+'">'+(e.dir==='g'?'−':'+')+fmt(e.amt)+'</b>'+(e.st==='a'&&RB[e.id]!=null?'<small class="bl">Bal '+fmt(RB[e.id])+(RB[e.id]>0?' get':RB[e.id]<0?' give':'')+'</small>':'')+'</div></div>').join('')+'</div>':(V.pq?'<div class="empty"><b>No matches</b><p>Try a different word, amount or date.</p></div>':on?'<div class="empty"><b>No entries in this period</b><p>Try another date range or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Record what you gave or got. Both khatas update right away.</p></div>'))+
  '</div></div><div class="dock">'+(l.bl?'<button class="pri" data-k="ub">Unblock party</button>':'<button class="g" data-k="eg">'+ICO.up+'<span>You gave</span></button><button class="r" data-k="er">'+ICO.dn+'<span>You got</span></button>')+'</div>'}
 /* ===== Gestures ===== */
 let TX=null,PR=0;
@@ -565,7 +668,7 @@ function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');
  const capture=items=>{rows=items;return '<div class="list"></div>'};
  const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
  const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
- drawPage(a,html,rows,vk);a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp&&!rows?.count){const q=sc();if(q)q.scrollTop=st}}
+ drawPage(a,html,rows,vk);if(l)acknowledgeParty(l);else viewStart=null;a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp&&!rows?.count){const q=sc();if(q)q.scrollTop=st}}
 // Dialog shells can replace their contents or stack over an existing sheet.
 const modalFocus=(()=>{
  const app=document.getElementById('app'),ov=document.getElementById('ov');
@@ -1085,7 +1188,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
   A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
- open(b){history.pushState({pid:1},'');V.pq='';V.ps=0;V.pid=+b.dataset.id;NEWV=seenMap()[lk(V.pid).ph]||0;markSeen(lk(V.pid));V.f={k:'all',a:'',b:''};render();scrollTo(0,0)},back(){goBack()},eko(){const p=$('#ekp');p.hidden=!p.hidden;$('#eka').textContent=p.hidden?'▾':'▴';$('#ekb').setAttribute('aria-expanded',p.hidden?'false':'true')},
+ open(b){history.pushState({pid:1},'');V.pq='';V.ps=0;V.pid=+b.dataset.id;viewStart=new Set(viewed);V.f={k:'all',a:'',b:''};render();scrollTo(0,0)},back(){goBack()},eko(){const p=$('#ekp');p.hidden=!p.hidden;$('#eka').textContent=p.hidden?'▾':'▴';$('#ekb').setAttribute('aria-expanded',p.hidden?'false':'true')},
  eks(b){const v=b.dataset.v;$('#ek').value=v;$('#ekl').textContent=v;$('#ekp').hidden=true;$('#eka').textContent='▾';$('#ekb').setAttribute('aria-expanded','false');document.querySelectorAll('#ekp .row').forEach(r=>{const on=r.dataset.v===v;r.style.background=on?'var(--tint)':'';r.querySelector('b').style.color=on?'var(--pri)':''})},
  kh(){khSheet()},khs(b){V.kh=b.dataset.v||'';V.khx=0;if(V.sh&&V.sh.t==='kc')shut();else render()},
  khm(b){const k=b.dataset.v,l=lk(V.pid),r=krs().find(x=>x.link===l.id&&x.f===k);V.khx=0;V.sh={t:'km',k};sheet(hd(esc(k))+(r?(r.mine?'<div class="note">Rename to “'+esc(r.t)+'” is waiting for '+esc(nm(l))+' to agree.</div><div class="am">'+amRow('krc',AMI.keep,'Cancel rename request',r.id)+'</div>':'<div class="note">'+esc(nm(l))+' wants to rename this khata to “'+esc(r.t)+'”.</div><div class="am">'+amRow('kra',AMI.acc,'Agree to rename',r.id)+'</div><div class="am">'+amRow('krr',AMI.rej,'Keep current name',r.id,1)+'</div>'):'<div class="amr tap" data-k="khe" data-v="'+esc(k)+'" role="button" tabindex="0"><span class="ai">'+ic('<path d="M4 20h4L19 9l-4-4L4 16z"/>')+'</span><span class="at">Ask to rename khata</span></div>')+kdPanel(l,k))},
@@ -1289,11 +1392,11 @@ function cpList(q,ex){const L=cpSorted().filter(l=>l.id!==ex);q=(q||'').trim().t
 function cpRows(list,k){return list.map(l=>'<div class="row tap" data-k="'+(k||'lcpp')+'" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(ini(nm(l)))+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>+91 '+esc(l.ph)+'</small></div></div>').join('')}
 document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='cps'||!(V.sh&&V.sh.t==='cp'))return;const q=t.value.trim(),r=cpList(q),box=$('#cpl'),lab=$('#cpt');if(lab)lab.textContent=q?'Search results':'Recent parties';if(box)box.innerHTML=r.length?cpRows(r):'<div class="note">No party matches “'+esc(q)+'”.</div>'});
 document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='pq')return;V.pq=t.value;render();const i=$('#pq');if(i){i.focus();const n=i.value.length;i.setSelectionRange(n,n)}});
-render();ws();sync();if(A&&A.tmp)setTimeout(newPwSheet,500);
+render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.63';
+const BUILD='1.1.1.64';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}

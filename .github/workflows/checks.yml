@@ -35,6 +35,7 @@ jobs:
           node tests/shell.cjs
           node tests/accounts.cjs
           node tests/large.cjs
+          node tests/party-reads.mjs
           node tests/privacy.cjs
           node tests/accessibility.cjs
           node tests/performance.cjs
