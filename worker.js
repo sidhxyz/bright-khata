@@ -34,8 +34,52 @@ const hub=(env,id)=>env.HUB.get(env.HUB.idFromName(String(id)));
 const pingRows=async(env,rows,ex)=>{const p=Promise.all(rows.map(x=>hub(env,x.id).fetch('https://hub/ping?r='+x.rev+(ex&&ex.id===x.id?'&e='+encodeURIComponent(JSON.stringify(ex.e)):'')).catch(()=>0)));if(WCTX)WCTX.waitUntil(p);else await p};   // tell the open apps to refresh (never blocks the reply)
 async function bump(env,where,...a){const r=await env.DB.prepare(`UPDATE users SET rev=rev+1 WHERE ${where} RETURNING id,rev`).bind(...a).all();await pingRows(env,r.results)}
 
-// balance from MY side with party `o`, accepted entries only: >0 = they owe me, <0 = I owe them
-const BALQ="SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) b FROM entries WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))";
+// Use the same accepted entries and per-user visibility as /sync. Empty scope means all khatas.
+const BALQ=`SELECT COALESCE(SUM(CASE WHEN (a=?1)=(dir='g') THEN amt ELSE -amt END),0) balance
+ FROM entries e WHERE st='a' AND ((a=?1 AND b=?2) OR (a=?2 AND b=?1))
+ AND (e.id>COALESCE((SELECT cut FROM cuts WHERE uid=?3 AND ph=?2),0)
+      OR e.id IN (SELECT eid FROM cutx WHERE uid=?3))
+ AND (?4='' OR COALESCE(NULLIF(kh,''),'Personal')=?4)`;
+async function requestPayment(env,u,b){
+ const q=env.DB;
+ const party=await q.prepare('SELECT p.ph,y.id FROM parties p LEFT JOIN users y ON y.ph=p.ph WHERE p.id=? AND p.uid=?').bind(+b.id,u.id).first();
+ if(!party)return er('Party not found.',404);
+ if(!party.id)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
+ const {ph,id}=party,kh=b.kh??'',expected=b.amount??null;
+ if(typeof kh!=='string'||kh.length>30||kh!==kh.trim()||
+    (expected!==null&&(!Number.isSafeInteger(expected)||expected<=0)))return er('Check the amount and khata.');
+ const now=Date.now(),key='pay:'+u.id+':'+id,info=JSON.stringify({kh,request:crypto.randomUUID()});
+ // One D1 transaction. The unique marker ties the rate limit and revision to this insert.
+ // Existing clients omit amount and receive the current visible all-khata balance.
+ const made="EXISTS(SELECT 1 FROM notes WHERE uid=?1 AND kind='pay' AND info=?2)";
+ const result=await q.batch([
+  q.prepare(`INSERT INTO notes(uid,kind,ph,name,amt,at,info)
+   SELECT ?5,'pay',?1,?6,balance,?7,?8 FROM (${BALQ}) WHERE balance>0
+   AND (?9 IS NULL OR balance=?9)
+   AND EXISTS(SELECT 1 FROM parties p JOIN users y ON y.ph=p.ph WHERE p.uid=?3 AND p.ph=?2 AND p.id=?10 AND y.id=?5)
+   AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=?3 AND ph=?2) OR (uid=?5 AND ph=?1))
+   AND NOT EXISTS(SELECT 1 FROM rl WHERE k=?11 AND t>?7-3600000)
+   AND NOT EXISTS(SELECT 1 FROM notes WHERE uid=?5 AND kind='pay' AND ph=?1 AND at>?7-3600000)
+   RETURNING amt`).bind(u.ph,ph,u.id,kh,id,u.name,now,info,expected,+b.id,key),
+  q.prepare(`INSERT INTO rl(k,n,t) SELECT ?3,1,?4 WHERE ${made}
+    ON CONFLICT(k) DO UPDATE SET t=excluded.t,n=1`).bind(id,info,key,now),
+  q.prepare(`UPDATE users SET rev=rev+1 WHERE id=?1 AND ${made} RETURNING id,rev`).bind(id,info),
+  q.prepare(`DELETE FROM notes WHERE uid=?1 AND ${made} AND id NOT IN
+    (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)`).bind(id,info)
+ ]);
+ const saved=result[0].results[0];
+ if(!saved){
+  if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=? AND ph=?) OR (uid=? AND ph=?)').bind(u.id,ph,id,u.ph).first())return er('You cannot send a request to this party.');
+  if(await q.prepare("SELECT 1 FROM rl WHERE k=?1 AND t>?2 UNION ALL SELECT 1 FROM notes WHERE uid=?3 AND kind='pay' AND ph=?4 AND at>?2").bind(key,now-36e5,id,u.ph).first())
+   return er('Request already sent. You can send it again after 1 hour.',429);
+  const balance=(await q.prepare(BALQ).bind(u.ph,ph,u.id,kh).first()).balance;
+  return balance<=0?er('Nothing to collect. This party does not owe you.'):er('Your balance changed. Refresh and check it before requesting payment.',409);
+ }
+ await pingRows(env,result[2].results);
+ await bg(pushNote(env,id,'pay',u.ph,u.name,saved.amt,info));
+ await bg(lg(q,'user','pay_request',u.ph,ph));
+ return J({ok:1,amount:saved.amt,kh});
+}
 // in-app notification for a user (shows in the bell), then ping their devices
 const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB,r=await q.batch([q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null),
  q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid),
@@ -87,7 +131,7 @@ async function pushNote(env,uid,kind,ph,name,amt,info){if(!env.VAPID_PUBLIC)retu
  else if(kind==='orok')t=w+' accepted the khata you shared. It is now in their khata.';
  else if(kind==='orno')t=w+' did not accept the khata you shared. Nothing changed.';
  else if(kind==='edit')t=w+' edited an entry ('+a+').';
- else if(kind==='pay')t=w+' requests payment of '+a+'. Please clear it.';
+ else if(kind==='pay')t=w+' requests payment of '+a+(c.kh?' for '+c.kh:'')+'. Please clear it.';
  else t=w+' deleted you from their khata.';
  await pushSend(env,'uid=?',[uid],{title:'Bright Khata',body:t})}
 
@@ -648,13 +692,7 @@ if(p==='/party/block'){const l=await q.prepare('SELECT ph FROM parties WHERE id=
  if(b.on)await q.prepare('INSERT OR IGNORE INTO blocks(uid,ph) VALUES(?,?)').bind(u.id,l.ph).run();else await q.prepare('DELETE FROM blocks WHERE uid=? AND ph=?').bind(u.id,l.ph).run();
  await lg(q,'user',b.on?'block':'unblock',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
 
-if(p==='/pay/request'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
- const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(l.ph).first();if(!o)return er('This party is not on Bright Khata yet, so they cannot get a notification.');
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=?1 AND ph=?2) OR (uid=?3 AND ph=?4)').bind(u.id,l.ph,o.id,u.ph).first())return er('You cannot send a request to this party.');
- const bl=(await q.prepare(BALQ).bind(u.ph,l.ph).first()).b;if(bl<=0)return er('Nothing to collect. This party does not owe you.');
- const last=await q.prepare("SELECT at FROM notes WHERE uid=? AND kind='pay' AND ph=? ORDER BY id DESC LIMIT 1").bind(o.id,u.ph).first();
- if(last&&Date.now()-last.at<36e5)return er('Request already sent. You can send it again after 1 hour.');
- await note(env,o.id,'pay',u.ph,u.name,bl);await lg(q,'user','pay_request',u.ph,l.ph);return J({ok:1})}
+if(p==='/pay/request')return requestPayment(env,u,b);
 
 if(p==='/note'){if(b.act==='read')await q.prepare(b.id?'UPDATE notes SET seen=1 WHERE uid=? AND id=?':'UPDATE notes SET seen=1 WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();
  else if(b.act==='clear')await q.prepare(b.id?'DELETE FROM notes WHERE uid=? AND id=?':'DELETE FROM notes WHERE uid=?').bind(...(b.id?[u.id,+b.id]:[u.id])).run();else return er('Unknown action.');
@@ -696,6 +734,7 @@ if(p==='/ledger/add'||p==='/ledger/edit'){const amt=paise(b.amt);if(!(amt>0&&amt
     WHERE uid=?7 AND transfer_id=?8 AND EXISTS
     (SELECT 1 FROM lentries a JOIN lentries z ON a.uid=z.uid AND a.transfer_id=z.transfer_id
      WHERE a.uid=?7 AND a.transfer_id=?8 AND a.id=?3 AND a.dir=?9 AND z.dir<>a.dir AND z.acc<>?5
+       AND (?5=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?7 AND id=?5))
        AND (z.due IS NULL OR z.due='' OR z.due>=?2)) RETURNING id`)
     .bind(amt,d,+b.id,note,acc,due,u.id,b.transfer_id,dir).all();
   if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
@@ -708,11 +747,28 @@ if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return e
  if(fa===ta)return er('Pick two different accounts.');
  for(const a of[fa,ta])if(a&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(a,u.id).first()))return er('This account was removed. Pick another.');
  if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=19999)return er('Your ledger is full.');
- const transfer=crypto.randomUUID(),ins=q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id) VALUES(?,?,?,?,?,?,?,NULL,?)');
- return createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,'Transfer',n1,d,fa,transfer),ins.bind(u.id,'i',amt,'Transfer',n2,d,ta,transfer)])}
+ // Recheck inside the batch. A concurrent removal must roll back both legs and the receipt.
+ const transfer=crypto.randomUUID(),ins=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id)
+  VALUES(?1,?2,?3,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
+ try{return await createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,n1,d,fa,transfer),ins.bind(u.id,'i',amt,n2,d,ta,transfer)])}
+ catch(error){
+  if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh before transferring.',409);
+  throw error
+ }}
 if(p==='/ledger/acc'){
- if(b.act==='del'){const id=Math.floor(+b.id);if(!(id>0))return er('Account not found.');
-  await q.batch([q.prepare('UPDATE lentries SET acc=0 WHERE uid=? AND acc=?').bind(u.id,id),q.prepare('DELETE FROM laccts WHERE id=? AND uid=?').bind(id,u.id)]);await bump(env,'id=?',u.id);return J({ok:1})}
+ if(b.act==='del'){
+  const id=Number(b.id);
+  if(!Number.isSafeInteger(id)||id<=0)return er('Account not found.');
+  // Never collapse linked or legacy transfers into Cash. Both statements use the same
+  // predicate in a single transaction, so rejection leaves all ordinary rows untouched too.
+  const safe=`EXISTS(SELECT 1 FROM laccts WHERE id=?2 AND uid=?1)
+    AND NOT EXISTS(SELECT 1 FROM lentries WHERE uid=?1 AND acc=?2
+      AND (transfer_id IS NOT NULL OR cat='Transfer'))`;
+  const [,removed]=await q.batch([
+   q.prepare(`UPDATE lentries SET acc=0 WHERE uid=?1 AND acc=?2 AND ${safe}`).bind(u.id,id),
+   q.prepare(`DELETE FROM laccts WHERE uid=?1 AND id=?2 AND ${safe} RETURNING id`).bind(u.id,id)]);
+  if(!removed.results.length)return er('Account unavailable or contains transfer history. Accounts with transfers must be kept.',409);
+  await bump(env,'id=?',u.id);return J({ok:1})}
  if(b.act==='default'||b.act==='undefault'){const id=Math.floor(+b.id),on=b.act==='default';
   if(on&&!(id>0&&await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(id,u.id).first()))return er('Account not found.');
   const ss=[q.prepare('UPDATE laccts SET isdef=0 WHERE uid=? AND isdef=1').bind(u.id)];if(on)ss.push(q.prepare('UPDATE laccts SET isdef=1 WHERE id=? AND uid=?').bind(id,u.id));
@@ -807,7 +863,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   DOK?P('SELECT COALESCE(MAX(seq),0) m FROM chg').bind():S1(),
   dl?P('SELECT eid FROM chg WHERE (a=?1 OR b=?1) AND seq>?2').bind(u.ph,cs):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
- return J({receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ return J({scopedPay:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
