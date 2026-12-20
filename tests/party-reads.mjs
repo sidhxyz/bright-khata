@@ -18,12 +18,23 @@ db.exec(`INSERT INTO users(ph,name) VALUES('9000000000','A'),('9000000001','B'),
 login('fixture');
 const snapshot=()=>['entries','lentries','ledgers','laccts','parties'].map(t=>db.prepare('SELECT * FROM '+t+' ORDER BY rowid').all());
 const before=snapshot();
-assert.equal((await post('sync',{trackReads:true})).owner,undefined);
-db.exec(read('migrations/party-reads.sql'));
-db.exec(read('migrations/party-reads.sql'));
-// Simulate a Worker cold start after applying the separate migration.
+// Keep the same Worker alive across the migration, including an unchanged user revision.
+const pre=await post('sync',{trackReads:true});
+assert.equal(pre.owner,undefined);
 const src=read('worker.js').replace(/^import .*cloudflare:workers.*$/m,'const waitUntil=()=>{};');
-const app=(await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64')+'#after')).default;
+const instance=async tag=>(await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64')+'#'+tag)).default;
+const writer=await instance('writer');
+const acknowledge=owner=>writer.fetch(new Request('https://fixture.invalid/party/read',{
+ method:'POST',headers:{authorization:'Bearer fixture'},body:JSON.stringify({owner,ids:[1]})
+}),env,{});
+assert.equal((await acknowledge('missing')).status,503);
+db.exec(read('migrations/party-reads.sql'));
+db.exec(read('migrations/party-reads.sql'));
+const upgraded=await post('sync',{trackReads:true,rev:pre.rev});
+assert.ok(upgraded.owner,'warm Worker must detect party_reads without restarting');
+assert.equal(upgraded.rev,pre.rev);
+assert.deepEqual(upgraded.readIds,[]);
+const app=worker;
 const request=(path,body,token='fixture')=>app.fetch(new Request('https://fixture.invalid'+path,{
  method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)
 }),env,{});
@@ -72,6 +83,14 @@ try{
  assert.deepEqual(await badges(a),[1,2]);
  await openParty(a);
  assert.deepEqual(receipts(),[1]);
+ // A second warm Worker can receive a retry before its next sync.
+ assert.equal((await acknowledge(owner)).status,200);
+ assert.deepEqual(receipts(),[1]);
+ const cold=await instance('cold');
+ const fresh=await cold.fetch(new Request('https://fixture.invalid/sync',{
+  method:'POST',headers:{authorization:'Bearer fixture'},body:JSON.stringify({trackReads:true})
+ }),env,{});
+ assert.deepEqual((await fresh.json()).readIds,[1]);
  await back(a);
  assert.deepEqual(await badges(a),[2]);
  await b.evaluate(()=>sync());

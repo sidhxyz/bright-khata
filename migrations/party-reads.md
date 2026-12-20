@@ -1,7 +1,8 @@
 # Party read history rollout
 
 This feature requires a separate, approved D1 change. The Worker does not run
-the migration. A cold Worker checks for the table at startup. Without the
+the migration. The Worker checks for the table on read acknowledgements
+and read-aware sync requests until it finds it. A restart is unnecessary. Without the
 table, existing sync clients remain supported but cross-device reads are
 unavailable. Do not release the updated client first.
 
