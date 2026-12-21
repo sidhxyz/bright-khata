@@ -20,6 +20,22 @@ const fs=require('node:fs');
     notes:[{id:2,kind:'msg',name:'Hello <user>',at:Date.now(),seen:1},{id:1,kind:'pay',ph:'9000000001',amt:200,at:Date.now(),seen:1}],
     krs:[{id:3,link:5,f:'Old',t:'New'}],kds:[{id:4,link:5,k:'Name'}],ors:[{id:6,link:5}]};
    V.tab='k';V.pid=0;render();
+  });
+  await page.evaluate(async()=>{
+   const originalFetch=window.fetch,saved=D;
+   localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d:saved,r:R}));
+   const cached=localStorage.getItem('bk_d');
+   for(const raw of ['<html>maintenance</html>', '{}',JSON.stringify({rev:2,entries:[],links:[]})]){
+    window.fetch=async()=>new Response(raw,{status:200});
+    await sync(1);
+    if(D!==saved||localStorage.getItem('bk_d')!==cached)throw Error('Lost last valid snapshot');
+   }
+   if(!document.body.innerText.includes('Sync incomplete'))throw Error('No sync warning');
+   document.querySelector('.cfo button').click();
+   window.fetch=originalFetch;
+  });
+  console.log('Malformed and incomplete responses preserve memory and cache');
+  await page.evaluate(()=>{
    sync=async()=>{};
    api=async(path,b)=>{
     if(path!=='/push/open')throw Error('Unexpected API');
@@ -64,6 +80,7 @@ const fs=require('node:fs');
    const push=id=>event('push',{data:{json:()=>({id,ref:'n:2',at:101,binding:'bound',body:'untrusted',detail:'Exact Bell message'})}});
    await pSave({binding:'bound',details:false});
    await Promise.all([push('one'),push('one')]);
+   await push('one'); // replay after the first notification was dismissed
    await pSave({binding:'bound',details:true});await push('two');
    await maskAlerts();await push('three');
    await pSave({binding:'other',details:true});await push('four');

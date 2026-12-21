@@ -109,6 +109,26 @@ operator compare recovery copies separately. Reconcile writes made since the
 recovery point before considering any database restoration. Require separate
 approval for recovery actions affecting customer data.
 
+## Financial and notification release 1.1.1.70
+
+Release the Worker, application and admin client together in a coordinated
+window. The backend requires the original form fields for editing, operation
+IDs for copies and announcements, and explicit note IDs for read receipts.
+Older clients may receive a refresh-required response. Reopen the installed
+app online and refresh the admin page. Check the build before retrying.
+During rollback, coordinate both clients and Worker to preserve these guards.
+
+The existing receipts table uses the reserved uid 0 for admin notice retries.
+Legacy pending decisions use the existing accepted and rejected states and
+do not create retrospective ledger entries. Check representative legacy rows
+in staging. No historical corrections are run. Reconcile any existing duplicate
+copies or misassigned cash entries manually with the account owner before
+considering a separate correction.
+
+Run the complete README test list. In staging also exercise concurrent edits,
+account removal while saving, pair cleanup rollback and due reminders with
+different cut boundaries. Verify D1 batch behavior, capacity and latency.
+
 ## Bell and device push rollout
 
 ### Before release

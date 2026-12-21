@@ -21,6 +21,11 @@ records, simulate a migration failure and compare a restored backup with the ori
 
 ```sh
 node tests/phase-one.mjs
+node tests/recovery.mjs
+node tests/repair.mjs
+node tests/integrity.mjs
+node tests/background.mjs
+node tests/bell-push.mjs
 python3 make_csp.py --check
 ```
 
@@ -29,6 +34,13 @@ For browser checks, install Playwright and its Chromium browser in a development
 ```sh
 npm install --no-save --package-lock=false playwright@1.56.1
 npx playwright install chromium
+node tests/shell.cjs
+node tests/party-reads.mjs
+node tests/popup-scroll.cjs
+node tests/bell-browser.cjs
+node tests/bell-offline.cjs
+node tests/accounts.cjs
+node tests/large.cjs
 node tests/accessibility.cjs
 node tests/privacy.cjs
 node tests/performance.cjs
