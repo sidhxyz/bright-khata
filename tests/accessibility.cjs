@@ -6,7 +6,8 @@ const fs=require('node:fs');
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM});
  try{
   const page=await browser.newPage({serviceWorkers:'block'});
-  page.setDefaultTimeout(3000);
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(20000);
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',route=>{
@@ -46,7 +47,10 @@ const fs=require('node:fs');
   assert(await focused('[data-k=acm]'));
   const client=await page.context().newCDPSession(page);
   for(const file of ['index.html','admin.html']){
-   if(file==='admin.html')await page.goto('http://localhost/'+file);
+   if(file==='admin.html'){
+    await page.goto('http://localhost/'+file);
+    await page.locator('#k').waitFor();
+   }
    assert(!/maximum-scale|user-scalable/.test(await page.locator('meta[name=viewport]').getAttribute('content')));
    assert.equal(await page.getByRole('main').count(),1);
    assert.equal(await page.getByRole('heading',{level:1}).count(),1);

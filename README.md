@@ -21,6 +21,11 @@ records, simulate a migration failure and compare a restored backup with the ori
 
 ```sh
 node tests/phase-one.mjs
+node tests/recovery.mjs
+node tests/repair.mjs
+node tests/integrity.mjs
+node tests/background.mjs
+node tests/bell-push.mjs
 python3 make_csp.py --check
 ```
 
@@ -29,6 +34,13 @@ For browser checks, install Playwright and its Chromium browser in a development
 ```sh
 npm install --no-save --package-lock=false playwright@1.56.1
 npx playwright install chromium
+node tests/shell.cjs
+node tests/party-reads.mjs
+node tests/popup-scroll.cjs
+node tests/bell-browser.cjs
+node tests/bell-offline.cjs
+node tests/accounts.cjs
+node tests/large.cjs
 node tests/accessibility.cjs
 node tests/privacy.cjs
 node tests/performance.cjs
@@ -85,26 +97,18 @@ cached clients and active menu paths has been reviewed.
 
 ### Background alerts
 
-Run `node tests/background.mjs` on Node 24. The test uses synthetic accounts,
-in-memory SQLite, a mock browser and a mock push sender. It cannot establish
-delivery to a physical device.
+See [Bell and device push rollout](DEPLOY.md#bell-and-device-push-rollout)
+for the automatic D1 trigger migration, staging checks and rollback.
 
-- Turning on alerts grants this device a rolling 60-day alert window from
-  its last authenticated push registration. Existing registrations retain
-  the usual session limit until the user turns alerts off and on. An old
-  device without a session binding must reopen the app to register again.
-- The 30-day idle and 180-day absolute login limits still apply. Revocation,
-  removal of the session, or an expired sign-in attempt ends eligibility.
-  After logout or account switching, enable alerts again in Profile.
-- Phone notifications omit financial details. Multiple reminders in one
-  batch can share an alert. See the bell for individual reminders.
-- Existing D1 meta keys with prefix ps: bind registrations. New px: keys
-  retain consent deadlines and pq: keys hold pending device jobs. No DDL
-  is required. Allow for additional D1 reads and writes. Pending jobs can
-  be reclaimed after two minutes and are discarded after one day. The
-  existing scheduled trigger covers daytime IST only. Provider acceptance
-  and the seven-day Web Push TTL do not guarantee display.
-- In isolated staging, verify VAPID, cron, Durable Object alarms and actual
-  delivery with permission on Android Chrome and an iOS Home Screen app.
-  Check offline recovery, reboot, locked screen, duplicate delivery,
-  logout, switching and revocation. Confirm no personal data is visible.
+Use the existing Worker note helper for new Bell types. Each insert queues
+one job per registered device. The existing revision ping wakes dispatch.
+A new kind with plain text in the name field works automatically. Put any
+custom wording in the shared bellContent function in index.html and run
+python3 make_csp.py to regenerate worker.js and _headers. Avoid a second
+push call for a Bell event. A new independently computed request source
+requires a recipient rule, trigger, target resolver and click test.
+
+The existing notes and pending requests remain authoritative. Messages
+default to a private summary. Profile → Notifications controls push and
+optional details on this device. Reopen existing installations after the
+upgrade to refresh their service worker and authenticated binding.

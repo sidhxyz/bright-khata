@@ -3,6 +3,20 @@
 RUN THIS AFTER EVERY EDIT of the inline <script> code, then upload _headers together with the HTML files.
 The browser checks each inline script against the generated SHA-256 list."""
 import re,hashlib,base64,sys
+# Keep the Worker self-contained and the offline app independent of new assets.
+pattern=r'// BEGIN shared bell renderer.*?// END shared bell renderer'
+with open('index.html',encoding='utf-8') as f:
+    renderer=re.search(pattern,f.read(),re.S).group()
+with open('worker.js',encoding='utf-8') as f:
+    worker=f.read()
+updated,count=re.subn(pattern,lambda _: renderer,worker,flags=re.S)
+if count!=1:
+    sys.exit('Missing Worker bell renderer')
+if updated!=worker:
+    if '--check' in sys.argv:
+        sys.exit('Run python3 make_csp.py to sync the Worker bell renderer')
+    with open('worker.js','w',encoding='utf-8') as f:
+        f.write(updated)
 API='https://bright-khata.emailtosidh.workers.dev'
 def hashes(f):
     h=open(f,encoding='utf-8').read(); out=[]

@@ -118,8 +118,10 @@ try{
  const job={msg:{title:'test'},started:clock,id:'test'};
  for(let i=0;await fanoutPage(env,job);i++)assert(i<60);
  assert.equal(delivered.length,521);assert.equal(new Set(delivered).size,521);
+const deviceKey=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+const deviceKeys={p256dh:Buffer.from(await crypto.subtle.exportKey('raw',deviceKey.publicKey)).toString('base64url'),auth:Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url')};
  const endpoint='https://fcm.googleapis.com/fixture';
- await post('push/sub',{sub:{endpoint,keys:{p256dh:'p',auth:'a'}}});
+ await post('push/sub',{sub:{endpoint,keys:deviceKeys}});
  assert.equal((await post('push/test',{endpoint})).sent,1);
  await post('push/unsub',{endpoint});
  await post('push/test',{endpoint},false);

@@ -66,9 +66,9 @@ const API='https://bright-khata.emailtosidh.workers.dev';
 const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));
 let K=sessionStorage.getItem('bk_adm')||'',L=[],ERR='',GOOD=0,NEW=null,TP=null,LOAD=0,T='resets',U=[],UT=0,UQ='',NT='',FUS=null,G=[],GM=0,LW='admin',LP='',BN=[];
 let userSeq=0,logSeq=0,binSeq=0,binNext=0,userDraft='',logDraft='';
-let expiryTimer;
+let expiryTimer,noticePending=null,noticeBusy=false;
 let TF=[];
-function clearAdmin(){TF=[];
+function clearAdmin(){TF=[];noticePending=null;
  clearTimeout(expiryTimer);K='';L=[];U=[];G=[];BN=[];NEW=TP=FUS=null;
  ++userSeq;++logSeq;++binSeq;binNext=0;userDraft=logDraft='';
  UQ=NT=LP=ERR='';UT=LOAD=GM=GOOD=0;T='resets';LW='admin';
@@ -185,8 +185,12 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
   b.disabled=true;
   try{await call({act:'deluser',phone:ph,entries:en?1:0});++userSeq;U=U.filter(x=>x.ph!==ph);UT=Math.max(0,UT-1);ok('Deleted +91 '+ph+'.')}catch(e){fail(e)}render()},
  async ua(b){T='logs';LW='user';LP=logDraft=b.dataset.ph;G=[];GM=0;ERR='';await load()},
- async ns(){const t=($('#nt').value||'').trim();NT=t;if(!t){bad('Write the notice first.');render();return}if(!confirm('Send this notice to all users?'))return;
-  try{const j=await call({act:'notice',text:t});NT='';ok('Sent to '+j.sent+(j.sent===1?' user.':' users.'))}catch(e){fail(e)}render()},
+ async ns(){if(noticeBusy)return;const t=($('#nt').value||'').trim();NT=t;if(!t){bad('Write the notice first.');render();return}if(!confirm('Send this notice to all users?'))return;
+  if(noticePending?.text!==t)noticePending={act:'notice',text:t,operationId:crypto.randomUUID()};
+  noticeBusy=true;
+  try{const j=await call(noticePending);if(!j.ok)throw Error('Notice unconfirmed. Retry the same text.');
+   NT='';noticePending=null;ok(j.replayed?'Notice already sent.':'Sent to '+j.sent+(j.sent===1?' user.':' users.'))}
+  catch(e){fail(e)}finally{noticeBusy=false}render()},
  async br(b){const id=b.dataset.id;const archived=BN.find(r=>String(r.id)===String(id));
   if(!archived||!confirm('Restore khata "'+b.dataset.kh+'"? '+(archived.legacy?'This older backup contains khata entries only. It cannot restore linked ledger rows.':'Restore the saved khata entries and linked ledger rows?')))return;b.disabled=true;
   try{const j=await call({act:'binrestore',id});++binSeq;BN=BN.filter(x=>String(x.id)!==String(id));ok('Restored '+j.n+(j.n===1?' entry.':' entries.')+(j.orphan?' Note: neither person has the other as a party now, so the entries show once a party is added again.':''))}catch(e){fail(e);if(/Not found|expired|more than 15/.test(e.message))BN=BN.filter(x=>String(x.id)!==String(id))}render()},
