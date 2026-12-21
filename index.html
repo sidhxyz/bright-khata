@@ -338,7 +338,7 @@ const LEGAL={"p": "<p><b>Last updated:<\/b> 05 December 2026<\/p><p><b>Operated 
 /* 2FA (Google Authenticator) */
 function tfOn(){return !!(D.me&&D.me.tfa)}
 function TFW(){return '<div id="tfw"'+(V.tf?'':' hidden')+'><label for="tfc">Google Authenticator code</label><input id="tfc" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div class="cen"><button class="lnk" data-k="tfl">Lost your authenticator? Request 2FA off</button></div></div>'}
-function tfRow(){return tfOn()?'<div class="tfr"><div class="tfi"><b>2FA is on</b><small>Google Authenticator</small></div><button class="ghost" data-k="tfask">Turn off 2FA</button></div>':'<small>Add a second step at sign in with the free Google Authenticator app.</small><button class="ghost w" data-k="tfs" style="margin-top:8px">Turn on 2FA</button>'}
+function tfRow(){return tfOn()?'':'<small>Add a second step at sign in with the free Google Authenticator app.</small><button class="ghost w" data-k="tfs" style="margin-top:8px">Turn on 2FA</button>'}
 function tfOffSheet(){V.sh={t:'tfx'};sheet(hd('Turn off 2FA')+'<p style="margin:12px 0 0;color:var(--mute)">Open Google Authenticator and type the current 6-digit code to turn 2FA off.</p><label for="tfo">Google Authenticator code</label><input id="tfo" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="tfx">Turn off 2FA</button><button class="ghost w" data-k="x">Cancel</button>')}
 function tfReqDone(m,r){V.sh={t:'tf3'};sheet(hd('2FA off request')+'<div class="note">Your request is sent to the admin. The admin will check with you and turn 2FA off.</div><ol class="stp"><li>When the admin turns 2FA off, sign in with your password only.</li><li>You can turn 2FA on again any time from Profile.</li></ol><button class="pri w" data-k="x">Done</button>')}
 function auth(){const F=[['M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3-3m-3 3 3 3','Shared two-way ledger','Both of you see the same entries.'],['M20 11a8 8 0 0 0-14.9-3M4 5v3.5h3.5M4 13a8 8 0 0 0 14.9 3M20 19v-3.5h-3.5','Instant sync','Entries reach both phones in real time.'],['M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6M10 19a2 2 0 0 0 4 0','Due-date reminders','Due alerts, plus WhatsApp and SMS reminders.'],['M5.5 6h13A2.5 2.5 0 0 1 21 8.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 15.5v-7A2.5 2.5 0 0 1 5.5 6zM3 10.5h18M7 15h3','Accounts, cards and loans','Balances, card dues and loans in one place.']],
@@ -1461,7 +1461,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.65';
+const BUILD='1.1.1.66';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
@@ -1761,7 +1761,10 @@ function gPick(c){let m='';try{m=JSON.parse(atob(c.split('.')[1].replace(/-/g,'+
  V.gcc=c;if(s){s.hidden=false;s.innerHTML='Selected: <b>'+esc(m||'Google account')+'</b>'}}
 
 /* Profile > Security: change (or link) the Google account */
-function gRow(){const e=(D.me&&D.me.gem)||'';return '<div class="tfr"><div class="tfi"><b>Google sign in</b><small>'+(e?esc(e):'Not linked')+'</small></div><button class="ghost" data-k="gchg">'+(e?'Change':'Link')+'</button></div>'}
+function gRow(){
+ if(goOn()||D.me?.gem)return '';
+ return '<div class="tfr"><div class="tfi"><b>Google sign in</b><small>Not linked</small></div><button class="ghost" data-k="gchg">Link</button></div>';
+}
 function gChgSheet(){const e=(D.me&&D.me.gem)||'',go=goOn();V.gcc=V.gco=null;V.gst=0;V.sh={t:'gc'};
  sheet(hd(e?'Change Google account':'Link Google account')+'<p style="margin:12px 0 0;color:var(--mute)">'+(e?'Now linked: <b>'+esc(e)+'</b>. ':'')+(go?'First confirm with your current Google account, then choose the new one.':'Enter your password, then choose the Google account you want to sign in with.')+'</p>'
  +(go?'':'<label for="gcp">Password</label><input id="gcp" type="password" autocomplete="current-password">')
