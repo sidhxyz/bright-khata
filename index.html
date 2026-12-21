@@ -75,7 +75,7 @@ body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webki
 /* v15: Withdraw from / Credit to dropdown + Accounts tab */
 .dd{position:relative;margin-top:6px}.ddb,.ddo{width:100%;display:flex;align-items:center;gap:10px;text-align:left;background:#fff;color:var(--ink);font-weight:500}.ddb{border:1.5px solid var(--line);border-radius:14px;padding:8px 12px;min-height:58px}.dd.open .ddb{border-color:var(--pri);box-shadow:0 0 0 3px var(--tint)}.ddb .car{color:var(--mute);font-size:16px;transition:transform .2s}.dd.open .car{transform:rotate(180deg)}
 .dgt{flex:1;min-width:0;display:block}.dgt b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dgt small{display:block;color:var(--mute);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dbl{flex:none}.dbl b{font-size:14px}
-.ddl{margin-top:6px;border:1.5px solid var(--line);border-radius:14px;background:#fff;max-height:270px;overflow-y:auto;box-shadow:0 10px 24px -14px rgba(20,23,59,.4)}.ddl[hidden]{display:none}
+.ddl{overscroll-behavior-y:contain;margin-top:6px;border:1.5px solid var(--line);border-radius:14px;background:#fff;max-height:270px;overflow-y:auto;box-shadow:0 10px 24px -14px rgba(20,23,59,.4)}.ddl[hidden]{display:none}
 .ddo{border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 12px;min-height:58px}.ddo:last-child{border-bottom:0}.ddo.on{background:var(--tint)}.ddo .ck{color:var(--pri);font-weight:800}.ddo.add .dgt b{color:var(--pri)}.ait.plus{font-size:24px;font-weight:600;line-height:1}
 
 .nav button{position:relative;font-weight:600}.nav button.on{font-weight:800}.nav button.on svg{background:var(--tint);padding:4px 18px;box-sizing:content-box;border-radius:999px}.nav button.on::before{content:"";position:absolute;top:-5px;left:22%;right:22%;height:3px;border-radius:0 0 4px 4px;background:var(--pri)}
@@ -538,9 +538,24 @@ function party(l){if(V.khp!==l.id){V.khp=l.id;V.kh='';V.nk=[];V.khx=0}if(V.kh&&!
 /* ===== Gestures ===== */
 let TX=null,PR=0;
 const atTop=el=>{for(;el&&el!==document.body&&el.nodeType===1;el=el.parentElement){if(el.scrollHeight>el.clientHeight+1){const o=getComputedStyle(el).overflowY;if((o==='auto'||o==='scroll')&&el.scrollTop>0)return false}}return (document.scrollingElement.scrollTop||0)===0};
-document.addEventListener('touchstart',e=>{const t=e.touches[0];if(!t)return;TX={x:t.clientX,y:t.clientY,edge:t.clientX<28,sheet:!!e.target.closest('#ov .sh'),top:atTop(e.target),sheetTop:(()=>{const sh=document.querySelector('#ov .sh');return !sh||sh.scrollTop===0})()}},{passive:true});
+// A gesture belongs to the list it started in, even at either scroll boundary.
+function insideSheetScroller(el,sheet){
+ for(;el&&el!==sheet;el=el.parentElement){
+  if(el.matches('[role="listbox"],select,textarea'))return true;
+  if(el.scrollHeight>el.clientHeight&&['auto','scroll'].includes(getComputedStyle(el).overflowY))return true;
+ }
+ return false;
+}
+document.addEventListener('touchstart',e=>{
+ TX=null;
+ if(e.touches.length!==1)return;
+ const t=e.touches[0],sheet=e.target.closest('#ov .sh');
+ if(sheet&&insideSheetScroller(e.target,sheet))return;
+ TX={x:t.clientX,y:t.clientY,edge:t.clientX<28,sheet,top:atTop(e.target),sheetTop:sheet?.scrollTop===0};
+},{passive:true});
+document.addEventListener('touchcancel',()=>{TX=null},{passive:true});
 document.addEventListener('touchend',e=>{if(!TX)return;const t=e.changedTouches[0],T=TX;TX=null;const dx=t.clientX-T.x,dy=t.clientY-T.y,ov=$('#ov'),open=!!ov&&!ov.hidden;
- if(open){ if((T.sheet&&T.sheetTop&&dy>90&&dy>Math.abs(dx)*1.5)||(T.edge&&dx>80&&Math.abs(dy)<60)) shut(); return; }   // swipe down closes any sheet
+ if(open){ if((T.sheet&&T.sheetTop&&dy>90&&dy>Math.abs(dx)*1.5)||(T.edge&&dx>80&&Math.abs(dy)<60)) shut(); return; }
  if(T.edge&&dx>80&&Math.abs(dy)<60){ if(V.pid)goBack(); else if(V.ad!=null)K.adb(); else if(V.tab!=='k')K.tab({dataset:{v:'k'}}); return; }      // swipe from the left edge goes back
  if(!V.pid&&T.top&&A&&dy>140&&dy>Math.abs(dx)*2&&Date.now()-PR>1e4){ PR=Date.now(); sync(1); }                       // pull down refreshes
 },{passive:true});
@@ -1460,7 +1475,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.67';
+const BUILD='1.1.1.68';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
