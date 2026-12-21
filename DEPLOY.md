@@ -108,3 +108,103 @@ isolate the affected operations, retain evidence and have the authorized
 operator compare recovery copies separately. Reconcile writes made since the
 recovery point before considering any database restoration. Require separate
 approval for recovery actions affecting customer data.
+
+## Bell and device push rollout
+
+### Before release
+
+1. Follow the release checklist above, record a D1 Time Travel bookmark and
+   rehearse on an isolated staging Worker, D1, Hub and HTTPS app origin with
+   synthetic users. The checked-in wrangler.toml and index.html point at
+   production. For staging use a separate Wrangler config with staging
+   bindings, change the staging client API and CSP origins, regenerate
+   headers, and verify the network targets before sign-in. Never bind a
+   preview to production data or send a broadcast in production for QA.
+2. In Workers & Pages → the target Worker → Settings → Variables and Secrets,
+   verify VAPID_PUBLIC (base64url uncompressed 65-byte P-256 public point),
+   VAPID_PRIVATE (matching base64url 32-byte private scalar) and VAPID_SUBJECT
+   (valid mailto contact). Reuse the deployed pair. Rotating requires
+   resubscription. Only the public key may reach clients. Restrict
+   ALLOWED_ORIGINS to the authorized client origins, including the admin
+   origin where applicable. Keep existing authentication secrets unchanged.
+3. Confirm DB is D1, HUB is the SQLite-backed Hub Durable Object with
+   alarms, and cron is `*/15 3-15 * * *` UTC. Verify current plan limits for
+   Worker requests, D1 reads/writes and Durable Object operations. Web Push
+   needs no additional paid gateway or Firebase SDK.
+4. Use Node 24, Python 3 and the project's Playwright Chromium setup. Run
+   the regression workflow and these checks at the repository root.
+
+```sh
+python3 make_csp.py --check
+node --input-type=module --check < worker.js
+node --check push-sw.js
+node tests/background.mjs
+node tests/bell-push.mjs
+node tests/bell-browser.cjs
+node tests/bell-offline.cjs
+```
+
+### Release order and verification
+
+1. After approval, coordinate automatic builds so the Worker runs first.
+   Deploy the reviewed revision through the linked Cloudflare production
+   build on main (`npx wrangler deploy` from repository root). If using a
+   manual deployment, avoid a second automatic deployment. Verify a normal
+   API request initializes the Worker. Initialization installs seven
+   idempotent triggers in a single D1 batch. No manual ALTER, data import,
+   new table, or historical notification backfill is required. Confirm the
+   marker is 1 and all seven names appear before proceeding.
+
+```sql
+SELECT v FROM meta WHERE k='bellPush1';
+SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'bk_push_*' ORDER BY name;
+SELECT COUNT(*) AS pending FROM meta WHERE k GLOB 'pq:*';
+```
+
+   Expect bk_push_notes, bk_push_khren, bk_push_khdel, bk_push_oldreq,
+   bk_push_entry_I, bk_push_entry_U and bk_push_entry_D. Stop rollout if
+   any are missing or logs report "Bell delivery triggers unavailable".
+   The trigger writes participate in the original D1 transaction. Check
+   D1 write latency and quotas under a realistic staging broadcast load.
+   External delivery uses background tasks. Monitor queue growth and errors
+   without recording endpoints, session digests, keys or message text.
+2. Publish matching static files via the existing GitHub Pages main build.
+   Verify the new BUILD, matching inline CSP, manifest, icons, sw.js and
+   push-sw.js at the app path over HTTPS. Confirm the app worker owns the
+   app and the push worker owns only the __push/ subdirectory. Reopen old
+   clients once online to refresh. Confirm the correct version in Profile.
+3. In staging use two devices for one test account and another account as
+   sender. Enable alerts explicitly under Profile → Notifications. Verify
+   permission denial leaves Bell usable. Test one payment request, three
+   reminders together, entry changes, pending requests and an admin notice.
+   Compare each eligible device with Bell, including timestamps and taps.
+   Test privacy with details off and with explicit consent. Check sign-out,
+   revoked sessions, switching accounts, expired links and offline recovery.
+   Repeat on Android Chrome and installed PWA, iOS 16.4+ Home Screen PWA,
+   and supported desktop browsers, including active, minimized, closed-tab,
+   locked and restarted states. Verify ordinary app updates and offline load.
+
+### Delivery limits and recovery
+
+- Existing ps: and px: metadata bind devices and consent. pd: records detail
+  consent for a session, pe: timestamps current entry requests and pq: holds
+  transient delivery references. At most five subscriptions per account.
+  Sign-out revokes delivery. Explicit background consent can allow generic
+  alerts up to 60 days from registration while the session row exists,
+  subject to the 180-day absolute limit. Details require an active session
+  within the 30-day idle limit. Opening protected content requires sign-in.
+- Jobs can be reclaimed after two minutes. Temporary transport failures
+  retry after 1, 5 and 30 additional minutes. Offline TTL is capped at
+  24 hours from the event. Cron recovery runs 08:30–21:15 IST. Old, deleted
+  or unauthorized items can be skipped. Device replay suppression stores
+  up to 1,024 IDs for 48 hours. Provider acceptance cannot guarantee
+  display. The OS controls vibration, sound, grouping and truncation.
+- On a client failure, restore the prior matched static package and retain
+  the compatible Worker while investigating. For Worker rollback, pause
+  writes during an approved maintenance window, record a fresh bookmark,
+  drain or expire outstanding jobs and alarms, and coordinate reverting
+  the Worker with disabling the seven listed triggers and removing only
+  their bellPush1 marker under separate migration approval. Reconcile
+  residual delivery metadata before re-enabling. Avoid overlapping legacy
+  and new senders. Never restore the financial database to undo a push
+  release.

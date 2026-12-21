@@ -220,6 +220,7 @@ let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem
 const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary negative id: it is the NEWEST
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
 function endSession(deleted=false,external=false){
+ pendingAlert=null;
  const prior=A;
  resetReads(deleted);priorReads=[];
  A=null;
@@ -318,7 +319,7 @@ const LIN=1;   // 0 = everything comes through /sync instead of straight over th
 // a new entry from the other side arrives inside the live message itself. Used only when nothing was missed (revision is exactly +1) and I already know that party; otherwise the normal /sync runs.
 function ltLive(j){try{const x=j.e;if(!LIN||!A||SB||OP||j.r!==R+1||!x||!(x.id>0))return false;const l=D.links.find(p=>p.ph===x.f);if(!l)return false;
  if(x.t==='u'||x.t==='x'){const en=D.entries.find(e=>e.id===x.id&&e.link===l.id);if(!en||en.st!=='a')return false;   // an edit, or a delete request / "keep", on an entry I already have
-  if(x.t==='u'){en.amt=x.amt;en.note=x.note||'';en.d=x.d;en.due=x.due||''}else en.del=x.del?'them':null}
+  if(x.t==='u'){en.amt=x.amt;en.note=x.note||'';en.d=x.d;en.due=x.due||''}else{en.del=x.del?'them':null;en.at=x.at}}
  else{if(D.entries.some(e=>e.id===x.id))return false;
   const ne={id:x.id,link:l.id,st:'a',dir:x.dir==='g'?'r':'g',amt:x.amt,note:x.note||'',d:x.d,kh:x.kh||'',due:x.due||'',mine:false,del:null,er:null};
   D.entries=D.entries.filter(e=>e.id>0).concat([ne]).sort((a,b)=>a.id-b.id).concat(D.entries.filter(e=>e.id<=0))}
@@ -755,7 +756,7 @@ function sheet(h){
  o.hidden=false;modalFocus.update();
 }
 let SUP=0;   // set while we pop our own history entry, so its popstate is ignored
-function hideSheet(){V.gc=V.gcc=V.gco=V.tfk=V.tfu=null;$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;V.dr=null;V.pa=null;V.fo=0;render()}
+function hideSheet(){V.gc=V.gcc=V.gco=V.tfk=V.tfu=null;$('#ov').hidden=true;$('#ov').innerHTML='';V.sh=null;V.dr=null;V.pa=null;V.fo=0;render();if(pendingAlert)setTimeout(openAlert,0)}
 function shut(){if(history.state&&history.state.ov&&!SUP){SUP=1;history.back()}hideSheet()}
 function goBack(){if(history.state&&history.state.pid){history.back()}else{V.pid=0;render()}}
 window.addEventListener('popstate',()=>{if(SUP){SUP=0;return}const o=$('#ov');if(o&&!o.hidden){hideSheet();return}if(V.pid){V.pid=0;render();return}if(V.ad!=null){V.ad=null;render();scrollTo(0,0);return}const t=(history.state&&history.state.tab)||'k';if(t!==V.tab){V.tab=t;render()}});
@@ -793,26 +794,44 @@ function xkSheet(e,mode){const mv=mode==='move',l=lk(e.link),cur=khN(e),L=khList
 async function xkGo(name,b){const e=D.entries.find(x=>x.id===V.sh.id);if(!e)return;const mv=V.sh.mode==='move';if(b){b.style.opacity='.5';b.style.pointerEvents='none'}
  try{await api('/entry/khata',{id:e.id,kh:name,mode:V.sh.mode});await sync(1);V.sh={t:'xkd'};sheet(hd(mv?'Entry moved':'Entry copied')+'<div class="note">'+(mv?'Moved':'Copied')+' to khata <b>'+esc(name)+'</b>.</div><button class="pri w" data-k="x">Done</button>')}
  catch(er){if(b){b.style.opacity='';b.style.pointerEvents=''}msg('se',er.message)}}
+function xSheet(e,mode){const mv=mode==='move',L=cpSorted().filter(l=>l.id!==e.link);V.sh={t:'x',id:e.id,mode};
+ sheet(hd(mv?'Move entry':'Copy entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave ':'You got ')+fmt(e.amt)+'</b> · '+dt(e.d)+'<br>Khata '+esc(khN(e))+(e.due?' · Due '+dt(e.due):'')+(e.note?'<br><small>'+esc(e.note)+'</small>':'')+'</p><div class="note">'+(mv?(e.st==='a'&&!dirDel(e)?'A new entry is added to the party you pick. The original stays until '+esc(nm(lk(e.link)))+' agrees to delete it.':'A new entry is added to the party you pick, and this one is deleted.'):'A new entry with the same details is added to the party you pick. This one stays as it is.')+'</div>'+(L.length?'<input id="xps" type="search" aria-label="Search name or mobile number" name="s_xps" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile number" autocomplete="off" style="margin-top:12px"><label id="xpt">Recent parties</label><div class="list" id="xpl" style="margin-top:6px">'+cpRows(cpList('',e.link),'xt')+'</div>':'<div class="note">No other party yet. Add a party in Khatabook first.</div>')+'<div class="err" id="se" role="alert"></div><button class="ghost w" data-k="x">Close</button>')}
+/* Edit an entry: no approval needed, the other party gets a notice in the bell */
+function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id};
+ sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>')}
+async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
+async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
+// BEGIN shared bell renderer
+function bellContent(type,n,w){
+ const r=n,e=n,d=e.st==='a';
 function paymentNote(n,w){
  let k='';try{k=JSON.parse(n.info||'{}').kh||''}catch{}
  return w+' requests payment of <b class="bad">'+fmt(n.amt)+'</b>'+(k?' for '+esc(k):'')+'. Please clear it.'
 }
 function dueNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}const g=n.name==='get',s0=c.s||'d0',k=+c.n||0,lead=s0==='od'?'Overdue'+(k>0?' by '+k+(k===1?' day':' days'):''):s0==='d1'?'Due tomorrow':s0==='d7'?'Due in '+k+' days':'Due today';return lead+': '+(g?'collect <b class="ok">'+fmt(n.amt)+'</b> from '+w:'pay <b class="bad">'+fmt(n.amt)+'</b> to '+w)+(c.k&&c.k!=='Personal'?' ('+esc(c.k)+')':'')+'.'}
 function kmNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}return w+' moved an entry of <b>'+fmt(n.amt)+'</b> from khata “'+esc(c.f||'')+'” to “'+esc(c.t||'')+'”.'}
-function xSheet(e,mode){const mv=mode==='move',L=cpSorted().filter(l=>l.id!==e.link);V.sh={t:'x',id:e.id,mode};
- sheet(hd(mv?'Move entry':'Copy entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave ':'You got ')+fmt(e.amt)+'</b> · '+dt(e.d)+'<br>Khata '+esc(khN(e))+(e.due?' · Due '+dt(e.due):'')+(e.note?'<br><small>'+esc(e.note)+'</small>':'')+'</p><div class="note">'+(mv?(e.st==='a'&&!dirDel(e)?'A new entry is added to the party you pick. The original stays until '+esc(nm(lk(e.link)))+' agrees to delete it.':'A new entry is added to the party you pick, and this one is deleted.'):'A new entry with the same details is added to the party you pick. This one stays as it is.')+'</div>'+(L.length?'<input id="xps" type="search" aria-label="Search name or mobile number" name="s_xps" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile number" autocomplete="off" style="margin-top:12px"><label id="xpt">Recent parties</label><div class="list" id="xpl" style="margin-top:6px">'+cpRows(cpList('',e.link),'xt')+'</div>':'<div class="note">No other party yet. Add a party in Khatabook first.</div>')+'<div class="err" id="se" role="alert"></div><button class="ghost w" data-k="x">Close</button>')}
-/* Edit an entry: no approval needed, the other party gets a notice in the bell */
-function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id};
- sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>')}
 /* Bell text for an edited entry */
 function editNote(n,w){let c=[];try{c=JSON.parse(n.info||'[]')}catch(e){}const L={amt:'Amount',note:'Note',d:'Date',due:'Due date'},val=(k,v)=>k==='amt'?fmt(+v):(k==='d'||k==='due')?(v?dt(v):'None'):(v?esc(v):'None');
  return w+' edited an entry of <b>'+fmt(n.amt)+'</b>.'+c.map(x=>L[x[0]]?'<br><small>'+L[x[0]]+': '+val(x[0],x[1])+' → <b>'+val(x[0],x[2])+'</b></small>':'').join('')}
 function krNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}const f=esc(c.f||''),t=esc(c.t||'');return n.kind==='krok'?w+' agreed. Khata “'+f+'” is now “'+t+'”.':w+' kept the name of khata “'+f+'”. The rename was not approved.'}
 function kdNote(n,w){let c={};try{c=JSON.parse(n.info||'{}')}catch(e){}const k=esc(c.k||'');return n.kind==='kdok'?w+' agreed. Khata “'+k+'” and its entries were deleted.':w+' kept khata “'+k+'”. The delete was not approved.'}
-async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
-async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
-function bell(){const Q=reqs().filter(e=>lk(e.link)),N=nts(),KR=krIn(),KD=kdIn(),OR=orIn(),ago=t=>{const m=Math.max(1,Math.round((Date.now()-t)/6e4));return m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' d ago'};V.sh={t:'b'};if(N.some(x=>!x.seen))api('/note',{act:'read'},true).then(()=>sync(1)).catch(()=>{});
- sheet(hd('Notifications')+'<div id="pushrow" data-full="0">'+pRow(0)+'</div>'+(N.length?N.map(n=>{const l=D.links.find(x=>x.ph===n.ph),w=esc(l?nm(l):(n.name||'+91 '+n.ph));return '<div class="q"><p>'+(n.kind==='msg'?'<b>Bright Khata</b><br>'+esc(n.name):n.kind==='due'?dueNote(n,w):n.kind==='ldue'?(n.name==='i'?'Ledger due: <b class="ok">'+fmt(n.amt)+'</b> money in.':'Ledger due: <b class="bad">'+fmt(n.amt)+'</b> money out.'):n.kind==='acdue'?'Outstanding balance for <b>'+w+'</b>: <b class="bad">'+fmt(n.amt)+'</b>.':n.kind==='orok'?w+' accepted the khata you shared. It is now in their khata.':n.kind==='orno'?w+' did not accept the khata you shared. Nothing changed.':n.kind==='kmove'?kmNote(n,w):n.kind==='krok'||n.kind==='krno'?krNote(n,w):n.kind==='kdok'||n.kind==='kdno'?kdNote(n,w):n.kind==='edit'?editNote(n,w):n.kind==='pay'?paymentNote(n,w):w+' deleted you from their khata.')+'<br><small>'+ago(n.at)+'</small></p><div>'+((n.kind==='pay'||n.kind==='due'||n.kind==='edit'||n.kind==='krok'||n.kind==='krno'||n.kind==='kdok'||n.kind==='kdno'||n.kind==='kmove'||n.kind==='orok')&&l?'<button class="y" data-k="ngo" data-ph="'+esc(n.ph)+'">Open</button>':'')+'<button data-k="ndis" data-id="'+n.id+'">Dismiss</button></div></div>'}).join('')+(N.length>1?'<button class="ghost w" data-k="nclr">Clear all</button>':''):'')+(Q.length?'<small style="display:block;margin-top:14px">Entries waiting for your OK</small>'+Q.map(e=>{const l=lk(e.link),d=e.st==='a';if(d&&e.er)return '<div class="q"><p>'+esc(nm(l))+' wants to change an entry: <span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span> → <b>'+fmt(e.er.amt)+'</b> · '+dt(e.er.d)+(e.er.note?' · '+esc(e.er.note):'')+'</p><div><button class="y" data-k="eacc" data-id="'+e.id+'">Accept</button><button data-k="erej" data-id="'+e.id+'">Reject</button></div></div>';return '<div class="q"><p>'+esc(nm(l))+(d?' wants to delete ':' says ')+'<span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span>'+(e.note?' · '+esc(e.note):'')+' · '+dt(e.d)+'</p><div><button class="y" data-k="'+(d?'del':'acc')+'" data-id="'+e.id+'">'+(d?'Delete':'Accept')+'</button><button data-k="'+(d?'keep':'rej')+'" data-id="'+e.id+'">'+(d?'Keep':'Reject')+'</button></div></div>'}).join(''):'')+(KR.length?'<small style="display:block;margin-top:14px">Khata rename requests</small>'+KR.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to rename khata “'+esc(r.f)+'” to “'+esc(r.t)+'”.</p><div><button class="y" data-k="kra" data-id="'+r.id+'">Agree</button><button data-k="krr" data-id="'+r.id+'">Keep name</button></div></div>'}).join(''):'')+(KD.length?'<small style="display:block;margin-top:14px">Khata delete requests</small>'+KD.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+esc(nm(l))+' wants to delete khata “'+esc(r.k)+'” and all its entries.</p><div><button class="y" data-k="kda" data-id="'+r.id+'">Agree</button><button data-k="kdr" data-id="'+r.id+'">Keep khata</button></div></div>'}).join(''):'')+(OR.length?'<small style="display:block;margin-top:14px">Khata shared with you</small>'+OR.map(r=>{const l=lk(r.link),w=l?nm(l):(r.name||'+91 '+r.ph);return '<div class="q"><p>'+esc(w)+' wants to share a khata with you. You get only the entries you do not have. They are added to your khata, you can edit them, and they count in your balance.</p><div><button class="y" data-k="ora" data-id="'+r.id+'">Accept</button><button data-k="orr" data-id="'+r.id+'">Reject</button></div></div>'}).join(''):'')+(N.length||Q.length||KR.length||KD.length||OR.length?'':'<div class="empty" style="margin-top:12px"><b>You\'re all caught up</b><p>Payment notices will show here.</p></div>'))}
+ if(type==='e'&&d&&e.er)return w+' wants to change an entry: <span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span> → <b>'+fmt(e.er.amt)+'</b> · '+dt(e.er.d)+(e.er.note?' · '+esc(e.er.note):'');
+ if(type==='e')return w+(d?' wants to delete ':' says ')+'<span class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'you gave ':'you got ')+fmt(e.amt)+'</span>'+(e.note?' · '+esc(e.note):'')+' · '+dt(e.d);
+ if(type==='r')return w+' wants to rename khata “'+esc(r.f)+'” to “'+esc(r.t)+'”.';
+ if(type==='k')return w+' wants to delete khata “'+esc(r.k)+'” and all its entries.';
+ if(type==='o')return w+' wants to share a khata with you. You get only the entries you do not have. They are added to your khata, you can edit them, and they count in your balance.';
+ return n.kind==='msg'?'<b>Bright Khata</b><br>'+esc(n.name):n.kind==='due'?dueNote(n,w):n.kind==='ldue'?(n.name==='i'?'Ledger due: <b class="ok">'+fmt(n.amt)+'</b> money in.':'Ledger due: <b class="bad">'+fmt(n.amt)+'</b> money out.'):n.kind==='acdue'?'Outstanding balance for <b>'+w+'</b>: <b class="bad">'+fmt(n.amt)+'</b>.':n.kind==='orok'?w+' accepted the khata you shared. It is now in their khata.':n.kind==='orno'?w+' did not accept the khata you shared. Nothing changed.':n.kind==='kmove'?kmNote(n,w):n.kind==='krok'||n.kind==='krno'?krNote(n,w):n.kind==='kdok'||n.kind==='kdno'?kdNote(n,w):n.kind==='edit'?editNote(n,w):n.kind==='pay'?paymentNote(n,w):n.kind==='del'?w+' deleted you from their khata.':esc(n.name||'You have a new notification.');
+}
+// END shared bell renderer
+const opensParty=n=>['pay','due','edit','krok','krno','kdok','kdno','kmove','orok'].includes(n.kind);
+function bell(){
+ const focus=V.sh?.t==='b'?V.sh.focus:null;
+ const Q=reqs().filter(e=>lk(e.link)),N=nts(),KR=krIn(),KD=kdIn(),OR=orIn(),ago=t=>{const m=Math.max(1,Math.round((Date.now()-t)/6e4));return m<60?m+' min ago':m<1440?Math.round(m/60)+' hr ago':Math.round(m/1440)+' d ago'};V.sh={t:'b',focus};
+ const when=x=>x.at?'<br><small>'+ago(x.at)+'</small>':'';
+ if(N.some(x=>!x.seen))api('/note',{act:'read'},true).then(()=>sync(1)).catch(()=>{});
+ sheet(hd('Notifications')+'<div id="pushrow" data-full="0">'+pRow(0)+'</div>'+(N.length?N.map(n=>{const l=D.links.find(x=>x.ph===n.ph),w=esc(l?nm(l):(n.name||'+91 '+n.ph));return '<div class="q"><p>'+(bellContent('n',n,w))+'<br><small>'+ago(n.at)+'</small></p><div>'+(opensParty(n)&&l?'<button class="y" data-k="ngo" data-ph="'+esc(n.ph)+'">Open</button>':'')+'<button data-k="ndis" data-id="'+n.id+'">Dismiss</button></div></div>'}).join('')+(N.length>1?'<button class="ghost w" data-k="nclr">Clear all</button>':''):'')+(Q.length?'<small style="display:block;margin-top:14px">Entries waiting for your OK</small>'+Q.map(e=>{const l=lk(e.link),d=e.st==='a';if(d&&e.er)return '<div class="q"><p>'+bellContent('e',e,esc(nm(l)))+when(e)+'</p><div><button class="y" data-k="eacc" data-id="'+e.id+'">Accept</button><button data-k="erej" data-id="'+e.id+'">Reject</button></div></div>';return '<div class="q"><p>'+bellContent('e',e,esc(nm(l)))+when(e)+'</p><div><button class="y" data-k="'+(d?'del':'acc')+'" data-id="'+e.id+'">'+(d?'Delete':'Accept')+'</button><button data-k="'+(d?'keep':'rej')+'" data-id="'+e.id+'">'+(d?'Keep':'Reject')+'</button></div></div>'}).join(''):'')+(KR.length?'<small style="display:block;margin-top:14px">Khata rename requests</small>'+KR.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+bellContent('r',r,esc(nm(l)))+when(r)+'</p><div><button class="y" data-k="kra" data-id="'+r.id+'">Agree</button><button data-k="krr" data-id="'+r.id+'">Keep name</button></div></div>'}).join(''):'')+(KD.length?'<small style="display:block;margin-top:14px">Khata delete requests</small>'+KD.map(r=>{const l=lk(r.link);return '<div class="q"><p>'+bellContent('k',r,esc(nm(l)))+when(r)+'</p><div><button class="y" data-k="kda" data-id="'+r.id+'">Agree</button><button data-k="kdr" data-id="'+r.id+'">Keep khata</button></div></div>'}).join(''):'')+(OR.length?'<small style="display:block;margin-top:14px">Khata shared with you</small>'+OR.map(r=>{const l=lk(r.link),w=l?nm(l):(r.name||'+91 '+r.ph);return '<div class="q"><p>'+bellContent('o',r,esc(w))+when(r)+'</p><div><button class="y" data-k="ora" data-id="'+r.id+'">Accept</button><button data-k="orr" data-id="'+r.id+'">Reject</button></div></div>'}).join(''):'')+(N.length||Q.length||KR.length||KD.length||OR.length?'':'<div class="empty" style="margin-top:12px"><b>You\'re all caught up</b><p>Payment notices will show here.</p></div>'));
+ if(focus)focusAlert(focus);
+}
 /* Profile + UPI */
 function profile(){V.sh={t:'pf'};sheet(hd('Profile')+'<div class="cmp"><div class="pf"><span class="av big">'+esc(ini(A.name))+'</span><div><b>'+esc(A.name)+'</b><small>+91 '+esc(A.phone)+'</small></div></div><h3>Personal</h3><label for="pfn">Name</label><input id="pfn" maxlength="40" value="'+esc(A.name)+'" autocomplete="name"><label for="pfu">UPI ID (to receive money)</label><input id="pfu" maxlength="64" placeholder="name@bank" value="'+esc(myU())+'" autocapitalize="none" autocomplete="off" spellcheck="false"><small class="hint">Your parties see this UPI ID in your khata, reminders and statements.</small><div class="err" id="se" role="alert"></div><button class="pri w" data-k="sp">Save profile</button><div class="pq"><button class="ghost" data-k="upa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg><span>Update app</span></button><button class="ghost" data-k="out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg><span>Sign out</span></button><button class="ghost dl" data-k="sec" data-v="secdel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg><span>Delete</span></button></div><div class="err" id="ue" role="alert"></div>'+'<h3>Security</h3><small>On shared devices, sign out before leaving.</small>'+gRow()+'<h3>Notifications</h3><div id="pushrow" data-full="1">'+pSplit().st+'</div><div id="pactbox">'+pSplit().bt+'</div>'+'<h3>Legal</h3><div class="lgr"><button class="ghost" data-k="legal" data-v="p">Privacy Policy</button><button class="ghost" data-k="legal" data-v="t">Terms and Conditions</button></div><small>Bright Khata is only for people aged 18 years or older.</small>'+'<div id="secdel" hidden><h3 style="color:var(--bad)">Delete account</h3><small>Permanently removes your profile, parties and ledger. Entries shared with others stay with them.</small><label for="dpw">Enter your password to confirm</label><input id="dpw" type="password" autocomplete="current-password"><div class="err" id="de" role="alert"></div><button class="dngl w" data-k="delacc">Delete account</button></div>'+'<p class="ver">Version '+esc(BUILD)+'</p></div>')}
 /* More options + delete party */
@@ -1142,11 +1161,101 @@ async function act(id,a){const e=D.entries.find(x=>x.id===+id);
   else{if(a==='eacc'&&x.er&&!x.er.me){x.amt=x.er.amt;x.d=x.er.d;x.note=x.er.note;x.due=x.er.due}x.er=null}},'Couldn’t update entry');
  try{await api('/entry/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync()}}catch(x){inf('Couldn’t update entry',x.message)}} /* ===== Optional background alerts =====
    Uses its own service worker (push-sw.js, scope ./__push/) so sw.js is not touched. */
+// Route only after a fresh authenticated check. Never accept URLs from push.
+let pendingAlert=null,openingAlert=false;
+function focusAlert({type,id}){
+ if(!Number.isSafeInteger(id))return;
+ V.sh.focus={type,id};
+ const button={n:'ndis',r:'kra',k:'kda',o:'ora'}[type];
+ for(const key of type==='e'?['eacc','del','acc']:[button]){
+  const hit=document.querySelector('#ov [data-k="'+key+'"][data-id="'+id+'"]');
+  if(hit){
+   const card=hit.closest('.q');
+   card.tabIndex=-1;card.scrollIntoView({block:'center'});card.focus({preventScroll:true});
+   break;
+  }
+ }
+}
+function receiveAlert(value){
+ if(!A||!value||!/^([nrkoet]:[1-9]\d{0,15})?$/.test(value.ref)||!Number.isSafeInteger(value.at))return;
+ if(value.binding!==localStorage.getItem('bk_pb'))return;
+ pendingAlert={...value,owner:A};
+ openAlert();
+}
+async function openAlert(){
+ const item=pendingAlert;
+ if(!item||openingAlert||item.owner!==A||!A||OP||V.sh&&V.sh.t!=='b')return;
+ openingAlert=true;
+ try{
+  const {ref,at,binding}=item;
+  const target=ref?await api('/push/open',{ref,at,binding},true):null;
+  await sync(1);
+  if(item!==pendingAlert||item.owner!==A||OP||V.sh&&V.sh.t!=='b')return;
+  const type=target?.type,id=target?.id;
+  if(type==='t'){
+   const entry=D.entries.find(x=>x.id===id);
+   if(!entry||!lk(entry.link))return;
+   pendingAlert=null;
+   if(V.sh)hideSheet();
+   V.tab='k';K.open({dataset:{id:entry.link}});entryView(entry);return;
+  }
+  const synced=type==='n'&&nts().find(x=>x.id===id);
+  const row=synced||target?.note;
+  const party=row&&opensParty(row)&&D.links.find(x=>x.ph===row.ph);
+  pendingAlert=null;
+  if(party){
+   if(V.sh)hideSheet();
+   V.tab='k';K.open({dataset:{id:party.id}});return;
+  }
+  // A retained note can be older than the 50 shown by /sync.
+  if(type==='n'&&!synced&&row){
+   const l=D.links.find(x=>x.ph===row.ph);
+   V.sh={t:'alert'};
+   sheet(hd('Notifications')+'<div class="q"><p>'+bellContent('n',row,esc(l?nm(l):row.name||'+91 '+row.ph))+'<br><small>'+esc(new Date(row.at).toLocaleString())+'</small></p></div>');
+   return;
+  }
+  if(V.sh)V.sh.focus=null;
+  bell();
+  if(type)focusAlert(target);
+ }catch(e){
+  if(e.status&&e.status<500&&pendingAlert===item)pendingAlert=null;
+ }finally{
+  openingAlert=false;
+  if(pendingAlert&&item!==pendingAlert)queueMicrotask(openAlert);
+ }
+}
+if('serviceWorker' in navigator){
+ navigator.serviceWorker.addEventListener('message',e=>{
+  if(e.data?.kind==='bk-alert'&&e.source?.scriptURL===new URL('push-sw.js',location.href).href)receiveAlert(e.data.alert);
+ });
+ addEventListener('online',openAlert);
+ const readAlert=()=>{
+  if(!location.hash.startsWith('#bk-alert='))return;
+  const fragment=location.hash.slice(10);
+  history.replaceState(history.state,'',location.pathname+location.search);
+  try{receiveAlert(JSON.parse(decodeURIComponent(fragment)))}catch{}
+ };
+ addEventListener('load',readAlert);addEventListener('hashchange',readAlert);
+}
+
 const PSUP=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
 const pOn=()=>{try{return PSUP()&&Notification.permission==='granted'&&localStorage.getItem('bk_push')==='1'}catch(e){return false}};
 async function pReg(){const r=await navigator.serviceWorker.register(new URL('push-sw.js',location.href).href,{scope:new URL('__push/',location.href).href,updateViaCache:'none'});
  const w=r.installing||r.waiting||r.active;if(w&&w.state!=='activated')await new Promise(res=>{const f=()=>{if(w.state==='activated'){w.removeEventListener('statechange',f);res()}};w.addEventListener('statechange',f);setTimeout(res,8000)});return r}
 // remembered for push-sw.js, so it can report a replaced subscription while the app is closed
+function maskAlerts(){
+ return new Promise((resolve,reject)=>{
+  const o=indexedDB.open('bk-push',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('kv');
+  o.onerror=()=>reject(o.error);
+  o.onsuccess=()=>{
+   const db=o.result,t=db.transaction('kv','readwrite'),kv=t.objectStore('kv'),q=kv.get('cfg');
+   q.onsuccess=()=>{if(q.result)kv.put({...q.result,details:false},'cfg')};
+   t.oncomplete=()=>{db.close();resolve()};
+   t.onabort=()=>{db.close();reject(t.error)};
+  };
+ });
+}
 function pSave(v){
  return new Promise((resolve,reject)=>{
   const o=indexedDB.open('bk-push',1);
@@ -1171,7 +1280,7 @@ function pCheck(owner){
 }
 function pForget(){
  try{
-  for(const k of ['bk_push','bk_long','bk_pe','bk_pf','bk_pt'])localStorage.removeItem(k);
+  for(const k of ['bk_pb','bk_detail','bk_push','bk_long','bk_pe','bk_pf','bk_pt'])localStorage.removeItem(k);
  }catch{}
 
  if(!PSUP())return;
@@ -1184,7 +1293,7 @@ function pForget(){
   for(const n of await rg.getNotifications())n.close();
  }).catch(()=>{});
 }
-async function pSub(owner,background){
+async function pSub(owner,background,details=localStorage.getItem('bk_detail')==='1'){
  pCheck(owner);
  const reg=await pReg(),k=await api('/push/key',{},true);
  pCheck(owner);
@@ -1194,9 +1303,10 @@ async function pSub(owner,background){
  if(sub){const cur=sub.options&&sub.options.applicationServerKey;if(cur){const a=new Uint8Array(cur),b=Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0));if(a.length!==b.length||a.some((v,i)=>v!==b[i])){await sub.unsubscribe();sub=null}}}
  if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0))});try{localStorage.setItem('bk_pf',Date.now())}catch(e){}}
  pCheck(owner);
- await api('/push/sub',{sub:sub.toJSON(),background},true);
+ const {binding}=await api('/push/sub',{sub:sub.toJSON(),background,details},true);
  pCheck(owner);
- await pSave({api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});pCheck(owner);try{localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
+ await pSave({binding,details,api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});pCheck(owner);
+ try{localStorage.setItem('bk_pb',binding);localStorage.setItem('bk_detail',details?'1':'0');localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
 const pSubR=owner=>pLock(async()=>{
  try{await pSub(owner,true)}catch(e){
   pCheck(owner);await new Promise(r=>setTimeout(r,1500));await pSub(owner,true);
@@ -1208,7 +1318,7 @@ const pSubR=owner=>pLock(async()=>{
 function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);return{st:a.replace(m?m[0]:'',''),bt:m?m[0]:''}}
 function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const x=pSplit();e.innerHTML=x.st;const b=$('#pactbox');if(b)b.innerHTML=x.bt}else e.innerHTML=pRow(0)}
 function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are not supported in this browser. On iPhone, add Bright Khata to the Home Screen first (iOS 16.4 or later).</div>':'';
- if(Notification.permission==='denied')return full?'<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>':'';
+ if(Notification.permission==='denied')return '<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>';
  if(pOn())return full?'<div class="note">Push alerts are on for this device.</div>':'';
  return '<div class="note">Allow private alerts for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
 async function pDrop(){
@@ -1218,7 +1328,8 @@ async function pDrop(){
  // The browser must stop delivery even if the server is offline.
  if(sub&&!await sub.unsubscribe()&&await reg.pushManager.getSubscription())throw new Error('Could not stop notifications. Try again or disable them in your browser.');
  localStorage.setItem('bk_poff','1');
- for(const k of ['bk_pe','bk_pt','bk_pf','bk_push','bk_long'])localStorage.removeItem(k);
+ for(const k of ['bk_pe','bk_pt','bk_pf','bk_pb','bk_detail','bk_push','bk_long'])localStorage.removeItem(k);
+ if(reg?.getNotifications)for(const n of await reg.getNotifications().catch(()=>[]))n.close();
  pSave(null).catch(()=>{});
  if(endpoint)await api('/push/unsub',{endpoint},true).catch(()=>{});
 }
@@ -1230,7 +1341,7 @@ const pKeep=()=>{
   if(!pOn()||localStorage.getItem('bk_poff')==='1')return;
   const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
   const sub=rg&&await rg.pushManager.getSubscription();
-  if(sub&&sub.endpoint===localStorage.getItem('bk_pe')&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5)return;
+  if(localStorage.getItem('bk_pb')&&sub&&sub.endpoint===localStorage.getItem('bk_pe')&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5)return;
   await pSub(owner,localStorage.getItem('bk_long')==='1');
   localStorage.setItem('bk_pt',Date.now());pUi();
  }).catch(()=>{});
@@ -1246,9 +1357,28 @@ if(PSUP()){
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
  const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Allow private alerts for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.';
+ const privacy=on?'<button type="button" class="ghost w" data-k="pdetail" aria-pressed="'+(localStorage.getItem('bk_detail')==='1')+'">'+(localStorage.getItem('bk_detail')==='1'?'Hide notification details':'Show notification details')+'</button>':'';
  const btns=on?'<button class="ghost" data-k="ptest">Test</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
- return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
-const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
+ return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+privacy+(btns?'<div class="pact">'+btns+'</div>':'')}
+const K={async pdetail(b){
+ const owner=A,details=localStorage.getItem('bk_detail')!=='1';
+ if(details&&!confirm('Show full notification text, including names and amounts, on this device? It may appear on the lock screen.'))return;
+ b.disabled=true;
+ try{
+  await pLock(async()=>{
+   pCheck(owner);
+   if(!pOn())throw Error('Enable alerts first.');
+   if(!details){
+    localStorage.removeItem('bk_detail');
+    localStorage.removeItem('bk_pt');
+    await maskAlerts();
+    pUi();
+   }
+   await pSub(owner,localStorage.getItem('bk_long')==='1',details);
+  });
+  pUi();
+ }catch(e){b.disabled=false;inf('Could not update alerts',e.message)}
+},async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
   sheet(hd('Turn on 2FA')+'<p style="margin:12px 0 0;color:var(--mute)">1. Tap <b>Open Google Authenticator</b>. If it does not open, install the app, then in it choose <b>Enter a setup key</b> and type the key below (Time based).</p><div class="tpc"><small>Setup key</small><b style="font-size:17px;letter-spacing:2px;word-break:break-all">'+esc(r.secret.match(/.{1,4}/g).join(' '))+'</b><button type="button" class="ghost" data-k="tfk">Copy key</button></div><button class="ghost w" data-k="tfo">Open Google Authenticator</button><p style="margin:12px 0 0;color:var(--mute)">2. Type the 6-digit code the app shows, and '+(goOn()?'confirm with Google':'your password')+'.</p><label for="tfc2">6-digit code</label><input id="tfc2" inputmode="numeric" maxlength="6" autocomplete="one-time-code">'+proofHtml('tfp')+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="tfc">Turn on 2FA</button><button class="ghost w" data-k="x">Cancel</button>');if(goOn())setTimeout(()=>gBtnX(0),0)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  tfo(){if(V.tfu)location.href=V.tfu},
  async tfk(){try{await navigator.clipboard.writeText(V.tfk||'');msg('se','Key copied.',1)}catch(e){prompt('Copy this setup key',V.tfk||'')}},
@@ -1475,7 +1605,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.68';
+const BUILD='1.1.1.69';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
