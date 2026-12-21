@@ -3,14 +3,19 @@ self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('push',e=>{
   let d={};try{d=e.data?e.data.json():{}}catch(x){try{d={body:e.data.text()}}catch(y){}}
-  e.waitUntil(self.registration.showNotification(d.title||'Bright Khata',{
-    body:d.body||'You have a new notification.',
+  e.waitUntil((async()=>{
+    // Never display financial details, including messages queued by older servers.
+    const cfg=await store('readonly',s=>s.get('cfg')).catch(()=>null);
+    if(!cfg)return;
+    await self.registration.showNotification('Bright Khata',{
+    body:d.body==='Push alerts are working on this device.'?d.body:'Open Bright Khata to view an update.',
     icon:new URL('icon-192.png',self.registration.scope.replace(/__push\/$/,'')).href,
     badge:new URL('icon-192.png',self.registration.scope.replace(/__push\/$/,'')).href,
     data:{url:d.url||'./'},
     renotify:false,
     tag:d.id||undefined   // a retried copy replaces the first one instead of showing twice
-  }));
+    });
+  })());
 });
 const store=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('bk-push',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);
   o.onsuccess=()=>{const d=o.result,t=d.transaction('kv',mode),q=fn(t.objectStore('kv'));t.oncomplete=()=>{d.close();res(q.result)};t.onerror=()=>rej(t.error)}});
@@ -26,7 +31,13 @@ self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or
       sub=await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k});
     }
     const j=sub.toJSON(),r=await fetch(c.api+'/push/swap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({old:c.ep,auth:c.auth,sub:j})});
-    if(r.ok)await store('readwrite',s=>s.put({...c,ep:j.endpoint,auth:j.keys.auth},'cfg'));
+    if(r.ok)await store('readwrite',s=>{
+      const current=s.get('cfg');
+      current.onsuccess=()=>{
+        if(current.result?.ep===c.ep&&current.result.auth===c.auth)s.put({...c,ep:j.endpoint,auth:j.keys.auth},'cfg');
+      };
+      return current;
+    });
   })().catch(()=>{}));
 });
 self.addEventListener('notificationclick',e=>{

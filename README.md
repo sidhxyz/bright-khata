@@ -82,3 +82,29 @@ the hidden `#upd` banner are not the current action targets. The ledger
 filter opens `lfSheet`, Cash opens `accSheet(0)` and application updates
 use the `#fup` dialog. Preserve old handlers until compatibility with
 cached clients and active menu paths has been reviewed.
+
+### Background alerts
+
+Run `node tests/background.mjs` on Node 24. The test uses synthetic accounts,
+in-memory SQLite, a mock browser and a mock push sender. It cannot establish
+delivery to a physical device.
+
+- Turning on alerts grants this device a rolling 60-day alert window from
+  its last authenticated push registration. Existing registrations retain
+  the usual session limit until the user turns alerts off and on. An old
+  device without a session binding must reopen the app to register again.
+- The 30-day idle and 180-day absolute login limits still apply. Revocation,
+  removal of the session, or an expired sign-in attempt ends eligibility.
+  After logout or account switching, enable alerts again in Profile.
+- Phone notifications omit financial details. Multiple reminders in one
+  batch can share an alert. See the bell for individual reminders.
+- Existing D1 meta keys with prefix ps: bind registrations. New px: keys
+  retain consent deadlines and pq: keys hold pending device jobs. No DDL
+  is required. Allow for additional D1 reads and writes. Pending jobs can
+  be reclaimed after two minutes and are discarded after one day. The
+  existing scheduled trigger covers daytime IST only. Provider acceptance
+  and the seven-day Web Push TTL do not guarantee display.
+- In isolated staging, verify VAPID, cron, Durable Object alarms and actual
+  delivery with permission on Android Chrome and an iOS Home Screen app.
+  Check offline recovery, reboot, locked screen, duplicate delivery,
+  logout, switching and revocation. Confirm no personal data is visible.
