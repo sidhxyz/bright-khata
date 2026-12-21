@@ -227,6 +227,7 @@ function endSession(deleted=false,external=false){
   try{
    const saved=JSON.parse(localStorage.getItem('bk_a')||'null');
    if(!saved||saved.token===prior?.token){
+    pForget();
     for(const k of ['bk_d','bk_seen','bk_pt','bk_a'])localStorage.removeItem(k);
    }
   }catch{}
@@ -1125,27 +1126,77 @@ async function act(id,a){const e=D.entries.find(x=>x.id===+id);
   if(a==='delete'){if(x.del==='them'||(!x.del&&dirDel(x)))return false;x.del=x.del||'me'}
   else if(a==='keep')x.del=null;
   else{if(a==='eacc'&&x.er&&!x.er.me){x.amt=x.er.amt;x.d=x.er.d;x.note=x.er.note;x.due=x.er.due}x.er=null}},'Couldn’t update entry');
- try{await api('/entry/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync()}}catch(x){inf('Couldn’t update entry',x.message)}} /* ===== Push alerts: every bell notification also arrives as a phone notification =====
+ try{await api('/entry/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync()}}catch(x){inf('Couldn’t update entry',x.message)}} /* ===== Optional background alerts =====
    Uses its own service worker (push-sw.js, scope ./__push/) so sw.js is not touched. */
 const PSUP=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
 const pOn=()=>{try{return PSUP()&&Notification.permission==='granted'&&localStorage.getItem('bk_push')==='1'}catch(e){return false}};
 async function pReg(){const r=await navigator.serviceWorker.register(new URL('push-sw.js',location.href).href,{scope:new URL('__push/',location.href).href,updateViaCache:'none'});
  const w=r.installing||r.waiting||r.active;if(w&&w.state!=='activated')await new Promise(res=>{const f=()=>{if(w.state==='activated'){w.removeEventListener('statechange',f);res()}};w.addEventListener('statechange',f);setTimeout(res,8000)});return r}
 // remembered for push-sw.js, so it can report a replaced subscription while the app is closed
-function pSave(v){try{const o=indexedDB.open('bk-push',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onsuccess=()=>{const d=o.result;d.transaction('kv','readwrite').objectStore('kv').put(v,'cfg').transaction.oncomplete=()=>d.close()}}catch(e){}}
-async function pSub(force){const reg=await pReg(),k=await api('/push/key',{},true);if(!k.key)throw new Error('Push is not set up on the server yet.');
+function pSave(v){
+ return new Promise((resolve,reject)=>{
+  const o=indexedDB.open('bk-push',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('kv');
+  o.onerror=()=>reject(o.error);
+  o.onsuccess=()=>{
+   const d=o.result,t=d.transaction('kv','readwrite');
+   t.oncomplete=()=>{d.close();resolve()};
+   t.onabort=()=>{d.close();reject(t.error)};
+   t.objectStore('kv').put(v,'cfg');
+  };
+ });
+}
+// Serialize subscription changes, including across tabs where Web Locks exist.
+let pTail=Promise.resolve();
+function pLock(fn){
+ const run=()=>navigator.locks?navigator.locks.request('bk-push',fn):fn();
+ const next=pTail.then(run,run);pTail=next.catch(()=>{});return next;
+}
+function pCheck(owner){
+ if(!owner||A!==owner||JSON.parse(localStorage.getItem('bk_a')||'null')?.token!==owner.token)throw Error('Session changed.');
+}
+function pForget(){
+ try{
+  for(const k of ['bk_push','bk_long','bk_pe','bk_pf','bk_pt'])localStorage.removeItem(k);
+ }catch{}
+
+ if(!PSUP())return;
+ pSave(null).catch(()=>{});
+ pLock(async()=>{
+  const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
+  if(!rg||pOn())return;
+  const sub=await rg.pushManager.getSubscription();
+  if(sub)await sub.unsubscribe();
+  for(const n of await rg.getNotifications())n.close();
+ }).catch(()=>{});
+}
+async function pSub(owner,background){
+ pCheck(owner);
+ const reg=await pReg(),k=await api('/push/key',{},true);
+ pCheck(owner);
+ if(!k.key)throw new Error('Push is not set up on the server yet.');
  let sub=await reg.pushManager.getSubscription();
- if(sub&&(force||(sub.expirationTime&&sub.expirationTime<Date.now()+1728e5))){await sub.unsubscribe();sub=null}   // old or expiring subscription: get a fresh one
+ if(sub&&sub.expirationTime&&sub.expirationTime<Date.now()+1728e5){await sub.unsubscribe();sub=null}   // old or expiring subscription: get a fresh one
  if(sub){const cur=sub.options&&sub.options.applicationServerKey;if(cur){const a=new Uint8Array(cur),b=Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0));if(a.length!==b.length||a.some((v,i)=>v!==b[i])){await sub.unsubscribe();sub=null}}}
  if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0))});try{localStorage.setItem('bk_pf',Date.now())}catch(e){}}
- await api('/push/sub',{sub:sub.toJSON()},true);pSave({api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});try{localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
-const pSubR=async()=>{try{return await pSub()}catch(e){await new Promise(r=>setTimeout(r,1500));return await pSub(true)}};   // the phone's push service often fails the first try and works on the second
+ pCheck(owner);
+ await api('/push/sub',{sub:sub.toJSON(),background},true);
+ pCheck(owner);
+ await pSave({api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});pCheck(owner);try{localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
+const pSubR=owner=>pLock(async()=>{
+ try{await pSub(owner,true)}catch(e){
+  pCheck(owner);await new Promise(r=>setTimeout(r,1500));await pSub(owner,true);
+ }
+ pCheck(owner);
+ localStorage.setItem('bk_long','1');localStorage.setItem('bk_push','1');
+ localStorage.setItem('bk_pt',Date.now());localStorage.removeItem('bk_poff');
+});
 function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);return{st:a.replace(m?m[0]:'',''),bt:m?m[0]:''}}
 function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const x=pSplit();e.innerHTML=x.st;const b=$('#pactbox');if(b)b.innerHTML=x.bt}else e.innerHTML=pRow(0)}
 function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are not supported in this browser. On iPhone, add Bright Khata to the Home Screen first (iOS 16.4 or later).</div>':'';
  if(Notification.permission==='denied')return full?'<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>':'';
  if(pOn())return full?'<div class="note">Push alerts are on for this device.</div>':'';
- return '<div class="note">Get every bell notification on your phone, even when the app is closed.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
+ return '<div class="note">Allow private alerts for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
 async function pDrop(){
  const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
  const sub=reg&&await reg.pushManager.getSubscription();
@@ -1153,20 +1204,34 @@ async function pDrop(){
  // The browser must stop delivery even if the server is offline.
  if(sub&&!await sub.unsubscribe()&&await reg.pushManager.getSubscription())throw new Error('Could not stop notifications. Try again or disable them in your browser.');
  localStorage.setItem('bk_poff','1');
- for(const k of ['bk_pe','bk_pt','bk_pf','bk_push'])localStorage.removeItem(k);
- pSave(null);
+ for(const k of ['bk_pe','bk_pt','bk_pf','bk_push','bk_long'])localStorage.removeItem(k);
+ pSave(null).catch(()=>{});
  if(endpoint)await api('/push/unsub',{endpoint},true).catch(()=>{});
 }
-const pKeep=async()=>{try{if(!A||!PSUP()||Notification.permission!=='granted'||localStorage.getItem('bk_poff')==='1')return;   // lost flag or new login on a device that already allowed alerts: turn them back on, unless the user tapped Turn off
- const n=Date.now();let ch=0;try{const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href),s=rg&&await rg.pushManager.getSubscription();ch=!s||s.endpoint!==localStorage.getItem('bk_pe')}catch(e){}   // the browser changed or lost the subscription: tell the server right away
- if(pOn()&&!ch&&n-(+localStorage.getItem('bk_pt')||0)<216e5)return;await pSub(n-(+localStorage.getItem('bk_pf')||0)>2592e5);if(localStorage.getItem('bk_poff')==='1')return pDrop();try{localStorage.setItem('bk_push','1');localStorage.setItem('bk_pt',Date.now());pUi()}catch(e){}}catch(e){}};
-if(PSUP()){addEventListener('load',()=>setTimeout(pKeep,3000));document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pKeep()})}   // keeps this device's subscription fresh: on open and every time the app comes back, at most every 6 hours; a brand-new subscription at least weekly
+const pKeep=()=>{
+ const owner=A;
+ if(!owner||!pOn())return;
+ return pLock(async()=>{
+  pCheck(owner);
+  if(!pOn()||localStorage.getItem('bk_poff')==='1')return;
+  const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
+  const sub=rg&&await rg.pushManager.getSubscription();
+  if(sub&&sub.endpoint===localStorage.getItem('bk_pe')&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5)return;
+  await pSub(owner,localStorage.getItem('bk_long')==='1');
+  localStorage.setItem('bk_pt',Date.now());pUi();
+ }).catch(()=>{});
+};
+if(PSUP()){
+ addEventListener('load',()=>setTimeout(pKeep,3000));
+ addEventListener('online',pKeep);
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pKeep()});
+}
 
 /* Profile push section: status line + one row of actions (Test / Turn off / Password) */
 (function(){const c=document.createElement('style');c.textContent='.pst{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--mute);margin:18px 0 10px}.pst i{width:8px;height:8px;border-radius:50%;background:#b8c2d6;flex:none}.pst.on{color:var(--ok);font-weight:600}.pst.on i{background:var(--ok)}.pact{display:flex;flex-wrap:nowrap;gap:8px}.pact button{flex:1 1 0;min-width:0;min-height:44px;margin:0;padding:0 6px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}details.pwd>summary{display:none}details.pwd{margin-top:12px}';document.head.appendChild(c)})();
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
- const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Push alerts are off for this device.';
+ const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on for this device.':'Allow private alerts for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.';
  const btns=on?'<button class="ghost" data-k="ptest">Test</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
 const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
@@ -1183,11 +1248,11 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  legal(b){const v=b.dataset.v;sheet(hd(v==='p'?'Privacy Policy':'Terms and Conditions')+'<div class="legal">'+LEGAL[v]+'</div>')},
  sec(b){if(goOn()&&b.dataset.v==='secpw')return gPwSheet();if(goOn()&&b.dataset.v==='secdel')return gDelSheet();const e=document.getElementById(b.dataset.v);if(e){e.hidden=false;e.scrollIntoView({behavior:'smooth',block:'start'})}},
  upa(b){doUpdate(b,(t,g)=>msg('ue',t,g))},
- pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR();localStorage.setItem('bk_push','1');try{localStorage.removeItem('bk_poff')}catch(e){}if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},async poff(b){b.disabled=true;try{await pDrop();pUi()}catch(e){b.disabled=false;inf('Couldn’t turn off alerts',e.message)}},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token,pd0=PSUP()?(async()=>{try{const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href),sb=rg&&await rg.pushManager.getSubscription();if(sb&&tk0)await fetch(API+'/push/unsub',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:JSON.stringify({endpoint:sb.endpoint}),keepalive:true})}catch(e){}})():null;try{localStorage.removeItem('bk_pt')}catch(e){}   // logout: the server stops sending to this device, but the phone keeps its subscription and the On setting; the next login registers it again
- if(tk0)Promise.resolve(pd0).catch(()=>0).then(()=>fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'})).catch(()=>0);endSession();},
+ pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const owner=A,o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR(owner);if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},async poff(b){b.disabled=true;try{const owner=A;await pLock(()=>{pCheck(owner);return pDrop()});pUi()}catch(e){b.disabled=false;inf('Couldn’t turn off alerts',e.message)}},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token;
+ if(tk0)fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'}).catch(()=>0);endSession();},
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
-  A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
+  pForget();A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
  open(b){history.pushState({pid:1},'');V.pq='';V.ps=0;V.pid=+b.dataset.id;viewStart=new Set(viewed);V.f={k:'all',a:'',b:''};render();scrollTo(0,0)},back(){goBack()},eko(){const p=$('#ekp');p.hidden=!p.hidden;$('#eka').textContent=p.hidden?'▾':'▴';$('#ekb').setAttribute('aria-expanded',p.hidden?'false':'true')},
  eks(b){const v=b.dataset.v;$('#ek').value=v;$('#ekl').textContent=v;$('#ekp').hidden=true;$('#eka').textContent='▾';$('#ekb').setAttribute('aria-expanded','false');document.querySelectorAll('#ekp .row').forEach(r=>{const on=r.dataset.v===v;r.style.background=on?'var(--tint)':'';r.querySelector('b').style.color=on?'var(--pri)':''})},
  kh(){khSheet()},khs(b){V.kh=b.dataset.v||'';V.khx=0;if(V.sh&&V.sh.t==='kc')shut();else render()},
@@ -1326,7 +1391,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  fp:forgot,
  async fps(b){const m=$('#fm').value.replace(/\D/g,'');if(m.length!==10)return msg('se','Enter your 10-digit mobile number.');b.disabled=true;try{const r=await api('/forgot',{phone:m});V.fph=m;if(r.tfa)fpTfa(m);else fpDone(m,r)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  async fpt(b){const c=($('#fc').value||'').replace(/\D/g,''),a=$('#fn1').value,d=$('#fn2').value;if(c.length!==6)return msg('se','Enter the 6-digit code from Google Authenticator.');if(a.length<6)return msg('se','Password must be at least 6 characters.');if(a!==d)return msg('se','The two passwords do not match.');b.disabled=true;
-  try{const r=await api('/tfa/reset',{phone:V.fph,code:c,password:a});A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;shut();render();ws();sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
+  try{const r=await api('/tfa/reset',{phone:V.fph,code:c,password:a});pForget();A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;shut();render();ws();sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  fpc:async()=>{const c=V.fcode||'';try{await navigator.clipboard.writeText(c);msg('se','Copied.',1)}catch(e){prompt('Copy this temporary password',c)}},
  fpsms(){const S=V.fsms;if(!S)return;location.href='sms:+'+S.admin+'?&body='+encodeURIComponent('RESET PASSWORD A TEMPORARY\nMobile: '+S.m+'\nTemporary password: '+S.code)},
  async npws(b){const a=$('#np1').value,c=$('#np2').value;if(a.length<6)return msg('se','Password must be at least 6 characters.');if(a!==c)return msg('se','The two passwords do not match.');b.disabled=true;try{await api('/password/set',{new:a});A.tmp=0;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.sh={t:'npd'};sheet(hd('Password changed')+'<div class=\"note\">Your new password is set. Use it the next time you sign in.</div><button class=\"pri w\" data-k=\"x\">Done</button>')}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
@@ -1396,7 +1461,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.64';
+const BUILD='1.1.1.65';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
@@ -1535,15 +1600,15 @@ function updWatch(reg){
  const close=()=>{if(M){M.remove();M=null}};
  function show(){
   M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
-  M.innerHTML='<div class="c"><div class="ic">🔔</div><h2>Turn on push alerts</h2><p>Get a phone notification for payment requests, due dates and khata changes, even when the app is closed.</p><div id="pmsg" style="color:var(--bad);font-size:13.5px;margin-top:10px"></div><button class="go" id="pon2">Turn on</button><button class="no" id="plt">Later</button></div>';
+  M.innerHTML='<div class="c"><div class="ic">🔔</div><h2>Turn on push alerts</h2><p>Get private alerts for khata changes and reminders for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</p><div id="pmsg" style="color:var(--bad);font-size:13.5px;margin-top:10px"></div><button class="go" id="pon2">Turn on</button><button class="no" id="plt">Later</button></div>';
   document.body.appendChild(M);modalFocus.watch(M);
   document.getElementById('plt').onclick=()=>{const s=rd();s.n=(s.n||0)+1;s.nx=Date.now()+3*DAY;if(s.n>=MAXL)s.done=1;wr(s);close()};
   document.getElementById('pon2').onclick=async()=>{
-   const b=document.getElementById('pon2');b.disabled=true;b.textContent='Turning on...';
+   const owner=A,b=document.getElementById('pon2');b.disabled=true;b.textContent='Turning on...';
    try{
     const p=await Notification.requestPermission();
     if(p!=='granted')throw new Error(p==='denied'?'Notifications are blocked. You can allow them later in your browser settings.':'Notifications were not allowed.');
-    await pSubR();localStorage.setItem('bk_push','1');localStorage.removeItem('bk_poff');wr({n:0,done:1});close();
+    await pSubR(owner);wr({n:0,done:1});close();
     api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{});
    }catch(e){b.disabled=false;b.textContent='Turn on';document.getElementById('pmsg').textContent=e.message||'Could not turn on push alerts.'}
   };
@@ -1644,7 +1709,7 @@ function gBtn(n){const el=$('#gbtn');if(!el||el.dataset.g)return;n=n||0;
   el.innerHTML='';google.accounts.id.renderButton(el,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',logo_alignment:'left',width:w});el.dataset.g=1}
  catch(e){const g=$('#gw');if(g)g.hidden=true;if(n<60)setTimeout(()=>gBtn(n+1),400);else googleUnavailable(el)}}
 addEventListener('load',()=>setTimeout(gBtn,0));
-function gOk(r){A=r;V.tf=0;V.gc=null;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
+function gOk(r){pForget();A=r;V.tf=0;V.gc=null;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
 async function gCb(r){const c=r&&r.credential;if(!c)return;if(V.sh&&$('#gcb')){gPick(c);return}V.gc=c;V.err='';
  try{const j=await api('/google',{cred:c});if(j.token)return gOk(j);if(j.tfa)return gTfaSheet();gSheet(j)}catch(e){V.err=e.message;const x=$('#er');if(x)x.textContent=e.message}}
 function gSheet(j){V.sh={t:'gf'};V.gtf=0;

@@ -111,6 +111,10 @@ try{
  env.VAPID_PUBLIC=env.VAPID_PRIVATE='fixture';
  db.exec(`INSERT INTO sess(uid,h,at,seen) SELECT id,'fixture'||id,${clock},${clock} FROM users WHERE id>2;
  INSERT INTO push_subs(uid,ep,p,a,at) SELECT id,'fake'||id,'p','a',${clock} FROM users WHERE id>2`);
+ const unbound={msg:{title:'test'},started:clock,id:'unbound'};
+ await fanoutPage(env,unbound);
+ assert.equal(delivered.length,0);
+ db.exec(`INSERT INTO meta(k,v) SELECT 'ps:'||id,'fixture'||uid FROM push_subs WHERE ep LIKE 'fake%'`);
  const job={msg:{title:'test'},started:clock,id:'test'};
  for(let i=0;await fanoutPage(env,job);i++)assert(i<60);
  assert.equal(delivered.length,521);assert.equal(new Set(delivered).size,521);
