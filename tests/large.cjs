@@ -38,6 +38,12 @@ const assert=require('node:assert/strict');
  assert.equal(await p.locator('#ov [role=button] button').count(),0);
  await p.evaluate(()=>{hideSheet();profile()});
  assert.equal(await p.locator('[data-k=tfs]').count(),1);
+ assert.equal(await p.locator('[data-k=gchg]').innerText(),'Link');
+ await p.evaluate(()=>{hideSheet();D.me={tfa:1,go:1,gem:'test@example.invalid'};profile()});
+ assert.equal(await p.locator('#ov [data-k=tfask],#ov [data-k=tfs],#ov [data-k=gchg]').count(),0);
+ assert.doesNotMatch(await p.locator('#ov').innerText(),/2FA is on|Google sign in|test@example/);
+ assert(await p.locator('#ov #pushrow').isVisible());
+ assert(await p.locator('#ov [data-k=out]').isVisible());
  await p.goto('http://localhost/admin.html');
  const state=await p.evaluate(async()=>{
   K='fixture';T='users';
