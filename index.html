@@ -1337,7 +1337,7 @@ function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const
 function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are not supported in this browser. On iPhone, add Bright Khata to the Home Screen first (iOS 16.4 or later).</div>':'';
  if(Notification.permission==='denied')return '<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>';
  if(pOn())return full?'<div class="note">Push alerts are on.</div>':'';
- return '<div class="note">Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
+ return '<div class="note">Names and amounts may appear on your lock screen. Alerts can continue indefinitely, even after your session expires. Turn them off or sign out to stop them.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
 async function pDrop(){
  const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
  const sub=reg&&await reg.pushManager.getSubscription();
@@ -1374,7 +1374,7 @@ if(PSUP()){
 (function(){const c=document.createElement('style');c.textContent='.pst{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--mute);margin:18px 0 10px}.pst i{width:8px;height:8px;border-radius:50%;background:#b8c2d6;flex:none}.pst.on{color:var(--ok);font-weight:600}.pst.on i{background:var(--ok)}.pact{display:flex;flex-wrap:nowrap;gap:8px}.pact button{flex:1 1 0;min-width:0;min-height:44px;margin:0;padding:0 6px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}details.pwd>summary{display:none}details.pwd{margin-top:12px}';document.head.appendChild(c)})();
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
- const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on.':'Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.';
+ const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on.':'Names and amounts may appear on your lock screen. Alerts can continue indefinitely, even after your session expires. Turn them off or sign out to stop them.';
  const btns=on?'<button class="ghost" data-k="ptest">Test</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
 const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
@@ -1391,7 +1391,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  legal(b){const v=b.dataset.v;sheet(hd(v==='p'?'Privacy Policy':'Terms and Conditions')+'<div class="legal">'+LEGAL[v]+'</div>')},
  sec(b){if(goOn()&&b.dataset.v==='secpw')return gPwSheet();if(goOn()&&b.dataset.v==='secdel')return gDelSheet();const e=document.getElementById(b.dataset.v);if(e){e.hidden=false;e.scrollIntoView({behavior:'smooth',block:'start'})}},
  upa(b){doUpdate(b,(t,g)=>msg('ue',t,g))},
- pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const owner=A,o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR(owner);if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},async poff(b){b.disabled=true;try{const owner=A;await pLock(()=>{pCheck(owner);return pDrop()});pUi()}catch(e){b.disabled=false;inf('Couldn’t turn off alerts',e.message)}},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token;
+ pwt(){const d=document.querySelector('details.pwd');if(!d)return;d.open=!d.open;if(d.open){const i=document.getElementById('po');if(i)i.focus()}},pon(b){const owner=A,o=b.textContent;b.disabled=true;b.textContent='Turning on...';(async()=>{try{const p=await Notification.requestPermission();if(p!=='granted')throw new Error(p==='denied'?'Notifications were blocked.':'Notifications were not allowed.');await pSubR(owner,true);if(V.sh&&V.sh.t==='pf')pUi();else shut();api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{})}catch(e){b.disabled=false;b.textContent=o;inf('Couldn’t turn on alerts',e.message||'Could not turn on push alerts.')}})()},async poff(b){b.disabled=true;try{const owner=A;await pLock(()=>{pCheck(owner);return pDrop()});pUi()}catch(e){b.disabled=false;inf('Couldn’t turn off alerts',e.message)}},ptest(b){const o=b.textContent;b.disabled=true;api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).then(()=>{b.textContent='Test sent'},e=>{b.textContent='Not sent'}).finally(()=>setTimeout(()=>{b.disabled=false;b.textContent=o},2000))},psr(){V.ps=!V.ps;if(!V.ps)V.pq='';render();if(V.ps)setTimeout(()=>{const i=$('#pq');if(i)i.focus()},30)},mode(b){V.mode=b.dataset.v;V.err='';render()},out(){const tk0=A&&A.token;
  if(tk0)fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'}).catch(()=>0);endSession();},
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
@@ -1604,7 +1604,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.72';
+const BUILD='1.1.1.73';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
@@ -1743,7 +1743,7 @@ function updWatch(reg){
  const close=()=>{if(M){M.remove();M=null}};
  function show(){
   M=document.createElement('div');M.id='inst';M.setAttribute('role','dialog');M.setAttribute('aria-modal','true');
-  M.innerHTML='<div class="c"><div class="ic">🔔</div><h2>Turn on push alerts</h2><p>Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</p><div id="pmsg" style="color:var(--bad);font-size:13.5px;margin-top:10px"></div><button class="go" id="pon2">Turn on</button><button class="no" id="plt">Later</button></div>';
+  M.innerHTML='<div class="c"><div class="ic">🔔</div><h2>Turn on push alerts</h2><p>Names and amounts may appear on your lock screen. Alerts can continue indefinitely, even after your session expires. Turn them off or sign out to stop them.</p><div id="pmsg" style="color:var(--bad);font-size:13.5px;margin-top:10px"></div><button class="go" id="pon2">Turn on</button><button class="no" id="plt">Later</button></div>';
   document.body.appendChild(M);modalFocus.watch(M);
   document.getElementById('plt').onclick=()=>{const s=rd();s.n=(s.n||0)+1;s.nx=Date.now()+3*DAY;if(s.n>=MAXL)s.done=1;wr(s);close()};
   document.getElementById('pon2').onclick=async()=>{
@@ -1751,7 +1751,7 @@ function updWatch(reg){
    try{
     const p=await Notification.requestPermission();
     if(p!=='granted')throw new Error(p==='denied'?'Notifications are blocked. You can allow them later in your browser settings.':'Notifications were not allowed.');
-    await pSubR(owner);wr({n:0,done:1});close();
+    await pSubR(owner,true);wr({n:0,done:1});close();
     api('/push/test',{endpoint:localStorage.getItem('bk_pe')},true).catch(()=>{});
    }catch(e){b.disabled=false;b.textContent='Turn on';document.getElementById('pmsg').textContent=e.message||'Could not turn on push alerts.'}
   };

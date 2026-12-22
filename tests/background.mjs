@@ -133,6 +133,9 @@ const client=vm.createContext({A:owner,window:{PushManager:{},Notification:{}},N
 vm.runInContext(html.slice(html.indexOf('const PSUP='),html.indexOf('/* Profile push section'))+'\npSave=async()=>{};',client);
 await vm.runInContext('pKeep()',client);
 assert.equal(requests.length,0);
+assert.equal(html.split('Alerts can continue indefinitely').length-1,3);
+assert.equal(html.split('await pSubR(owner,true)').length-1,2);
+// An existing limited grant must never upgrade on an automatic refresh.
 await vm.runInContext('pSubR(A)',client);
 assert.deepEqual(requests.at(-1),['/push/sub',true,true,false]);
 await vm.runInContext('Promise.all([pKeep(),pKeep()])',client);
