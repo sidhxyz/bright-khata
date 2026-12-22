@@ -175,7 +175,7 @@ async function pushOne(env,s,msg){if(!await validSubscription(s.ep,{p256dh:s.p,a
 async function devices(q,where,binds,limit){
  const now=Date.now();
  return (await q.prepare(`SELECT s.id,s.uid,s.ep,s.p,s.a,s.at,b.v session,
-  (SELECT v FROM meta WHERE k='pd:'||s.id) details,t.seen lastSeen
+  (SELECT v FROM meta WHERE k='pd:'||s.id) details,x.v grantType,t.seen lastSeen
   FROM (SELECT * FROM push_subs WHERE ${where}) s JOIN meta b ON b.k='ps:'||s.id AND b.v<>''
   LEFT JOIN meta x ON x.k='px:'||s.id
   LEFT JOIN sess t ON t.uid=s.uid AND t.h=b.v AND t.at>=?
@@ -260,11 +260,28 @@ async function pushPayload(q,s,msg){
  const target=msg.ref?await bellTarget(q,s.uid,msg.ref):null;
  if(msg.ref&&(!target||target.at&&msg.at&&target.at!==msg.at))return null;
  const binding=await pushBinding(s.session);
- const detailed=s.details===binding&&s.lastSeen>=Date.now()-SIDLE;
+ // Ongoing push consent and this device's matching details grant are independent
+ // of API access. Limited registrations still mask details on login expiry.
+ const detailed=s.details===binding&&(s.grantType==='ongoing'||s.lastSeen>=Date.now()-SIDLE);
  const body=msg.test?'Push alerts are working on this device.':'Open Bright Khata to view an update.';
  const payload={id:msg.id,title:'Bright Khata',body,at:target?.at||msg.at||Date.now(),ref:msg.ref,binding};
- if(detailed&&target?.body)payload.detail=target.body;
- if(new TextEncoder().encode(JSON.stringify(payload)).length>3800)delete payload.detail;
+ const detail=target?.body||msg.detail;
+ if(detailed&&detail){
+  payload.detail=detail;
+  // Bound the encoded JSON, including escapes, without splitting Unicode pairs.
+  const encoder=new TextEncoder();
+  if(encoder.encode(JSON.stringify(payload)).length>3800){
+   const chars=Array.from(detail);
+   let low=0,high=Math.min(chars.length,3800);
+   while(low<high){
+    const mid=Math.ceil((low+high)/2);
+    payload.detail=chars.slice(0,mid).join('')+'…';
+    if(encoder.encode(JSON.stringify(payload)).length<=3800)low=mid;
+    else high=mid-1;
+   }
+   payload.detail=chars.slice(0,low).join('')+'…';
+  }
+ }
  return payload;
 }
 async function drainPush(env,prefix='pq:'){
@@ -291,7 +308,7 @@ async function deliver(env,rows,msg){
  await Promise.all(rows.map(async s=>{
   const x=await pushOne(env,s,msg);
   if(x==='ok')n++;
-  else if(x==='retry')again.push({sid:s.id,uid:s.uid,registered:s.at,msg:{id:msg.id,test:!!msg.test,ref:msg.ref,at:msg.at}});
+  else if(x==='retry')again.push({sid:s.id,uid:s.uid,registered:s.at,msg:{id:msg.id,test:!!msg.test,ref:msg.ref,at:msg.at,detail:msg.detail}});
  }));
  if(again.length){
   const result=await hub(env,'retry').fetch('https://hub/retry',{method:'POST',body:JSON.stringify(again)});
@@ -316,8 +333,8 @@ async function fanoutPage(env,j){
  const q=env.DB;
  if(j.notes){
   const ids=j.notes.slice(0,4);
-  const rows=(await q.prepare("SELECT id,uid FROM notes WHERE id IN (SELECT value FROM json_each(?)) AND kind IN ('acdue','ldue')").bind(JSON.stringify(ids)).all()).results;
-  for(const x of rows)await pushSend(env,'uid=?',[x.uid],{id:'note:'+x.id});
+  const rows=(await q.prepare("SELECT id,uid,at FROM notes WHERE id IN (SELECT value FROM json_each(?)) AND kind IN ('acdue','ldue')").bind(JSON.stringify(ids)).all()).results;
+  for(const x of rows)await pushSend(env,'uid=?',[x.uid],{id:'note:'+x.id,ref:'n:'+x.id,at:x.at});
   j.notes.splice(0,4);
  }else if(j.msg&&env.VAPID_PUBLIC&&env.VAPID_PRIVATE){
   const rows=await devices(q,'id>? AND at<=?',[j.after||0,j.started],10);
@@ -1010,7 +1027,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  if(b.act==='fuclear'){await q.prepare("DELETE FROM meta WHERE k='fu'").run();await lg(q,'admin','fu_clear');return J({ok:1})}
  if(b.act==='fuset'){const t=String(b.text||'').trim().slice(0,300),fo=b.force?1:0,mn=String(b.min||'').trim(),mv=/^\d+(\.\d+)*$/.test(mn)&&mn.length<=20?mn:'';   // min = target BUILD; users on it or newer stop getting the popup by themselves
   await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('fu',?)").bind(JSON.stringify({id:Date.now(),msg:t,force:fo,min:mv||null})).run();
-  await bg(queueFanout(env,{msg:{}}));await lg(q,'admin','fu_set',null,(fo?'force: ':'')+t.slice(0,60));return J({ok:1})}
+  await bg(queueFanout(env,{msg:{detail:t||'A Bright Khata update is available.'}}));await lg(q,'admin','fu_set',null,(fo?'force: ':'')+t.slice(0,60));return J({ok:1})}
  if(b.act==='notice'){const t=String(b.text||'').trim().slice(0,300);if(!t)return er('Write the notice first.');
   // UID 0 is reserved for admin receipts. Delivery can resume independently.
   const op=b.operationId;
@@ -1481,7 +1498,7 @@ if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first()
   if(copied instanceof Response)return copied;
   await pingRows(env,copied.at(-1).results);
  }
- if(!mv&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{}));
+ if(!mv&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{detail:(u.name||'Your party')+' copied an entry of '+fmt(e.amt)+' to khata “'+t+'”.'}));
  await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);if(mv)await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
 
 if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id),q.prepare(PGQ).bind(+b.id,u.ph)]),e=R0[0].results[0],PG=!!(R0[1].results[0]&&R0[1].results[0].g);if(!e)return er('Entry not found.',404);
@@ -1510,10 +1527,10 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
   else{if(r.by===u.ph)return er('The other person has to accept this change.');
    await x('UPDATE entries SET amt=?,note=?,d=?,due=?,ereq=NULL WHERE id=?',r.amt,r.note||'',r.d,r.due||null,id);await lf(q,id,r.amt,r.d,r.note||'').run();
    if((r.due||null)!==(e.due||null)){try{await x('DELETE FROM dues WHERE eid=?',id)}catch(x2){}}
-   await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{})})())}}
+   await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o&&o.id===e._oid)await pushSend(env,'uid=?',[o.id],{detail:(u.name||'Your party')+' accepted your change to '+fmt(r.amt)+'.'})})())}}
  else if(b.act==='erej'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
-  if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o)await pushSend(env,'uid=?',[o.id],{})})())}
+  if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o&&o.id===e._oid)await pushSend(env,'uid=?',[o.id],{detail:(u.name||'Your party')+' declined your change to '+fmt(r.amt)+'.'})})())}
  else return er('That action is not allowed.');
  const w=pre.concat(b.act==='delete'&&!ix?['dues','dstage','lentries'].map(table=>
   q.prepare('DELETE FROM '+table+' WHERE eid=?1 AND '+(table==='lentries'?'own=0 AND ':'')+'NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)):[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
@@ -1523,7 +1540,7 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
  if(ix?.del)ix.at=Number(W.at(-2).results[0]?.v)||undefined;
  const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger row goes with it)
  const said=(b.act==='keep'||(b.act==='delete'&&!PG))&&e.st==='a'&&e.del&&e.del!==u.ph;
- if(said&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{}));
+ if(said&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{detail:(u.name||'Your party')+(b.act==='keep'?' kept the entry of ':' agreed to delete the entry of ')+fmt(e.amt)+'.'}));
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.

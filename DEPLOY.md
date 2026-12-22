@@ -212,8 +212,9 @@ SELECT COUNT(*) AS pending FROM meta WHERE k GLOB 'pq:*';
   Sign-out revokes delivery. Deploy the Worker before enrolling devices.
   Existing limited grants retain their 60-day limit. Turning alerts off and
   back on with 1.1.1.73 or later grants ongoing delivery until revoked.
-  Expired sessions receive generic alerts only. Details and protected
-  content require an active session.
+  Ongoing devices with a matching details grant may show names and amounts
+  after session expiry. Limited grants remain masked after expiry. Opening
+  protected content still requires an active session.
 - Jobs can be reclaimed after two minutes. Temporary transport failures
   retry with exponential backoff from one minute up to two hours per interval.
   Offline TTL is capped at 24 hours from the event. Check both cron triggers.
