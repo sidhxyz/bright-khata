@@ -71,6 +71,14 @@ const fs=require('node:fs');
   await page.evaluate(()=>receiveAlert({ref:'t:80',binding:'bound',at:Date.now()}));
   await page.waitForFunction(()=>V.sh?.t==='v'&&V.sh.id===80);
   console.log('Denied permission, Bell, request focus, wrong account, party and entry navigation passed');
+  const controls=await page.evaluate(()=>{
+   Object.defineProperty(Notification,'permission',{configurable:true,value:'granted'});
+   localStorage.setItem('bk_push','1');
+   return pAct();
+  });
+  assert.doesNotMatch(controls,/pdetail|Show notification details|Hide notification details/);
+  assert.match(controls,/Turn off/);
+  assert.match(controls,/lock screen/);
   const result=await page.evaluate(async src=>{
    const events={},shown=[],windows=[],messages=[],root='http://localhost/app/';
    const sw={registration:{scope:root+'__push/',showNotification:async(title,options)=>shown.push({title,...options})},
@@ -82,7 +90,7 @@ const fs=require('node:fs');
    await Promise.all([push('one'),push('one')]);
    await push('one'); // replay after the first notification was dismissed
    await pSave({binding:'bound',details:true});await push('two');
-   await maskAlerts();await push('three');
+   await pSave({binding:'bound',details:true});await push('three');
    await pSave({binding:'other',details:true});await push('four');
    await pSave(null);await push('five');
    const click=()=>event('notificationclick',{notification:{close(){},data:shown[0].data}});
@@ -95,13 +103,13 @@ const fs=require('node:fs');
   assert.equal(result.shown.length,3);
   assert.equal(result.shown[0].body,'Open Bright Khata to view an update.');
   assert.equal(result.shown[1].body,'Exact Bell message');
-  assert.equal(result.shown[2].body,result.shown[0].body);
+  assert.equal(result.shown[2].body,'Exact Bell message');
   assert.equal(result.shown[1].timestamp,101);
   assert(result.shown.every(x=>x.icon.endsWith('icon-192.png')&&x.badge&&x.vibrate.length));
   assert(result.messages[0].startsWith('http://localhost/app/#bk-alert='));
   assert.equal(result.messages[1],'focus');
   assert.equal(result.messages[2].alert.ref,'n:2');
   assert.deepEqual(errors,[]);
-  console.log('Concurrent deduplication, masking, opt-in, opt-out, logout, new window and existing window passed');
+  console.log('Concurrent deduplication, legacy masking, automatic details, logout, new window and existing window passed');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -232,7 +232,12 @@ async function bellTarget(q,uid,ref){
    WHERE e.id=?2 AND (e.id>COALESCE((SELECT cut FROM cuts WHERE uid=?1 AND ph=CASE WHEN e.a=u.ph THEN e.b ELSE e.a END),0)
     OR EXISTS(SELECT 1 FROM cutx WHERE uid=?1 AND eid=e.id))`).bind(uid,id).first();
   if(!row)return null;
-  if(type==='t')return row.b===row.owner&&row.st==='a'?{type,id}:null;
+  if(type==='t'){
+   if(row.b!==row.owner||row.st!=='a')return null;
+   const party=await q.prepare("SELECT COALESCE(NULLIF(p.n,''),u.name) name FROM users u LEFT JOIN parties p ON p.ph=u.ph AND p.uid=? WHERE u.ph=?").bind(uid,row.a).first();
+   const name=party?.name||'your party';
+   return {type,id,body:(row.dir==='g'?'You got '+fmt(row.amt)+' from ':'You gave '+fmt(row.amt)+' to ')+name+(row.kh?' · '+row.kh:'')};
+  }
   try{row.er=JSON.parse(row.ereq||'null')}catch{return null}
   if(!(row.st==='p'&&row.b===row.owner||row.st==='a'&&(row.er?.by||row.del)===row.ph))return null;
   if(row.b===row.owner)row.dir=row.dir==='g'?'r':'g';

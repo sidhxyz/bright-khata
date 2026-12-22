@@ -128,14 +128,19 @@ const client=vm.createContext({A:owner,window:{PushManager:{},Notification:{}},N
  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
  navigator:{serviceWorker:{register:async()=>reg,getRegistration:async()=>reg}},
  document:{addEventListener(){}},addEventListener(){},URL,location:{href:'https://fixture.invalid/'},API:'/api',
- api:async(path,data)=>{requests.push([path,data.background]);return {key:'fixture'}},$:()=>null});
+ api:async(path,data)=>{requests.push([path,data.background,data.details]);return {key:'fixture',binding:'bound'}},$:()=>null});
 vm.runInContext(html.slice(html.indexOf('const PSUP='),html.indexOf('/* Profile push section'))+'\npSave=async()=>{};',client);
 await vm.runInContext('pKeep()',client);
 assert.equal(requests.length,0);
 await vm.runInContext('pSubR(A)',client);
-assert.deepEqual(requests.at(-1),['/push/sub',true]);
+assert.deepEqual(requests.at(-1),['/push/sub',true,true]);
 await vm.runInContext('Promise.all([pKeep(),pKeep()])',client);
 assert.equal(requests.length,2);
+storage.set('bk_detail','0');
+await vm.runInContext('pKeep()',client);
+assert.deepEqual(requests.at(-1),['/push/sub',true,true]);
+assert.equal(requests.length,4);
+assert.equal(storage.get('bk_detail'),'1');
 await vm.runInContext('pForget(); A=null; pTail',client);
 assert.equal(requests.at(-1),'unsubscribed');
 assert(!storage.has('bk_long')&&!storage.has('bk_push'));

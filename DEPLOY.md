@@ -198,7 +198,7 @@ SELECT COUNT(*) AS pending FROM meta WHERE k GLOB 'pq:*';
    permission denial leaves Bell usable. Test one payment request, three
    reminders together, entry changes, pending requests and an admin notice.
    Compare each eligible device with Bell, including timestamps and taps.
-   Test privacy with details off and with explicit consent. Check sign-out,
+   Test automatic details after reopening a previously masked installation. Check sign-out,
    revoked sessions, switching accounts, expired links and offline recovery.
    Repeat on Android Chrome and installed PWA, iOS 16.4+ Home Screen PWA,
    and supported desktop browsers, including active, minimized, closed-tab,
@@ -206,8 +206,8 @@ SELECT COUNT(*) AS pending FROM meta WHERE k GLOB 'pq:*';
 
 ### Delivery limits and recovery
 
-- Existing ps: and px: metadata bind devices and consent. pd: records detail
-  consent for a session, pe: timestamps current entry requests and pq: holds
+- Existing ps: and px: metadata bind devices and consent. pd: records the session
+  binding for detailed alerts, pe: timestamps current entry requests and pq: holds
   transient delivery references. At most five subscriptions per account.
   Sign-out revokes delivery. Explicit background consent can allow generic
   alerts up to 60 days from registration while the session row exists,
