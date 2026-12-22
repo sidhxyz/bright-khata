@@ -219,7 +219,7 @@ const ICO={book:ic('<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d
 let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem('bk_tab');return t==='l'||t==='a'||t==='s'?t:'k'}catch(e){return'k'}})(),lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}},PC=0,RG=false;try{A=JSON.parse(localStorage.getItem('bk_a'))}catch(e){}
 const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary negative id: it is the NEWEST
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
-function endSession(deleted=false,external=false){
+function endSession(deleted=false,external=false,expired=false){
  pendingAlert=null;
  const prior=A;
  resetReads(deleted);priorReads=[];
@@ -228,7 +228,8 @@ function endSession(deleted=false,external=false){
   try{
    const saved=JSON.parse(localStorage.getItem('bk_a')||'null');
    if(!saved||saved.token===prior?.token){
-    pForget();
+    // A normal login expiry must not revoke an independent device grant.
+    if(!expired||!['1','ongoing'].includes(localStorage.getItem('bk_long')))pForget();
     for(const k of ['bk_d','bk_seen','bk_pt','bk_a'])localStorage.removeItem(k);
    }
   }catch{}
@@ -268,7 +269,7 @@ async function api0(p,b,n){const session=A,ac=new AbortController(),tm=setTimeou
   }
   if(b?.operationId&&r.ok&&!j?.ok)throw new Error('Incomplete save response')}
  catch(e){clearTimeout(tm);if((RD[p]||b?.operationId)&&!n){await new Promise(z=>setTimeout(z,600+Math.random()*900));if(A!==session)throw new Error('Session changed.');return api0(p,b,1)}if(b?.operationId)throw new Error('Save unconfirmed. Refresh and check your entries before submitting again.');if(e.invalid)throw e;throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
- clearTimeout(tm);if(session!==A)throw new Error('Session changed.');if(r.status===401&&A&&p!=='/login'&&p!=='/password'){endSession()}if(!r.ok){const er=new Error(j.error||'Something went wrong.');er.status=r.status;throw er}return j}
+ clearTimeout(tm);if(session!==A)throw new Error('Session changed.');if(r.status===401&&A&&p!=='/login'&&p!=='/password'){endSession(false,false,true)}if(!r.ok){const er=new Error(j.error||'Something went wrong.');er.status=r.status;throw er}return j}
 const NA='Not available yet. The server needs the latest update.',isNA=e=>e&&(e.status===404||e.status===405),saveA=()=>{try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}setTimeout(()=>{try{pKeep()}catch(e){}},1500)};
 const lk=id=>D.links.find(l=>l.id===id),nm=l=>l.n||l.rn||('+91 '+l.ph),ent=id=>D.entries.filter(e=>e.link===id),myU=()=>(D.me&&D.me.upi)||(A&&A.upi)||'';
 const dirDel=e=>{const l=lk(e.link);return !!l&&(!l.rn||(l.pc||0)>=e.id&&!(D.sx||[]).includes(e.id))},   // other side not on Bright Khata, or already deleted the party: no approval needed
@@ -1309,7 +1310,7 @@ function pForget(){
   for(const n of await rg.getNotifications())n.close();
  }).catch(()=>{});
 }
-async function pSub(owner,background){
+async function pSub(owner,background,persistent=false){
  pCheck(owner);
  const reg=await pReg(),k=await api('/push/key',{},true);
  pCheck(owner);
@@ -1319,16 +1320,16 @@ async function pSub(owner,background){
  if(sub){const cur=sub.options&&sub.options.applicationServerKey;if(cur){const a=new Uint8Array(cur),b=Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0));if(a.length!==b.length||a.some((v,i)=>v!==b[i])){await sub.unsubscribe();sub=null}}}
  if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(k.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.key.length+3)%4)),c=>c.charCodeAt(0))});try{localStorage.setItem('bk_pf',Date.now())}catch(e){}}
  pCheck(owner);
- const {binding}=await api('/push/sub',{sub:sub.toJSON(),background,details:true},true);
+ const {binding}=await api('/push/sub',{sub:sub.toJSON(),background,persistent,details:true},true);
  pCheck(owner);
  await pSave({binding,details:true,api:new URL(API,location.href).href.replace(/\/$/,''),ep:sub.endpoint,auth:sub.toJSON().keys.auth,key:k.key});pCheck(owner);
  try{localStorage.setItem('bk_pb',binding);localStorage.setItem('bk_detail','1');localStorage.setItem('bk_pe',sub.endpoint)}catch(e){}return sub}
-const pSubR=owner=>pLock(async()=>{
- try{await pSub(owner,true)}catch(e){
-  pCheck(owner);await new Promise(r=>setTimeout(r,1500));await pSub(owner,true);
+const pSubR=(owner,persistent=false)=>pLock(async()=>{
+ try{await pSub(owner,true,persistent)}catch(e){
+  pCheck(owner);await new Promise(r=>setTimeout(r,1500));await pSub(owner,true,persistent);
  }
  pCheck(owner);
- localStorage.setItem('bk_long','1');localStorage.setItem('bk_push','1');
+ localStorage.setItem('bk_long',persistent?'ongoing':'1');localStorage.setItem('bk_push','1');
  localStorage.setItem('bk_pt',Date.now());localStorage.removeItem('bk_poff');
 });
 function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);return{st:a.replace(m?m[0]:'',''),bt:m?m[0]:''}}
@@ -1358,7 +1359,8 @@ const pKeep=()=>{
   const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
   const sub=rg&&await rg.pushManager.getSubscription();
   if(localStorage.getItem('bk_detail')==='1'&&localStorage.getItem('bk_pb')&&sub&&sub.endpoint===localStorage.getItem('bk_pe')&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5)return;
-  await pSub(owner,localStorage.getItem('bk_long')==='1');
+  const grant=localStorage.getItem('bk_long');
+  await pSub(owner,grant==='1'||grant==='ongoing',grant==='ongoing');
   localStorage.setItem('bk_pt',Date.now());pUi();
  }).catch(()=>{});
 };

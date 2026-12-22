@@ -98,8 +98,9 @@ now=base+31*day;
 assert.equal(await count(1),1);
 assert.equal(await count(2),2);
 await post('one','push/key',{},401);
-assert.equal(await count(1),0);
+assert.equal(await count(1),1); // Device lease remains valid despite login expiry.
 now=base+61*day;
+assert.equal(await count(1),0);
 assert.equal(await count(2),0);
 db.prepare('UPDATE sess SET seen=? WHERE uid=2').run(now);
 await post('two','logout');
@@ -128,19 +129,24 @@ const client=vm.createContext({A:owner,window:{PushManager:{},Notification:{}},N
  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)},
  navigator:{serviceWorker:{register:async()=>reg,getRegistration:async()=>reg}},
  document:{addEventListener(){}},addEventListener(){},URL,location:{href:'https://fixture.invalid/'},API:'/api',
- api:async(path,data)=>{requests.push([path,data.background,data.details]);return {key:'fixture',binding:'bound'}},$:()=>null});
+ api:async(path,data)=>{requests.push([path,data.background,data.details,data.persistent]);return {key:'fixture',binding:'bound'}},$:()=>null});
 vm.runInContext(html.slice(html.indexOf('const PSUP='),html.indexOf('/* Profile push section'))+'\npSave=async()=>{};',client);
 await vm.runInContext('pKeep()',client);
 assert.equal(requests.length,0);
 await vm.runInContext('pSubR(A)',client);
-assert.deepEqual(requests.at(-1),['/push/sub',true,true]);
+assert.deepEqual(requests.at(-1),['/push/sub',true,true,false]);
 await vm.runInContext('Promise.all([pKeep(),pKeep()])',client);
 assert.equal(requests.length,2);
 storage.set('bk_detail','0');
 await vm.runInContext('pKeep()',client);
-assert.deepEqual(requests.at(-1),['/push/sub',true,true]);
+assert.deepEqual(requests.at(-1),['/push/sub',true,true,false]);
 assert.equal(requests.length,4);
 assert.equal(storage.get('bk_detail'),'1');
+await vm.runInContext('pSubR(A,true)',client);
+assert.equal(storage.get('bk_long'),'ongoing');
+storage.delete('bk_pt');
+await vm.runInContext('pKeep()',client);
+assert.deepEqual(requests.at(-1),['/push/sub',true,true,true]);
 await vm.runInContext('pForget(); A=null; pTail',client);
 assert.equal(requests.at(-1),'unsubscribed');
 assert(!storage.has('bk_long')&&!storage.has('bk_push'));

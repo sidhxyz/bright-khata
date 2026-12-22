@@ -15,7 +15,7 @@ globalThis.fetch=async(url,options)=>{
 const code=read('worker.js').replace(/^import .*cloudflare:workers.*$/m,'const waitUntil=globalThis.defer;')
  .replace('if(!payload)return', 'if(payload)globalThis.capture(s,payload);if(!payload)return')
  +'\nexport {drainPush,hotp,b32d,bellTarget}';
-const {default:worker,drainPush,hotp,b32d,bellTarget}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {default:worker,Hub,drainPush,hotp,b32d,bellTarget}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const flush=async()=>{while(deferred.length)await Promise.all(deferred.splice(0))};
 const api=async(token,path,body={},expected=200)=>{
  const r=await worker.fetch(new Request('https://fixture.invalid/'+path,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}),env,{});
@@ -131,4 +131,73 @@ status=410;insert('pay');await drainPush(env);
 assert.equal(db.prepare('SELECT count(*) n FROM push_subs WHERE uid=2').get().n,0);
 assert.equal(db.prepare('SELECT count(*) n FROM notes WHERE seen=1').get().n,0);
 console.log('Offline, 429, 503, 410, successful financial save and unread isolation passed');
+
+// Fresh registrations in synthetic D1. After enrolment only the server runs.
+status=201;
+for(const {sub} of devices.slice(0,2))await api('b','push/sub',{sub,background:true,persistent:true,details:true});
+await api('c','push/sub',{sub:devices[2].sub,background:true});
+const day=864e5,realNow=Date.now;
+let clock=now;
+Date.now=()=>clock;
+const enqueue=()=>db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(2,'msg','private example',?)").run(clock).lastInsertRowid;
+const tick=async()=>{await worker.scheduled({cron:'*/5 * * * *'},env,{});await flush()};
+for(const days of [1,7,30,31,90,180,200,365]){
+ clock=now+days*day;
+ if(days===31)await api('b','push/key',{},401);
+ const id=enqueue(),index=http.length;
+ await tick();await tick();
+ assert.equal(http.length-index,2);
+ const batch=payloads.slice(-2);
+ assert(batch.every(p=>p.uid===2&&p.ref==='n:'+id&&p.at===clock));
+ assert.equal(new Set(batch.map(p=>p.sid)).size,2);
+ assert(batch.every(p=>days<=30?p.detail==='private example':!p.detail));
+ assert(http.slice(index).every(r=>r.headers.TTL==='86400'));
+}
+assert.equal(db.prepare('SELECT COUNT(*) n FROM sess WHERE uid=2').get().n,0);
+// Verify session cleanup did not silently upgrade legacy users.
+db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(3,'msg','legacy',?)").run(clock);
+const prior=http.length;
+await tick();
+assert.equal(http.length,prior);
+const stale=enqueue();
+clock+=day+1;
+await tick();assert.equal(http.length,prior);
+db.exec('UPDATE users SET dis=1 WHERE id=2');
+enqueue();await tick();assert.equal(http.length,prior);
+db.exec('UPDATE users SET dis=0 WHERE id=2');
+// Rotate while an event is pending. Lost swap response can be safely replayed.
+const old=devices[0].sub,newSub={...old,endpoint:old.endpoint+'-renewed'};
+const swap={old:old.endpoint,auth:old.keys.auth,sub:newSub,binding:devices[0].binding};
+enqueue();
+await api('','push/swap',{...swap,binding:devices[2].binding},409);
+await api('','push/swap',swap);await api('','push/swap',swap);
+await tick();
+assert.equal(http.length,prior+2);
+assert(http.slice(prior).some(x=>x.url===newSub.endpoint));
+// Restart the retry object between attempts. No recipient/client calls.
+const storage=new Map();
+storage.put=storage.set.bind(storage);storage.list=()=>storage;
+storage.getAlarm=()=>null;storage.setAlarm=()=>{};
+const restart=()=>new Hub({storage},env);
+env.HUB.get=()=>({fetch:(url,opts)=>restart().fetch(new Request(url,opts))});
+status=503;
+const retryId=enqueue();
+await tick();
+assert.equal(storage.size,2);
+const firstAttempt=http.length;
+clock+=60e3;
+await restart().alarm();
+assert.equal(http.length,firstAttempt+2);
+clock+=119e3;await restart().alarm();assert.equal(http.length,firstAttempt+2);
+status=201;clock+=1000;await restart().alarm();await restart().alarm();
+assert.equal(storage.size,0);assert.equal(http.length,firstAttempt+4);
+assert(http.slice(-2).every(r=>r.headers.TTL==='86220'));
+assert.equal(new Set(payloads.filter(p=>p.ref==='n:'+retryId).map(p=>p.id)).size,1);
+assert(!payloads.some(p=>p.ref==='n:'+stale));
+const last=http.length;
+enqueue();await api('b','logout',{},401);await tick();
+assert.equal(http.length,last);
+assert.equal(db.prepare('SELECT count(*) n FROM push_subs WHERE uid=2').get().n,0);
+Date.now=realNow;
+console.log('Day 1–365 dispatch, expired login, recovery cron, TTL, rotation, backoff, disabled user and expired logout passed');
 db.close();
