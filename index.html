@@ -1335,7 +1335,7 @@ function pSplit(){const a=pAct(),m=a.match(/<div class="pact">[\s\S]*<\/div>/);r
 function pUi(){const e=$('#pushrow');if(!e)return;if(e.dataset.full==='1'){const x=pSplit();e.innerHTML=x.st;const b=$('#pactbox');if(b)b.innerHTML=x.bt}else e.innerHTML=pRow(0)}
 function pRow(full){if(!PSUP())return full?'<div class="note">Push alerts are not supported in this browser. On iPhone, add Bright Khata to the Home Screen first (iOS 16.4 or later).</div>':'';
  if(Notification.permission==='denied')return '<div class="note">Push alerts are blocked for this site. Allow notifications in your browser or phone settings, then come back.</div>';
- if(pOn())return full?'<div class="note">Push alerts are on. Names and amounts may appear on your lock screen.</div>':'';
+ if(pOn())return full?'<div class="note">Push alerts are on.</div>':'';
  return '<div class="note">Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.</div><button class="pri w" data-k="pon">Turn on push alerts</button>'}
 async function pDrop(){
  const reg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
@@ -1372,7 +1372,7 @@ if(PSUP()){
 (function(){const c=document.createElement('style');c.textContent='.pst{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--mute);margin:18px 0 10px}.pst i{width:8px;height:8px;border-radius:50%;background:#b8c2d6;flex:none}.pst.on{color:var(--ok);font-weight:600}.pst.on i{background:var(--ok)}.pact{display:flex;flex-wrap:nowrap;gap:8px}.pact button{flex:1 1 0;min-width:0;min-height:44px;margin:0;padding:0 6px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}details.pwd>summary{display:none}details.pwd{margin-top:12px}';document.head.appendChild(c)})();
 function pAct(){
  const sup=PSUP(),dn=sup&&Notification.permission==='denied',on=sup&&pOn();
- const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on. Names and amounts may appear on your lock screen.':'Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.';
+ const st=!sup?'Push alerts are not supported in this browser.':dn?'Push alerts are blocked in browser settings.':on?'Push alerts are on.':'Names and amounts may appear on your lock screen. Alerts can continue for up to 60 days after the last device sync, even after session expiry. Sign out to stop alerts.';
  const btns=on?'<button class="ghost" data-k="ptest">Test</button><button class="ghost" data-k="poff">Turn off</button>':(sup&&!dn)?'<button class="pri" data-k="pon">Turn on</button>':'';
  return '<div class="pst'+(on?' on':'')+'"><i></i>'+st+'</div>'+(btns?'<div class="pact">'+btns+'</div>':'')}
 const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.tfu=r.uri;V.tfk=r.secret;V.sh={t:'tf1'};
@@ -1602,7 +1602,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.71';
+const BUILD='1.1.1.72';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
