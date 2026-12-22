@@ -14,8 +14,8 @@ globalThis.fetch=async(url,options)=>{
 };
 const code=read('worker.js').replace(/^import .*cloudflare:workers.*$/m,'const waitUntil=globalThis.defer;')
  .replace('if(!payload)return', 'if(payload)globalThis.capture(s,payload);if(!payload)return')
- +'\nexport {drainPush,hotp,b32d,bellTarget}';
-const {default:worker,Hub,drainPush,hotp,b32d,bellTarget}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+ +'\nexport {drainPush,hotp,b32d,bellTarget,fanoutPage}';
+const {default:worker,Hub,drainPush,hotp,b32d,bellTarget,fanoutPage}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const flush=async()=>{while(deferred.length)await Promise.all(deferred.splice(0))};
 const api=async(token,path,body={},expected=200)=>{
  const r=await worker.fetch(new Request('https://fixture.invalid/'+path,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}),env,{});
@@ -105,7 +105,35 @@ assert.deepEqual(payloads.slice(offset).map(x=>x.uid).sort(),[2,2,3]);
 assert(payloads.slice(offset).every(x=>x.ref.startsWith('n:')));
 await api('b','admin',{act:'notice',text:'Not authorized'},401);
 assert.equal(payloads.length,offset+3);
+let updateJob;
+env.HUB.get=()=>({fetch:async(url,opts)=>{
+ if(url.endsWith('/fanout'))updateJob=JSON.parse(opts.body);
+ return new Response('ok');
+}});
+await api('','admin',{act:'fuset',tok,text:'Install the latest release'});
+env.HUB.get=previousHub;
+await fanoutPage(env,updateJob);
+assert.equal(payloads.slice(-3).find(x=>x.sid===2).detail,'Install the latest release');
 console.log('Admin broadcast, isolation, ownership, sync, request transitions and action links passed');
+// Direct actions have no persistent Bell row to resolve after the operation.
+const actionDetails=async(path,data,expected)=>{
+ const pos=payloads.length;
+ await api('a',path,data);
+ const rows=payloads.slice(pos).filter(x=>x.uid===2&&!x.ref).sort((a,b)=>a.sid-b.sid);
+ assert.equal(rows.length,2);
+ assert.equal(rows[0].detail,undefined);
+ assert.match(rows[1].detail,expected);
+};
+await actionDetails('entry/khata',{id:1,mode:'copy',kh:'Savings',operationId:'copy-detail-test-01'},/A copied an entry of ₹10.00 to khata “Savings”/);
+for(const act of ['erej','eacc']){
+ db.prepare("UPDATE entries SET ereq=? WHERE id=2").run(JSON.stringify({by:phone,amt:250,d:'2026-01-03'}));
+ await actionDetails('entry/act',{id:2,act},act==='eacc'?/accepted your change to ₹2.50/:/declined your change to ₹2.50/);
+}
+for(const act of ['keep','delete']){
+ db.prepare('UPDATE entries SET del=? WHERE id=2').run(phone);
+ await actionDetails('entry/act',{id:2,act,ok:1},act==='keep'?/kept the entry of ₹2.50/:/agreed to delete the entry of ₹2.50/);
+}
+console.log('Copy, edit decisions and deletion decisions retain the correct per-device details');
 // Workers accepts manual or follow. Never forward the payload to another URL.
 assert(http.length && http.every(r=>r.redirect==='manual'));
 const startCalls=http.length,startRetries=queued.length;
@@ -135,7 +163,7 @@ console.log('Offline, 429, 503, 410, successful financial save and unread isolat
 // Fresh registrations in synthetic D1. After enrolment only the server runs.
 status=201;
 for(const {sub} of devices.slice(0,2))await api('b','push/sub',{sub,background:true,persistent:true,details:true});
-await api('c','push/sub',{sub:devices[2].sub,background:true});
+await api('c','push/sub',{sub:devices[2].sub,background:true,details:true});
 const day=864e5,realNow=Date.now;
 let clock=now;
 Date.now=()=>clock;
@@ -143,17 +171,32 @@ const enqueue=()=>db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(2,'msg'
 const tick=async()=>{await worker.scheduled({cron:'*/5 * * * *'},env,{});await flush()};
 for(const days of [1,7,30,31,90,180,200,365]){
  clock=now+days*day;
- if(days===31)await api('b','push/key',{},401);
+ if(days===31){
+  await api('b','push/key',{},401);
+  db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(3,'msg','limited',?)").run(clock);
+  await tick();
+  assert.equal(payloads.at(-1).uid,3);
+  assert.equal(payloads.at(-1).detail,undefined);
+ }
  const id=enqueue(),index=http.length;
  await tick();await tick();
  assert.equal(http.length-index,2);
  const batch=payloads.slice(-2);
  assert(batch.every(p=>p.uid===2&&p.ref==='n:'+id&&p.at===clock));
  assert.equal(new Set(batch.map(p=>p.sid)).size,2);
- assert(batch.every(p=>days<=30?p.detail==='private example':!p.detail));
+ assert(batch.every(p=>p.detail==='private example'));
  assert(http.slice(index).every(r=>r.headers.TTL==='86400'));
 }
 assert.equal(db.prepare('SELECT COUNT(*) n FROM sess WHERE uid=2').get().n,0);
+const longText='नमस्ते 🔔 "'.repeat(600);
+db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(2,'msg',?,?)").run(longText,clock);
+await tick();
+for(const {uid,sid,...alert} of payloads.slice(-2)){
+ assert(alert.detail.endsWith('…')&&longText.startsWith(alert.detail.slice(0,-1)));
+ assert(Buffer.byteLength(JSON.stringify(alert))<=3800);
+}
+assert(http.slice(-2).every(x=>x.body.length<4096));
+await api('b','push/open',payloads.at(-1),401);
 // Verify session cleanup did not silently upgrade legacy users.
 db.prepare("INSERT INTO notes(uid,kind,name,at) VALUES(3,'msg','legacy',?)").run(clock);
 const prior=http.length;
