@@ -161,7 +161,7 @@ async function pushOne(env,s,msg){if(!await validSubscription(s.ep,{p256dh:s.p,a
   if(!payload)return 'drop';
   const ttl=Math.ceil(((msg.at||payload.at)+864e5-Date.now())/1000);
   if(ttl<=0)return 'drop';
-  const body=await pushEncrypt(s,JSON.stringify(payload)),res=await fetch(s.ep,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:String(Math.min(ttl,86400)),Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
+  const body=await pushEncrypt(s,JSON.stringify(payload)),res=await fetch(s.ep,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:String(Math.min(ttl,86400)),Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
   if(res.ok)return 'ok';if(res.status===404||res.status===410){await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=?').bind(s.id,s.uid,s.at).run();return 'drop'}
   return res.status===408||res.status===429||res.status>=500?'retry':'drop'}catch(e){return 'retry'}}
 // No fallback to another session on the same account. Old unbound devices

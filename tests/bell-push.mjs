@@ -10,7 +10,7 @@ let status=201;
 globalThis.fetch=async(url,options)=>{
  http.push({url,...options});
  if(!status)throw Error('offline');
- return new Response(null,{status});
+ return status===302?Response.redirect('https://fixture.invalid/blocked',302):new Response(null,{status});
 };
 const code=read('worker.js').replace(/^import .*cloudflare:workers.*$/m,'const waitUntil=globalThis.defer;')
  .replace('if(!payload)return', 'if(payload)globalThis.capture(s,payload);if(!payload)return')
@@ -103,6 +103,17 @@ assert(payloads.slice(offset).every(x=>x.ref.startsWith('n:')));
 await api('b','admin',{act:'notice',text:'Not authorized'},401);
 assert.equal(payloads.length,offset+3);
 console.log('Admin broadcast, isolation, ownership, sync, request transitions and action links passed');
+// Workers accepts manual or follow. Never forward the payload to another URL.
+assert(http.length && http.every(r=>r.redirect==='manual'));
+const startCalls=http.length,startRetries=queued.length;
+status=302;
+await api('c','push/test',{endpoint:devices[2].sub.endpoint},409);
+assert.equal(http.length,startCalls+1);
+assert.equal(queued.length,startRetries);
+status=201;
+assert.equal((await api('c','push/test',{endpoint:devices[2].sub.endpoint})).sent,1);
+assert.equal(http.length,startCalls+2);
+console.log('Worker manual redirects, rejected 302 and successful device test passed');
 for(status of [0,429,503]){
  const id=insert('msg');await drainPush(env);
  assert.equal(queued.filter(x=>x.msg.ref==='n:'+id).length,2);
