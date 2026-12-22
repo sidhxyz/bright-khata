@@ -108,7 +108,6 @@ python3 make_csp.py to regenerate worker.js and _headers. Avoid a second
 push call for a Bell event. A new independently computed request source
 requires a recipient rule, trigger, target resolver and click test.
 
-The existing notes and pending requests remain authoritative. Messages
-default to a private summary. Profile → Notifications controls push and
-optional details on this device. Reopen existing installations after the
+The existing notes and pending requests remain authoritative. Profile → Notifications controls push on this device. Active sessions show
+notification details automatically. Names and amounts can appear on the lock screen. Reopen existing installations after the
 upgrade to refresh their service worker and authenticated binding.
