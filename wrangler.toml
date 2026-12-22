@@ -21,4 +21,5 @@ new_sqlite_classes = ["Hub"]
 # Due reminders go out even when the app is closed.
 # Every 15 min, 8:30 AM to 9:15 PM IST (cron time is UTC).
 [triggers]
-crons = ["*/15 3-15 * * *"]
+# The second trigger only recovers pending push jobs, including overnight.
+crons = ["*/15 3-15 * * *", "*/5 * * * *"]

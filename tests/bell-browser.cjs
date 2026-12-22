@@ -88,11 +88,19 @@ const fs=require('node:fs');
    const events={},shown=[],windows=[],messages=[],root='http://localhost/app/';
    const sw={registration:{scope:root+'__push/',showNotification:async(title,options)=>shown.push({title,...options})},
     clients:{matchAll:async()=>windows,openWindow:async url=>messages.push(url)},addEventListener:(kind,fn)=>events[kind]=fn};
-   new Function('self',src)(sw);
+   const requests=[],tags=[];
+   const fetchMock=async(url,options)=>{
+    requests.push(JSON.parse(options.body));
+    if(requests.length===1)throw Error('offline');
+    return {ok:true};
+   };
+   const loadWorker=()=>new Function('self','fetch',src)(sw,fetchMock);
+   loadWorker();
    const event=(kind,params)=>new Promise(resolve=>events[kind]({...params,waitUntil:resolve}));
    const push=id=>event('push',{data:{json:()=>({id,ref:'n:2',at:101,binding:'bound',body:'untrusted',detail:'Exact Bell message'})}});
    await pSave({binding:'bound',details:false});
    await Promise.all([push('one'),push('one')]);
+   loadWorker(); // restart the handler while retaining actual browser IndexedDB
    await push('one'); // replay after the first notification was dismissed
    await pSave({binding:'bound',details:true});await push('two');
    await pSave({binding:'bound',details:true});await push('three');
@@ -103,8 +111,21 @@ const fs=require('node:fs');
    await click();
    windows.push({url:root+'index.html?x',focus:async()=>messages.push('focus'),postMessage:m=>messages.push(m)});
    await click();
-   return {shown,messages};
+   const replacement={toJSON:()=>({endpoint:'new',keys:{auth:'next'}})};
+   sw.registration.sync={register:async tag=>tags.push(tag)};
+   sw.registration.pushManager={getSubscription:async()=>replacement};
+   await pSave({api:root,ep:'old',auth:'first',binding:'bound'});
+   await event('pushsubscriptionchange',{newSubscription:replacement});
+   loadWorker();
+   await event('sync',{tag:tags[0]});
+   await event('pushsubscriptionchange',{newSubscription:replacement});
+   await pSave(null);
+   await event('sync',{tag:tags[0]});
+   return {shown,messages,tags,requests};
   },fs.readFileSync('push-sw.js','utf8'));
+  assert.deepEqual(result.tags,['bk-push-renew']);
+  assert.deepEqual(result.requests.map(r=>r.old),['old','old','new']);
+  assert(result.requests.every(r=>r.binding==='bound'));
   assert.equal(result.shown.length,3);
   assert.equal(result.shown[0].body,'Open Bright Khata to view an update.');
   assert.equal(result.shown[1].body,'Exact Bell message');
@@ -114,6 +135,17 @@ const fs=require('node:fs');
   assert(result.messages[0].startsWith('http://localhost/app/#bk-alert='));
   assert.equal(result.messages[1],'focus');
   assert.equal(result.messages[2].alert.ref,'n:2');
+  const lifecycle=await page.evaluate(()=>{
+   const session=A;
+   localStorage.setItem('bk_long','ongoing');
+   endSession(false,false,true);
+   const expired=[A,localStorage.getItem('bk_a'),localStorage.getItem('bk_push')];
+   A=session;
+   localStorage.setItem('bk_a',JSON.stringify(A));
+   endSession();
+   return [expired,localStorage.getItem('bk_push'),localStorage.getItem('bk_long')];
+  });
+  assert.deepEqual(lifecycle,[[null,null,'1'],null,null]);
   assert.deepEqual(errors,[]);
   console.log('Concurrent deduplication, legacy masking, automatic details, logout, new window and existing window passed');
  }finally{await browser.close()}

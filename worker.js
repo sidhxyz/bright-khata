@@ -8,7 +8,8 @@ const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(
 const th=async t=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(t))));
 const newTok=()=>crypto.randomUUID()+crypto.randomUUID();
 // sessions: one row per signed-in device (only the SHA-256 of the token is stored). 30 days idle or 180 days total, then it must sign in again.
-const PUSH_WINDOW=60*864e5; // Notification consent only. authTok always enforces SIDLE.
+const PUSH_WINDOW=60*864e5; // Older clients only requested a 60-day lease.
+const PUSH_TTL=864e5; // Lifetime of one message, independent of registration age.
 const SIDLE=30*864e5,SMAX=180*864e5;
 const newSess=async(q,uid,req,sub,tfon=0,tfs=null)=>{const t=newTok(),h=await th(t),now=Date.now(),dev=String((req&&req.headers.get('user-agent'))||'').slice(0,80);
  const [r]=await q.batch([q.prepare('INSERT INTO sess(h,uid,at,seen,dev) SELECT ?,id,?,?,? FROM users WHERE id=? AND dis=0 AND gsub=? AND tfon=? AND tfs IS ?').bind(h,now,now,dev,uid,sub,tfon,tfs),q.prepare('DELETE FROM sess WHERE uid=?1 AND h NOT IN (SELECT h FROM sess WHERE uid=?1 ORDER BY seen DESC LIMIT 10)').bind(uid)]);return r.meta.changes?t:null};
@@ -155,29 +156,33 @@ async function pushEncrypt(sub,text){const te=new TextEncoder(),ua=unb64u(sub.p)
  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},await crypto.subtle.importKey('raw',cek,'AES-GCM',false,['encrypt']),bcat(te.encode(text),new Uint8Array([2]))));
  return bcat(salt,new Uint8Array([0,0,16,0,65]),asPub,ct)}
 // Re-check ownership, device consent and TTL on every delivery attempt.
-async function pushOne(env,s,msg){if(!await validSubscription(s.ep,{p256dh:s.p,auth:s.a})){await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=?').bind(s.id,s.uid,s.at).run();return 'drop'}
+async function pushOne(env,s,msg){if(!await validSubscription(s.ep,{p256dh:s.p,auth:s.a}))return 'drop';
  try{
   const payload=await pushPayload(env.DB,s,msg);
   if(!payload)return 'drop';
-  const ttl=Math.ceil(((msg.at||payload.at)+864e5-Date.now())/1000);
+  const ttl=Math.ceil(((msg.at||payload.at)+PUSH_TTL-Date.now())/1000);
   if(ttl<=0)return 'drop';
   const body=await pushEncrypt(s,JSON.stringify(payload)),res=await fetch(s.ep,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',TTL:String(Math.min(ttl,86400)),Urgency:'high',Authorization:'vapid t='+await vapidJwt(env,new URL(s.ep).origin)+', k='+env.VAPID_PUBLIC},body});
-  if(res.ok)return 'ok';if(res.status===404||res.status===410){await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=?').bind(s.id,s.uid,s.at).run();return 'drop'}
+  if(res.ok)return 'ok';
+  if(res.status===404||res.status===410){
+   // A rotation may have completed while the old endpoint was in flight.
+   const removed=await env.DB.prepare('DELETE FROM push_subs WHERE id=? AND uid=? AND at=? AND ep=? AND p=? AND a=?').bind(s.id,s.uid,s.at,s.ep,s.p,s.a).run();
+   return removed.meta.changes?'drop':'retry'}
   return res.status===408||res.status===429||res.status>=500?'retry':'drop'}catch(e){return 'retry'}}
-// No fallback to another session on the same account. Old unbound devices
-// must refresh from an authenticated app. A consent lease never authorizes API use.
+// ps binds the device without granting API access. New grants outlive login.
+// Legacy numeric leases still require the original row: it could have been
+// revoked before this Worker began removing subscriptions on password reset.
 async function devices(q,where,binds,limit){
  const now=Date.now();
- return (await q.prepare(`SELECT id,uid,ep,p,a,at,
-  (SELECT v FROM meta WHERE k='ps:'||s.id) session,
-  (SELECT v FROM meta WHERE k='pd:'||s.id) details,
-  (SELECT seen FROM sess WHERE h=(SELECT v FROM meta WHERE k='ps:'||s.id)) lastSeen
-  FROM push_subs s WHERE ${where}
-  AND EXISTS (SELECT 1 FROM users WHERE id=s.uid AND dis=0)
-  AND EXISTS (SELECT 1 FROM sess t WHERE t.uid=s.uid AND t.at>=?
-   AND t.h=(SELECT v FROM meta WHERE k='ps:'||s.id)
-   AND (t.seen>=? OR CAST((SELECT v FROM meta WHERE k='px:'||s.id) AS INTEGER)>?))
-  ORDER BY id LIMIT ?`).bind(...binds,now-SMAX,now-SIDLE,now,limit).all()).results;
+ return (await q.prepare(`SELECT s.id,s.uid,s.ep,s.p,s.a,s.at,b.v session,
+  (SELECT v FROM meta WHERE k='pd:'||s.id) details,t.seen lastSeen
+  FROM (SELECT * FROM push_subs WHERE ${where}) s JOIN meta b ON b.k='ps:'||s.id AND b.v<>''
+  LEFT JOIN meta x ON x.k='px:'||s.id
+  LEFT JOIN sess t ON t.uid=s.uid AND t.h=b.v AND t.at>=?
+  WHERE EXISTS (SELECT 1 FROM users WHERE id=s.uid AND dis=0)
+  AND (x.v='ongoing' OR (x.v GLOB 'until:*' AND CAST(substr(x.v,7) AS INTEGER)>?)
+   OR t.seen>=? OR (t.h IS NOT NULL AND CAST(x.v AS INTEGER)>?))
+  ORDER BY s.id LIMIT ?`).bind(...binds,now-SMAX,now,now-SIDLE,now,limit).all()).results;
 }
 // The existing Bell rows are authoritative. Triggers store only transient
 // device work, never a second copy of the message. No backfill on upgrade.
@@ -271,7 +276,7 @@ async function drainPush(env,prefix='pq:'){
   ORDER BY k LIMIT 5) RETURNING k,v`).bind(lease,now+120000,prefix+'*',now).all()).results;
  await Promise.all(jobs.map(async ({k,v})=>{
   const j=JSON.parse(v);
-  if(now-j.created<864e5){
+  if(now-j.created<PUSH_TTL){
    const rows=await devices(q,'id=? AND uid=? AND at=?',[j.sid,j.uid,j.registered],1);
    if(rows.length)await deliver(env,rows,{id:j.ref?j.ref+':'+j.created:k,ref:j.ref,at:j.created});
   }
@@ -280,6 +285,8 @@ async function drainPush(env,prefix='pq:'){
  return jobs.length===5;
 }
 async function deliver(env,rows,msg){
+ // Preserve the original deadline through every retry, including direct alerts.
+ msg={...msg,at:msg.at||Date.now()};
  const again=[];let n=0;
  await Promise.all(rows.map(async s=>{
   const x=await pushOne(env,s,msg);
@@ -326,7 +333,8 @@ async function fanoutPage(env,j){
  }
  return !!(j.msg||j.notes?.length||j.users?.length||j.pingAll);
 }
-const RETRY=[60e3,300e3,1800e3];   // waits before retry 1, 2 and 3
+// Exponential delays capped at two hours. Provider TTL only gets the remaining time.
+const RETRY=Array.from({length:19},(_,i)=>Math.min(60e3*2**i,7200e3));
 const bg=async p=>{const x=p.catch(()=>0);if(WCTX)WCTX.waitUntil(x);else await x};   // run in the background after the reply when we can
 
 
@@ -949,7 +957,9 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
    await q.prepare('UPDATE resets SET acc=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','accept',r0.ph);return J({ok:1,accepted:1})}}
  if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
   const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
-  await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE ph=?').bind(salt,await hash(pw,salt),r.ph).run();await q.prepare('DELETE FROM sess WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph).run();
+  await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE ph=?').bind(salt,await hash(pw,salt),r.ph).run();await q.batch([
+   q.prepare('DELETE FROM sess WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph),
+   q.prepare('DELETE FROM push_subs WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph)]);
   await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
  if(b.act==='tflist')return J({reqs:await tfPending(q)});
@@ -1019,9 +1029,22 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
  return er('Unknown action.')}
 // the push worker reports a replaced subscription while the app is closed; the old address + its secret prove it is the same device. Only updates, never adds.
 if(p==='/push/swap'){const k=b.sub&&b.sub.keys||{},ep=String(b.sub&&b.sub.endpoint||''),old=String(b.old||''),au=String(b.auth||'');if(!old||!au||!await validSubscription(ep,k))return er('Bad subscription.');
- const r=await q.prepare('UPDATE OR IGNORE push_subs SET ep=?,p=?,a=?,at=? WHERE ep=? AND a=?').bind(ep,String(k.p256dh),String(k.auth),Date.now(),old,au).run();
- return r.meta.changes?J({ok:1}):er('Subscription changed. Open the app to refresh.',409)}
+ // Keep the registration generation so queued events survive key rotation.
+ // A replay after losing the HTTP response must not mutate a different login.
+ const changed=()=>er('Subscription changed. Open the app to refresh.',409);
+ const previous=await q.prepare(`SELECT id,at,(SELECT v FROM meta WHERE k='ps:'||id) session
+  FROM push_subs WHERE ep=? AND a=?`).bind(old,au).first();
+ if(!previous){
+  const current=await q.prepare("SELECT v FROM meta WHERE k='ps:'||(SELECT id FROM push_subs WHERE ep=? AND p=? AND a=?)").bind(ep,k.p256dh,k.auth).first();
+  return current&&b.binding===await pushBinding(current.v)?J({ok:1}):changed();
+ }
+ if(!previous.session||b.binding&&b.binding!==await pushBinding(previous.session))return changed();
+ const r=await q.prepare('UPDATE OR IGNORE push_subs SET ep=?,p=?,a=? WHERE id=? AND at=? AND ep=? AND a=?')
+  .bind(ep,k.p256dh,k.auth,previous.id,previous.at,old,au).run();
+ return r.meta.changes?J({ok:1}):changed()}
 const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t);
+// A stale token may revoke only its own push binding. API access still fails.
+if(!u&&t&&p==='/logout')await q.prepare("DELETE FROM push_subs WHERE EXISTS(SELECT 1 FROM meta WHERE k='ps:'||push_subs.id AND v=?)").bind(await th(t)).run();
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
 if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/transfer','/entry','/entry/edit'].includes(p)){
@@ -1057,7 +1080,8 @@ if(p==='/push/sub'){if(!await throttle(q,'ps:'+u.id,20,36e5))return er('Too many
     ON CONFLICT(ep) DO UPDATE SET uid=excluded.uid,p=excluded.p,a=excluded.a,at=CASE WHEN push_subs.uid=excluded.uid AND push_subs.p=excluded.p AND push_subs.a=excluded.a
      AND (SELECT v FROM meta WHERE k='ps:'||push_subs.id)=? THEN push_subs.at ELSE MAX(push_subs.at+1,excluded.at) END RETURNING id`).bind(ep,String(k.p256dh),String(k.auth),Date.now(),u.id,u._h,u._h),
   q.prepare("INSERT OR REPLACE INTO meta(k,v) SELECT 'ps:'||id,?1 FROM push_subs WHERE uid=?2 AND ep=?3 AND EXISTS(SELECT 1 FROM sess WHERE h=?1 AND uid=?2)").bind(u._h,u.id,ep),
-  q.prepare("INSERT OR REPLACE INTO meta(k,v) SELECT 'px:'||id,? FROM push_subs WHERE uid=? AND ep=?").bind(b.background===true?Date.now()+PUSH_WINDOW:0,u.id,ep),
+  q.prepare("INSERT OR REPLACE INTO meta(k,v) SELECT 'px:'||id,?1 FROM push_subs WHERE uid=?2 AND ep=?3 AND EXISTS(SELECT 1 FROM sess WHERE uid=?2 AND h=?4)").bind(
+   b.background===true?(b.persistent===true?'ongoing':'until:'+(Date.now()+PUSH_WINDOW)):0,u.id,ep,u._h),
   q.prepare("INSERT OR REPLACE INTO meta(k,v) SELECT 'pd:'||id,?1 FROM push_subs WHERE uid=?2 AND ep=?3 AND EXISTS(SELECT 1 FROM sess WHERE uid=?2 AND h=?4)").bind(b.details===true?binding:'',u.id,ep,u._h),
   q.prepare('DELETE FROM push_subs WHERE uid=?1 AND id NOT IN (SELECT id FROM push_subs WHERE uid=?1 ORDER BY at DESC,id DESC LIMIT 5)').bind(u.id)]);
  return registered.results.length?J({ok:1,binding}):er('Please sign in again.',401)}
@@ -1504,6 +1528,8 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
 return er('Not found',404)};
 // CORS: set ALLOWED_ORIGINS (comma separated, e.g. https://khata.example.com) and only those sites can read replies. Not set = open, as before.
 export default{async scheduled(ev,env,ctx){await init(env.DB,env);try{if(await drainPush(env))await queueFanout(env,{prefix:'pq:'})}catch{console.error('Pending alert delivery deferred')}
+ // Recovery ticks never change the existing reminder schedule.
+ if(ev?.cron==='*/5 * * * *')return;
  try{await dueCheck(env,env.DB,null)}catch{console.error('Party reminder batch failed')}
  // card bill + Ledger reminders also go out with the app closed (each one is marked done once, so no repeats)
  if(!env.VAPID_PUBLIC||!env.VAPID_PRIVATE){
@@ -1551,7 +1577,7 @@ async alarm(){
  }
  const all=[...await this.s.storage.list({prefix:'r:'})].sort((a,b)=>a[1].at-b[1].at),due=all.filter(x=>x[1].at<=Date.now()).slice(0,15);   // small batches stay inside Worker limits
  for(const[k,v]of due){let x='retry';try{const s=v.uid&&v.registered&&(await devices(this.env.DB,'id=? AND uid=? AND at=?',[v.sid,v.uid,v.registered],1))[0];x=s?await pushOne(this.env,s,v.msg):'drop'}catch(e){}
-  if(x!=='retry'||v.n+1>=RETRY.length)await this.s.storage.delete(k);else await this.s.storage.put(k,{...v,n:v.n+1,at:Date.now()+RETRY[v.n+1]})}
+  if(x!=='retry'||v.n+1>=RETRY.length||Date.now()+RETRY[v.n+1]>=v.msg.at+PUSH_TTL)await this.s.storage.delete(k);else await this.s.storage.put(k,{...v,n:v.n+1,at:Date.now()+RETRY[v.n+1]})}
  const rest=[...(await this.s.storage.list({prefix:'r:'})).values()];if(rest.length)await this.arm(Math.max(Date.now()+1000,Math.min(...rest.map(v=>v.at))))}
 webSocketMessage(w,m){if(m==='ping')w.send('pong')}
 webSocketClose(w){try{w.close()}catch(e){}}}

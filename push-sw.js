@@ -47,26 +47,43 @@ self.addEventListener('push',e=>{
 });
 const store=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('bk-push',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);
   o.onsuccess=()=>{const d=o.result,t=d.transaction('kv',mode),q=fn(t.objectStore('kv'));t.oncomplete=()=>{d.close();res(q.result)};t.onerror=()=>rej(t.error)}});
-self.addEventListener('pushsubscriptionchange',e=>{   // the browser replaced or expired the subscription: get a new one and tell the server now
-  e.waitUntil((async()=>{
-    const c=await store('readonly',s=>s.get('cfg')).catch(()=>null);
-    if(!c)return;   // Cleared on opt-out. Never renew a disabled subscription.
-    let sub=e.newSubscription;
-    if(!sub){
-      let k=e.oldSubscription&&e.oldSubscription.options&&e.oldSubscription.options.applicationServerKey;
-      if(!k&&c&&c.key)k=Uint8Array.from(atob(c.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((c.key.length+3)%4)),x=>x.charCodeAt(0));
-      if(!k)return;
-      sub=await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:k});
-    }
-    const j=sub.toJSON(),r=await fetch(c.api+'/push/swap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({old:c.ep,auth:c.auth,sub:j})});
-    if(r.ok)await store('readwrite',s=>{
-      const current=s.get('cfg');
-      current.onsuccess=()=>{
-        if(current.result?.ep===c.ep&&current.result.auth===c.auth)s.put({...c,ep:j.endpoint,auth:j.keys.auth},'cfg');
-      };
-      return current;
-    });
-  })().catch(()=>{}));
+// A browser can replace its endpoint while offline. On a later sync use the
+// current subscription and re-read the device grant, never a saved login token.
+const renewalTag='bk-push-renew';
+async function renewPush(event){
+ const c=await store('readonly',s=>s.get('cfg'));
+ if(!c||Notification.permission!=='granted')return;
+ const manager=self.registration.pushManager;
+ let sub=event?.newSubscription||await manager.getSubscription();
+ if(!sub){
+  let key=event?.oldSubscription?.options?.applicationServerKey;
+  if(!key&&c.key)key=Uint8Array.from(atob(c.key.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((c.key.length+3)%4)),x=>x.charCodeAt(0));
+  if(!key)return;
+  sub=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+ }
+ const j=sub.toJSON();
+ const r=await fetch(c.api+'/push/swap',{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify({old:c.ep,auth:c.auth,sub:j,binding:c.binding})});
+ if(!r.ok){
+  if(r.status===408||r.status===429||r.status>=500)throw Error('Push renewal deferred');
+  return;
+ }
+ await store('readwrite',s=>{
+  const current=s.get('cfg');
+  current.onsuccess=()=>{
+   const v=current.result;
+   if(v?.ep===c.ep&&v.auth===c.auth&&v.binding===c.binding)s.put({...v,ep:j.endpoint,auth:j.keys.auth},'cfg');
+  };
+  return current;
+ });
+}
+self.addEventListener('pushsubscriptionchange',e=>{
+ e.waitUntil(renewPush(e).catch(async()=>{
+  if(self.registration.sync)await self.registration.sync.register(renewalTag);
+ }));
+});
+self.addEventListener('sync',e=>{
+ if(e.tag===renewalTag)e.waitUntil(renewPush());
 });
 self.addEventListener('notificationclick',e=>{
   e.notification.close();

@@ -209,13 +209,15 @@ SELECT COUNT(*) AS pending FROM meta WHERE k GLOB 'pq:*';
 - Existing ps: and px: metadata bind devices and consent. pd: records the session
   binding for detailed alerts, pe: timestamps current entry requests and pq: holds
   transient delivery references. At most five subscriptions per account.
-  Sign-out revokes delivery. Explicit background consent can allow generic
-  alerts up to 60 days from registration while the session row exists,
-  subject to the 180-day absolute limit. Details require an active session
-  within the 30-day idle limit. Opening protected content requires sign-in.
+  Sign-out revokes delivery. Deploy the Worker before enrolling devices.
+  Existing limited grants retain their 60-day limit. Turning alerts off and
+  back on with 1.1.1.73 or later grants ongoing delivery until revoked.
+  Expired sessions receive generic alerts only. Details and protected
+  content require an active session.
 - Jobs can be reclaimed after two minutes. Temporary transport failures
-  retry after 1, 5 and 30 additional minutes. Offline TTL is capped at
-  24 hours from the event. Cron recovery runs 08:30–21:15 IST. Old, deleted
+  retry with exponential backoff from one minute up to two hours per interval.
+  Offline TTL is capped at 24 hours from the event. Check both cron triggers.
+  Recovery runs every five minutes all day. Reminder timing is unchanged. Old, deleted
   or unauthorized items can be skipped. Device replay suppression stores
   up to 1,024 IDs for 48 hours. Provider acceptance cannot guarantee
   display. The OS controls vibration, sound, grouping and truncation.
