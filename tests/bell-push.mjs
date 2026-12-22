@@ -69,8 +69,11 @@ const before=payloads.length;
 await api('b','sync');await api('b','sync');
 assert.equal(payloads.length,before);
 await api('a','entry',{phone,amt:1000,dir:'g',kh:'Example',operationId:'bell-test-entry-0001'});
-assert.equal(payloads.at(-1).ref,'t:1');
-assert.equal(payloads.at(-1).detail,'You got ₹10.00 from Shop & Co · Example');
+// Concurrent sends can finish in either order. Only the second device opted into details.
+const incoming=payloads.slice(before).sort((a,b)=>a.sid-b.sid);
+assert.deepEqual(incoming.map(x=>[x.sid,x.uid,x.ref]),[[1,2,'t:1'],[2,2,'t:1']]);
+assert.equal(incoming[0].detail,undefined);
+assert.equal(incoming[1].detail,'You got ₹10.00 from Shop & Co · Example');
 await api('a','khata/rename',{phone,from:'Example',to:'New'});
 assert.equal(payloads.at(-1).ref,'r:1');
 await api('a','khata/delete',{phone,khata:'Example'});
