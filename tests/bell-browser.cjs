@@ -78,7 +78,12 @@ const fs=require('node:fs');
   });
   assert.doesNotMatch(controls,/pdetail|Show notification details|Hide notification details/);
   assert.match(controls,/Turn off/);
-  assert.match(controls,/lock screen/);
+  const labels=await page.evaluate(()=>{
+   const el=document.createElement('div');
+   el.innerHTML=pAct()+pRow(true);
+   return [...el.querySelectorAll('.pst,.note')].map(n=>n.textContent.trim());
+  });
+  assert.deepEqual(labels,['Push alerts are on.','Push alerts are on.']);
   const result=await page.evaluate(async src=>{
    const events={},shown=[],windows=[],messages=[],root='http://localhost/app/';
    const sw={registration:{scope:root+'__push/',showNotification:async(title,options)=>shown.push({title,...options})},
