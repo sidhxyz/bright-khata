@@ -122,7 +122,7 @@ db.close();
 const html=read('index.html'),storage=new Map(),requests=[];
 const subscription={endpoint:'fixture',toJSON:()=>({endpoint:'fixture',keys:{auth:'fixture'}}),
  unsubscribe:async()=>{requests.push('unsubscribed');return true}};
-const reg={pushManager:{getSubscription:async()=>subscription},getNotifications:async()=>[]};
+const reg={active:{scriptURL:'https://fixture.invalid/push-sw.js?rev=details-1',state:'activated'},pushManager:{getSubscription:async()=>subscription},getNotifications:async()=>[]};
 const owner={token:'first'};
 storage.set('bk_a',JSON.stringify(owner));
 const client=vm.createContext({A:owner,window:{PushManager:{},Notification:{}},Notification:{permission:'granted'},
@@ -130,7 +130,7 @@ const client=vm.createContext({A:owner,window:{PushManager:{},Notification:{}},N
  navigator:{serviceWorker:{register:async()=>reg,getRegistration:async()=>reg}},
  document:{addEventListener(){}},addEventListener(){},URL,location:{href:'https://fixture.invalid/'},API:'/api',
  api:async(path,data)=>{requests.push([path,data.background,data.details,data.persistent]);return {key:'fixture',binding:'bound'}},$:()=>null});
-vm.runInContext(html.slice(html.indexOf('const PSUP='),html.indexOf('/* Profile push section'))+'\npSave=async()=>{};',client);
+vm.runInContext(html.slice(html.indexOf('const PSUP='),html.indexOf('/* Profile push section'))+'\nlet savedCfg;pSave=async v=>v===undefined?savedCfg:(savedCfg=v);',client);
 await vm.runInContext('pKeep()',client);
 assert.equal(requests.length,0);
 assert.equal(html.split('Full alerts can show names and amounts on your lock screen indefinitely').length-1,3);
@@ -150,6 +150,17 @@ assert.equal(storage.get('bk_long'),'ongoing');
 storage.delete('bk_pt');
 await vm.runInContext('pKeep()',client);
 assert.deepEqual(requests.at(-1),['/push/sub',true,true,true]);
+// A fresh local timestamp cannot hide an outdated push worker or stale IndexedDB.
+const n=requests.length;
+await vm.runInContext('savedCfg.details=false;pKeep()',client);
+assert.equal(requests.length,n+2);
+assert.equal(await vm.runInContext('savedCfg.details',client),true);
+reg.active.scriptURL='https://fixture.invalid/push-sw.js';
+await assert.rejects(vm.runInContext('pReg()',client),/update pending/);
+client.navigator.serviceWorker.register=async url=>{reg.active.scriptURL=url;return reg};
+await vm.runInContext('pKeep()',client);
+assert.equal(requests.length,n+4);
+assert.equal(reg.active.scriptURL,'https://fixture.invalid/push-sw.js?rev=details-1');
 await vm.runInContext('pForget(); A=null; pTail',client);
 assert.equal(requests.at(-1),'unsubscribed');
 assert(!storage.has('bk_long')&&!storage.has('bk_push'));

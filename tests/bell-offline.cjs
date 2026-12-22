@@ -24,7 +24,22 @@ const server=http.createServer((req,res)=>{
   assert.ok(build);
   const scopes=await p.evaluate(async()=>{
    await navigator.serviceWorker.ready;
+   const old=await navigator.serviceWorker.register('push-sw.js',{scope:'__push/'});
+   await new Promise(resolve=>{
+    const w=old.installing||old.waiting||old.active;
+    if(w.state==='activated')return resolve();
+    w.addEventListener('statechange',()=>{if(w.state==='activated')resolve()});
+   });
    const push=await pReg();
+   if(push.active.scriptURL!==pushScript())throw Error('Old push worker remained active');
+   const sub={endpoint:'fixture',toJSON:()=>({keys:{auth:'fixture'}})};
+   localStorage.setItem('bk_detail','1');localStorage.setItem('bk_pb','fixture');localStorage.setItem('bk_pe','fixture');
+   const cfg={binding:'fixture',details:false,ep:'fixture',auth:'fixture'};
+   await pSave(cfg);
+   if(await pReady(push,sub))throw Error('Stale details accepted');
+   await pSave({...cfg,details:true});
+   if(!await pReady(push,sub))throw Error('Matching details not recognized');
+   await pSave(null);
    if(await push.pushManager.getSubscription())throw Error('Unexpected subscription');
    return (await navigator.serviceWorker.getRegistrations()).map(r=>r.scope).sort();
   });

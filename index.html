@@ -1256,7 +1256,7 @@ async function openAlert(){
 }
 if('serviceWorker' in navigator){
  navigator.serviceWorker.addEventListener('message',e=>{
-  if(e.data?.kind==='bk-alert'&&e.source?.scriptURL===new URL('push-sw.js',location.href).href)receiveAlert(e.data.alert);
+  if(e.data?.kind==='bk-alert'&&[pushScript(),new URL('push-sw.js',location.href).href].includes(e.source?.scriptURL))receiveAlert(e.data.alert);
  });
  addEventListener('online',openAlert);
  const readAlert=()=>{
@@ -1270,8 +1270,27 @@ if('serviceWorker' in navigator){
 
 const PSUP=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
 const pOn=()=>{try{return PSUP()&&Notification.permission==='granted'&&localStorage.getItem('bk_push')==='1'}catch(e){return false}};
-async function pReg(){const r=await navigator.serviceWorker.register(new URL('push-sw.js',location.href).href,{scope:new URL('__push/',location.href).href,updateViaCache:'none'});
- const w=r.installing||r.waiting||r.active;if(w&&w.state!=='activated')await new Promise(res=>{const f=()=>{if(w.state==='activated'){w.removeEventListener('statechange',f);res()}};w.addEventListener('statechange',f);setTimeout(res,8000)});return r}
+// A separate push worker can remain on an older, always-masked version.
+const pushScript=()=>new URL('push-sw.js?rev=details-1',location.href).href;
+async function pReg(){
+ const r=await navigator.serviceWorker.register(pushScript(),{scope:new URL('__push/',location.href).href,updateViaCache:'none'});
+ const w=r.installing||r.waiting||r.active;
+ if(w&&w.state!=='activated')await new Promise(resolve=>{
+  const finish=()=>{clearTimeout(timer);w.removeEventListener('statechange',check);resolve()};
+  const check=()=>{if(w.state==='activated'||w.state==='redundant')finish()};
+  const timer=setTimeout(finish,8000);
+  w.addEventListener('statechange',check);check();
+ });
+ if(r.active?.scriptURL!==pushScript()||r.active.state!=='activated')throw Error('Push update pending. Please try again.');
+ return r;
+}
+async function pReady(reg,sub){
+ if(!sub||reg?.active?.scriptURL!==pushScript()||reg.active.state!=='activated')return false;
+ const binding=localStorage.getItem('bk_pb');
+ if(!binding||localStorage.getItem('bk_detail')!=='1'||sub.endpoint!==localStorage.getItem('bk_pe'))return false;
+ const cfg=await pSave();
+ return cfg?.binding===binding&&cfg.details===true&&cfg.ep===sub.endpoint&&cfg.auth===sub.toJSON().keys.auth;
+}
 // remembered for push-sw.js, so it can report a replaced subscription while the app is closed
 function pSave(v){
  return new Promise((resolve,reject)=>{
@@ -1279,10 +1298,10 @@ function pSave(v){
   o.onupgradeneeded=()=>o.result.createObjectStore('kv');
   o.onerror=()=>reject(o.error);
   o.onsuccess=()=>{
-   const d=o.result,t=d.transaction('kv','readwrite');
-   t.oncomplete=()=>{d.close();resolve()};
+   const d=o.result,t=d.transaction('kv',v===undefined?'readonly':'readwrite');
+   const kv=t.objectStore('kv'),request=v===undefined?kv.get('cfg'):kv.put(v,'cfg');
+   t.oncomplete=()=>{d.close();resolve(request.result)};
    t.onabort=()=>{d.close();reject(t.error)};
-   t.objectStore('kv').put(v,'cfg');
   };
  });
 }
@@ -1358,7 +1377,7 @@ const pKeep=()=>{
   if(!pOn()||localStorage.getItem('bk_poff')==='1')return;
   const rg=await navigator.serviceWorker.getRegistration(new URL('__push/',location.href).href);
   const sub=rg&&await rg.pushManager.getSubscription();
-  if(localStorage.getItem('bk_detail')==='1'&&localStorage.getItem('bk_pb')&&sub&&sub.endpoint===localStorage.getItem('bk_pe')&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5)return;
+  if(sub&&(!sub.expirationTime||sub.expirationTime>Date.now()+1728e5)&&Date.now()-Number(localStorage.getItem('bk_pt'))<216e5&&await pReady(rg,sub))return;
   const grant=localStorage.getItem('bk_long');
   await pSub(owner,grant==='1'||grant==='ongoing',grant==='ongoing');
   localStorage.setItem('bk_pt',Date.now());pUi();
@@ -1604,7 +1623,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.74';
+const BUILD='1.1.1.75';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
