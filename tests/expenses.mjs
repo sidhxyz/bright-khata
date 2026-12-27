@@ -35,7 +35,11 @@ const copy={id,expense:'Food'};
 await post('ledger/expense',{id:2,expense:'Food'},false);
 await post('ledger/expense',{id,expense:null,previous:'Food'});
 await check(500,0);
+const removed=await sync();
 await post('ledger/expense',copy);
+const device=await post('sync',{rev:removed.rev,lv:removed.lv});
+assert.notEqual(device.lv,removed.lv);
+assert.equal(device.ledger.rows.find(e=>e.id===id).expense,'Food');
 await post('ledger/expense',copy,false);
 await check(500,500);
 await post('ledger/edit',{...chai,id,amt:750,expense:'Tea'});
@@ -47,7 +51,17 @@ await check(0,0);
 await post('ledger/add',request);
 await check(0,0);
 await post('ledger/transfer',{from:1,to:2,amt:500,date:chai.date});
-for(const row of (await sync()).ledger.rows.filter(e=>e.transfer_id)){
+const pair=(await sync()).ledger.rows.filter(e=>e.transfer_id);
+assert.equal(pair.length,2);
+for(const row of pair){
+ await post('ledger/expense',{id:row.id,expense:'Food'},false);
+}
+for(const acc of [0,2]){
+ await post('ledger/add',{...chai,acc,operationId:'expense-account-'+acc});
+ const row=(await sync()).ledger.rows.at(-1);
+ assert.deepEqual([row.acc,row.dir,row.amt,row.expense],[acc,'o',500,'Food']);
+ await post('ledger/edit',{id:row.id,acc,dir:'i',amt:500,date:chai.date});
+ assert.equal((await sync()).ledger.rows.at(-1).expense,null);
  await post('ledger/expense',{id:row.id,expense:'Food'},false);
 }
 console.log('Expense lifecycle, privacy, card transfers and retries passed');

@@ -149,6 +149,7 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(pdf.late.includes('Rs. 1,075.12')&&pdf.late.includes('Rs. 1,065.07'));
   // Exercise the mobile sheet and the actual ledger and net worth renderers.
   await p.evaluate(()=>{
+   if(!document.querySelector('#ov').hidden)shut();
    calls=[];V.pid=0;V.f={k:'all'};V.tab='l';D.entries=[];D.expenses=true;
    D.ledger={open:4374998,set:1,accts:[
     {id:1,name:'Slice Saving Account',kind:'b',ob:8988,isdef:1},

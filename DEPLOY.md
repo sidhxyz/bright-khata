@@ -3,6 +3,19 @@
 This is a manual runbook. A passing check does not grant permission to merge,
 deploy, change production settings or run migrations.
 
+## Personal Expenses rollout (build 1.1.1.76)
+
+1. Follow the backup and staging checks below. Deploy the Worker first. Its normal
+   initialization advances D1 to version 31, adding nullable lentries.expense
+   and a ledger version trigger. Existing rows remain unclassified.
+2. Verify the schema marker and trigger on staging. On two sessions for the
+   same owner, classify and remove a withdrawal. Confirm the second session
+   refreshes without a balance change and a different owner cannot see the row.
+3. Publish index.html with the matching _headers. Run node tests/phase-one.mjs
+   (includes tests/expenses.mjs) and node tests/accounts.cjs before release.
+4. For client rollback retain a schema-compatible Worker. Version 30 rejects a
+   newer migration marker. Never lower the marker or drop expense data to roll back.
+
 ## Prepare the release
 
 - Confirm the intended commit, branch and linked Cloudflare and GitHub Pages
