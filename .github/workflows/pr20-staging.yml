@@ -1,0 +1,48 @@
+name: PR 20 isolated staging
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bright-khata-pr20-staging
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'sidhxyz/bright-khata' && github.ref == 'refs/heads/feature/personal-expenses'
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Require reviewer protection and exact branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "${RUNNER_DEBUG:-0}" != 1
+          endpoint="repos/$GITHUB_REPOSITORY/environments/staging"
+          gh api "$endpoint" | jq -e '
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "feature/personal-expenses" and
+            .branch_policies[0].type == "branch"
+          ' >/dev/null
+          git show afe2896c6fe4a1911793ebc0d5b0dfa196f5c6cd:worker.js > "$RUNNER_TEMP/schema30.js"
+      - name: Migrate disposable D1 and check live ledger sessions
+        env:
+          STAGE_TOKEN: ${{ secrets.PR20_STAGE_TOKEN }}
+          STAGE_ACCOUNT: ${{ vars.STAGE_ACCOUNT }}
+          PRODUCTION_ACCOUNT: ${{ vars.PRODUCTION_ACCOUNT }}
+        run: node scripts/pr20-stage.mjs
