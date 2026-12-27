@@ -1198,7 +1198,7 @@ function expenseRows(rows,accounts,list,active){
  const summary=active||q?`<div class="note">Filtered total · <b>${fmt(matches.reduce((n,e)=>n+e.amt,0))}</b> <button class="lnk" data-k="expClear">Clear</button></div>`:'';
  return summary+'<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
  <span class="av dr bad">${ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
- <small>${esc(expenseDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
+ <small>${dt(e.d)}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
  <div class="r"><b class="bad">−${fmt(e.amt)}</b></div></div>`):'<div class="empty" id="expenseRows"><b>No expenses found</b></div>');
 }
 const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2M20 12h-5v5h5"/>');
@@ -1763,7 +1763,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.77';
+const BUILD='1.1.1.78';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
