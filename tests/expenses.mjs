@@ -42,7 +42,9 @@ assert.notEqual(device.lv,removed.lv);
 assert.equal(device.ledger.rows.find(e=>e.id===id).expense,'Food');
 await post('ledger/expense',copy,false);
 await check(500,500);
-await post('ledger/edit',{...chai,id,amt:750,expense:'Tea'});
+const original=(await sync()).ledger.rows.find(e=>e.id===id);
+await post('ledger/edit',{...chai,id,amt:750,expense:'Tea',original});
+await post('ledger/edit',{...chai,id,amt:900,original},false);
 await check(750,750);
 await post('ledger/edit',{...chai,id,expense:undefined,amt:600});
 await check(600,600);
@@ -64,4 +66,16 @@ for(const acc of [0,2]){
  assert.equal((await sync()).ledger.rows.at(-1).expense,null);
  await post('ledger/expense',{id:row.id,expense:'Food'},false);
 }
+// Simulate removal between the ownership lookup and the atomic receipt batch.
+db.exec("INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Temporary','b',0)");
+const prepareStatement=env.DB.prepare;
+env.DB.prepare=sql=>{
+ if(sql.startsWith('INSERT INTO lentries('))db.exec('DELETE FROM laccts WHERE id=3');
+ return prepareStatement(sql);
+};
+try{
+ await post('ledger/add',{...chai,acc:3,operationId:'concurrent-removal-1'},false);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM lentries WHERE acc=3').get().n,0);
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE op='concurrent-removal-1'").get().n,0);
+}finally{env.DB.prepare=prepareStatement}
 console.log('Expense lifecycle, privacy, card transfers and retries passed');

@@ -1255,7 +1255,15 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
  if(due&&due<d)return er('Due date cannot be before the entry date.');
  if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
-  return createLedger(env,u.id,op,digest,[q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,expense) VALUES(?,?,?,?,?,?,?,?,?)').bind(u.id,dir,amt,cat,note,d,acc,due,expense||null)])}
+  // Check ownership again inside the receipt batch if another device removed the account.
+  const insert=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,expense)
+   VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7) THEN ?7 END,?8,?9)`);
+  try{return await createLedger(env,u.id,op,digest,[insert.bind(u.id,dir,amt,cat,note,d,acc,due,expense||null)])}
+  catch(error){
+   if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh and try again.',409);
+   throw error
+  }
+ }
  else if(b.transfer_id){
   // One statement keeps both legs in balance. Only the selected leg changes account or memo.
   const r=await q.prepare(`UPDATE lentries SET amt=?1,d=?2,
@@ -1271,7 +1279,12 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
     .bind(amt,d,+b.id,note,acc,due,u.id,b.transfer_id,dir).all();
   if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
  }
- else{const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN ?='i' OR ?='Transfer' THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir='o'))`).bind(dir,cat,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null).run();if(!(r.meta&&r.meta.changes))return er('Entry not found.',404)}
+ else{const prior=expense?b.original:null;
+  const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN ?='i' OR ?='Transfer' THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir='o'))
+   AND (?=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=? AND id=?))
+   AND (? IS NULL OR (expense=? AND amt=? AND acc=? AND d=? AND COALESCE(note,'')=? AND COALESCE(due,'')=?))
+   `).bind(dir,cat,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null,acc,u.id,acc,
+    prior?.expense??null,prior?.expense??null,prior?.amt??null,prior?.acc??null,prior?.d??null,prior?.note||'',prior?.due||'').run();if(!(r.meta&&r.meta.changes))return er('Entry or account changed. Refresh and try again.',409)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');

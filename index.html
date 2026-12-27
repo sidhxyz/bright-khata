@@ -182,7 +182,7 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .expGrid label{min-width:0}.expenses .lf{padding:14px}.expenses .row{justify-content:space-between}
 #expBalance{color:var(--mute);margin:10px 0}.nav button{min-width:0;padding-inline:0}
 .am2 button{border:1px solid var(--line);font-size:12.5px}.am2:has(>:only-child){grid-template-columns:1fr}
-#expCustom[hidden]{display:none}
+#expCustom[hidden],.am2 button[hidden]{display:none}
 </style></head>
 <body><main id="app" tabindex="-1"></main><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
@@ -1220,6 +1220,7 @@ function saveExpense(){
  if(!(amt>0)||!date||acc<0||!ddAll().some(a=>a.id===acc))return msg('se','Check amount, date and account.');
  if(!D.expenses)return msg('se','Refresh to connect to the updated Worker.');
  const body={id:S.id,dir:'o',expense,amt,acc,note,date,due:e?.due||''};
+ if(e)body.original={expense:e.expense,amt:e.amt,acc:e.acc||0,d:e.d,note:e.note,due:e.due};
  opt(e?'/ledger/edit':'/ledger/add',body,l=>{
   const values={expense,amt,acc,note,d:date};
   if(e)Object.assign(l.rows.find(x=>x.id===e.id),values);
@@ -1228,7 +1229,7 @@ function saveExpense(){
 }
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
  sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?(e.expense?'<button data-k="expEdit" data-id="'+e.id+'">Added to Expenses ✓</button>':'<button data-k="expCopy">Copy to Expenses</button>'):'')+'</div><button class="w bad" data-k="ldl">Delete entry</button>':''))}
-function lDir(x){V.sh.dir=x;document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
+function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!=='g';document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
 const tyIn=cur=>{const L=TYS().slice();if(cur&&cur.indexOf('x:')===0&&L.indexOf(cur.slice(2))<0)L.push(cur.slice(2));const O=[['b','Bank account'],['c','Credit card'],['l','Loan account']].concat(L.map(n=>['x:'+n,n])),lb=(O.find(o=>o[0]===cur)||O[0])[1];
@@ -1624,7 +1625,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  expAdd(){expenseSheet()},
  expClear(){V.expFilters={};render()},
  expEdit(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e?.expense)expenseSheet(e)},
- expCopy(){const e=LG().rows.find(x=>x.id===V.sh.id);if(e&&!e.expense)expenseSheet(e,true)},
+ expCopy(){const e=LG().rows.find(x=>x.id===V.sh.id);if(e&&!e.expense&&V.sh.dir==='g')expenseSheet(e,true)},
  expSave:saveExpense,
  expRemove(){classifyExpense(V.sh.original,null)},
  lsv(b){const a=readAmount($('#ea').value);if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const id=S.id,bd={id,dir:S.dir==='g'?'o':'i',amt:a,cat:'',acc:S.acc||0,note:$('#en').value.trim(),date:$('#ed').value||tod(),due:$('#edd').value||''};if(bd.due&&bd.due<bd.date)return msg('se','Due date cannot be before the entry date.');if(id){const o0=((D.ledger&&D.ledger.rows)||[]).find(x=>x.id===id);if(legacyTransfer(o0))return olderTransfer(o0);
