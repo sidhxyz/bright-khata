@@ -59,7 +59,7 @@ html,body{overscroll-behavior-y:none}.sh,#ov{overscroll-behavior:contain}
 body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 #sp{position:fixed;inset:0;z-index:30;display:grid;place-items:center;pointer-events:none}#sp[hidden]{display:none}#sp i{width:46px;height:46px;border-radius:50%;background:#fff;border:4px solid var(--tint);border-top-color:var(--pri);box-shadow:0 8px 24px rgba(20,23,59,.2);animation:spn .8s linear infinite}@keyframes spn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){#sp i{animation-duration:1.8s}}
 #upd{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 10px);z-index:25;display:flex;align-items:center;gap:8px;max-width:calc(100vw - 24px);padding:7px 7px 7px 14px;border-radius:14px;background:var(--ink);color:#fff;font-weight:600;box-shadow:0 8px 24px rgba(20,23,59,.3)}#upd[hidden]{display:none}#upd button{min-height:34px;border-radius:10px;padding:0 12px}#upd #updb{background:var(--sun);color:var(--ink)}#upd #updx{background:none;color:#fff;padding:0 8px;font-size:20px;line-height:1}
-.nav{position:fixed;left:0;right:0;bottom:0;z-index:6;display:grid;grid-template-columns:repeat(4,1fr);max-width:var(--w);margin:0 auto;background:#fff;border-top:1px solid var(--line);padding:4px var(--pad) calc(4px + env(safe-area-inset-bottom,0px))}.nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:50px;background:none;color:var(--mute);font-size:11.5px;border-radius:12px}.nav button svg{width:22px;height:22px}.nav button.on{color:var(--pri)}.fab{bottom:calc(72px + env(safe-area-inset-bottom,0px))}.acts .lin{background:var(--okbg);color:var(--ok)}.acts .lout{background:var(--badbg);color:var(--bad)}
+.nav{position:fixed;left:0;right:0;bottom:0;z-index:6;display:grid;grid-template-columns:repeat(5,1fr);max-width:var(--w);margin:0 auto;background:#fff;border-top:1px solid var(--line);padding:4px var(--pad) calc(4px + env(safe-area-inset-bottom,0px))}.nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:50px;background:none;color:var(--mute);font-size:11.5px;border-radius:12px}.nav button svg{width:22px;height:22px}.nav button.on{color:var(--pri)}.fab{bottom:calc(72px + env(safe-area-inset-bottom,0px))}.acts .lin{background:var(--okbg);color:var(--ok)}.acts .lout{background:var(--badbg);color:var(--bad)}
 
 /* v11 polish: toggle buttons and chips always centred; neat type picker */
 .seg button,.chipb{text-align:center}.seg button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:46px;padding:0 10px;border-radius:14px;font-size:14px}
@@ -176,6 +176,13 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .kmenu>button.mrow{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;margin:0;padding:6px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:var(--ink);text-align:left;font-size:15px}.kmenu>button.mrow .mi{flex:none;width:36px;height:36px;border-radius:11px;background:var(--tint);color:var(--pri);display:grid;place-items:center}.kmenu>button.mrow .mi svg{width:18px;height:18px}.kmenu>button.mrow .ml{flex:1;font-weight:600}.kmenu>button.mrow .ch{color:var(--mute);font-size:20px;line-height:1}.kmenu>button.mrow.mdel .mi{background:var(--badbg);color:var(--bad)}.kmenu>button.mrow.mdel .ml{color:var(--bad)}
 .pq{display:flex;gap:8px;margin:10px 0 0}.pq button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;margin:0;padding:6px 2px;font-size:12px;font-weight:700;white-space:nowrap}.pq button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.pq svg{width:20px;height:20px;flex:none}.pq .dl{background:var(--badbg);color:var(--bad)}#pactbox:empty{display:none}#pactbox .pact{margin-top:0}
 .cons{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;font-size:13.5px;line-height:1.5}.cons input{width:auto;min-height:0;margin-top:4px;flex:none}.cons .lnk{min-height:0;padding:0;font-size:13.5px}.legal{font-size:14px;line-height:1.6}.legal h3{font-size:15px;margin:18px 0 6px;color:var(--ink)}.legal p{margin:0 0 10px;color:var(--ink)}
+</style><style>
+.expGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.expGrid input,.lf select{min-width:0;width:100%;font:inherit;color:inherit;padding:10px;border-radius:12px;border:1px solid var(--line);background:white}
+.expGrid label{min-width:0}.expenses .lf{padding:14px}.expenses .row{justify-content:space-between}
+#expBalance{color:var(--mute);margin:10px 0}.nav button{min-width:0;padding-inline:0}
+.am2 button{border:1px solid var(--line);font-size:12.5px}.am2:has(>:only-child){grid-template-columns:1fr}
+#expCustom[hidden]{display:none}
 </style></head>
 <body><main id="app" tabindex="-1"></main><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
@@ -216,7 +223,7 @@ function dt(s){
 const ic=p=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>';
 const PLS=ic('<path d="M12 5v14M5 12h14"/>'),CHV=ic('<path d="M6 9l6 6 6-6"/>');
 const ICO={book:ic('<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M8 8h7M8 12h7"/>'),led:ic('<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>'),bell:ic('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),cal:ic('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),more:ic('<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>'),pdf:ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 12v6M9 15l3 3 3-3"/>'),up:ic('<path d="M7 17L17 7M8 7h9v9"/>'),dn:ic('<path d="M17 7L7 17M16 17H7V8"/>'),flt:ic('<path d="M4 7h10M18 7h2M4 17h2M10 17h10M18 7a2 2 0 11-4 0 2 2 0 014 0M10 17a2 2 0 11-4 0 2 2 0 014 0"/>'),srt:ic('<path d="M7 4v16M3 8l4-4 4 4"/><path d="M17 20V4M13 16l4 4 4-4"/>'),wa:ic('<path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20.5l1.7-5.2A8.5 8.5 0 1 1 21 11.5z"/>'),bank:ic('<path d="M3 9l9-5 9 5z"/><path d="M5 12v6M9.5 12v6M14.5 12v6M19 12v6M3 21h18"/>'),card:ic('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6.5 15h3.5"/>'),cash:ic('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.6"/><path d="M6 12h.01M18 12h.01"/>'),chart:ic('<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>')};
-let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem('bk_tab');return t==='l'||t==='a'||t==='s'?t:'k'}catch(e){return'k'}})(),lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}},PC=0,RG=false;try{A=JSON.parse(localStorage.getItem('bk_a'))}catch(e){}
+let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem('bk_tab');return t==='x'||t==='l'||t==='a'||t==='s'?t:'k'}catch(e){return'k'}})(),lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}},PC=0,RG=false;try{A=JSON.parse(localStorage.getItem('bk_a'))}catch(e){}
 const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary negative id: it is the NEWEST
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
 function endSession(deleted=false,external=false,expired=false){
@@ -380,7 +387,7 @@ function auth(){const F=[['M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3-3m-3 3 3 3','Sh
 <p class="lpf">By continuing, you agree to our <button class="lnk" data-k="legal" data-v="t">Terms</button> and <span class="lpnw"><button class="lnk" data-k="legal" data-v="p">Privacy Policy</button>.</span></p></section></div>
 <footer class="lpz"><ul class="lpt"><li>${ck}Encrypted in transit</li><li>${ck}No ads</li><li>${ck}Highly secured</li></ul><span>© 2026 Sidharth Bright Networks</span></footer></div>`}
 const LGO='<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5z"/><path d="M12 6.5v13M7 9.5h2.5M7 12.5h2.5M14.5 9.5H17M14.5 12.5H17"/></svg>';
-function hdr(){const L=V.tab!=='k';return '<div class="hd"><span class="logo'+(L?' lg':'')+'">'+(L?LGO:'₹')+'</span><div class="g"><b class="bn '+(L?'bl':'bk')+'">'+(L?'Bright Ledger':'Bright Khata')+'</b><small>'+(V.tab==='a'?'Accounts &amp; balance':V.tab==='s'?'Summary &amp; net worth':V.tab==='l'?'My Ledger':'My Khatabook')+'</small></div>'+bellBtn()+'<button class="ib me" data-k="me" aria-label="Profile">'+esc(ini(A.name))+'</button></div>'}
+function hdr(){const L=V.tab!=='k';return '<div class="hd"><span class="logo'+(L?' lg':'')+'">'+(L?LGO:'₹')+'</span><div class="g"><b class="bn '+(L?'bl':'bk')+'">'+(L?'Bright Ledger':'Bright Khata')+'</b><small>'+(V.tab==='x'?'Personal Expenses':V.tab==='a'?'Accounts &amp; balance':V.tab==='s'?'Summary &amp; net worth':V.tab==='l'?'My Ledger':'My Khatabook')+'</small></div>'+bellBtn()+'<button class="ib me" data-k="me" aria-label="Profile">'+esc(ini(A.name))+'</button></div>'}
 // Acknowledgements are per incoming ID. A filtered view must not clear hidden rows.
 // Separate immutable batches let two tabs enqueue offline without replacing one another.
 let viewed=new Set(D.readIds||[]),viewStart=null,readBatch=new Map(),readFlight=null,readTimer=0;
@@ -703,11 +710,11 @@ function drawPage(app,html,rows,view){
 }
 function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');a.innerHTML=auth();if(typeof gBtn==='function')gBtn();return}const l=V.pid&&lk(V.pid);if(V.pid&&!l)V.pid=0;if(V.ad!=null&&(V.tab!=='a'||(V.ad!==0&&!LG().accts.some(x=>x.id===V.ad))))V.ad=null;const n=reqs().length+nu()+krIn().length+kdIn().length+orIn().length;RG=n>PC;PC=n;const sc=()=>$('.pv.tb>.plist>.list')||$('.plist'),ps=sc(),st=ps?ps.scrollTop:0,vk=V.tab+':'+V.ad+':'+V.pid,sp=ps&&V.lp===V.pid&&V.lv===vk;document.body.classList.add('pm');document.body.classList.toggle('lt',V.tab!=='k');const tc=document.querySelector('meta[name=theme-color]');if(tc)tc.content='#F7F6F2';
  let pv='';if(l){try{pv=party(l)}catch(err){console.error(err);V.pid=0;V.pq='';return render()}}
- const title=l?nm(l):({a:'Accounts',l:'Ledger',s:'Summary',k:'Khatabook'})[V.tab];
+ const title=l?nm(l):({x:'Bright Ledger – Personal Expenses',a:'Accounts',l:'Ledger',s:'Summary',k:'Khatabook'})[V.tab];
  let rows;
  const capture=items=>{rows=items;return '<div class="list"></div>'};
  const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
- const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
+ const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='x'?expenseView():V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
  drawPage(a,html,rows,vk);if(l)acknowledgeParty(l);else viewStart=null;a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp&&!rows?.count){const q=sc();if(q)q.scrollTop=st}}
 // Dialog shells can replace their contents or stack over an existing sheet.
 const modalFocus=(()=>{
@@ -1036,7 +1043,7 @@ opt=async(p,b,fn,again,onSaved)=>{
  }
 },
 lbal=(B=accBals())=>{return ddAll().reduce((a,x)=>a+(x.id!==0&&owes(x)?0:(B[x.id]||0)),0)},sfmt=p=>(p<0?'-':'')+fmt(p);
-const nav=()=>'<nav class="nav" aria-label="Primary"><button class="'+(V.tab==='k'?'on':'')+'" data-k="tab" data-v="k">'+ICO.book+'<span>Khatabook</span></button><button class="'+(V.tab==='l'?'on':'')+'" data-k="tab" data-v="l">'+ICO.led+'<span>Ledger</span></button><button class="'+(V.tab==='a'?'on':'')+'" data-k="tab" data-v="a">'+ICO.bank+'<span>Accounts</span></button><button class="'+(V.tab==='s'?'on':'')+'" data-k="tab" data-v="s">'+ICO.chart+'<span>Summary</span></button></nav>';
+const nav=()=>'<nav class="nav" aria-label="Primary"><button class="'+(V.tab==='k'?'on':'')+'" data-k="tab" data-v="k">'+ICO.book+'<span>Khatabook</span></button><button class="'+(V.tab==='l'?'on':'')+'" data-k="tab" data-v="l">'+ICO.led+'<span>Ledger</span></button><button class="'+(V.tab==='x'?'on':'')+'" data-k="tab" data-v="x">'+ic('<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h4"/>')+'<span>Expenses</span></button><button class="'+(V.tab==='a'?'on':'')+'" data-k="tab" data-v="a">'+ICO.bank+'<span>Accounts</span></button><button class="'+(V.tab==='s'?'on':'')+'" data-k="tab" data-v="s">'+ICO.chart+'<span>Summary</span></button></nav>';
 function pendRow(e){
  return '<div class="row tap" data-k="lpa" data-id="'+e.id+'" role="button" tabindex="0" style="background:var(--badbg);border-color:#efb3ab"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+'</small><small class="kl"><span class="chip w">Needs account</span>'+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'\u2212')+fmt(e.amt)+'</b><small class="bl">Tap to add account</small></div></div>'}
 function paSheet(){const S=V.sh,g=LG(),e=g.pend.find(x=>x.id===S.pid);if(!e){shut();return}
@@ -1133,8 +1140,94 @@ function olderTransfer(e){
    '<p class="note">No matching opposite entry on this date. Both records are required before editing or deleting a transfer.</p>')+
   '<div id="se" role="alert" class="err"></div><button class="w" data-k="legacyCopy">Copy to Khata</button>');
 }
+const expenseEligible=e=>e&&e.dir==='o'&&!e.pend&&!e.transfer_id&&e.cat!=='Transfer';
+function expenseOptions(value){
+ const categories=new Set(['Food','Travel','Shopping','Bills','Medical','Education','Fuel','Entertainment','Others']);
+ for(const row of LG().rows)if(row.expense)categories.add(row.expense);
+ return [...categories].map(c=>'<option'+(value===c?' selected':'')+'>'+esc(c)+'</option>').join('');
+}
+function expenseView(){
+ const f=V.expFilters||{},today=tod(),start=new Date(today+'T12:00:00');
+ start.setDate(start.getDate()-(start.getDay()+6)%7);
+ const week=iso(start),rows=LG().rows.filter(e=>e.expense&&expenseEligible(e)),accounts=accMap();
+ const total=test=>fmt(rows.reduce((n,e)=>test(e.d)?n+e.amt:n,0));
+ return `<!--S--><div class="list expenses">
+ <div class="sum"><span class="sun"></span><small>Spent this month</small><b>${total(d=>d.slice(0,7)===today.slice(0,7))}</b>
+ <div class="strip"><div class="box badb"><small>Today’s expenses</small><b>${total(d=>d===today)}</b></div>
+ <div class="box badb"><small>This week’s expenses</small><b>${total(d=>d>=week&&d<=today)}</b></div></div></div>
+ <div class="lf"><b>Recent expenses</b>
+ <input type="search" data-exp="query" aria-label="Search expenses" placeholder="Search expenses" value="${esc(f.query||'')}">
+ <div class="expGrid"><label>Month<input data-exp="month" type="month" value="${esc(f.month||'')}"></label>
+ <label>Category<select data-exp="category"><option value="">All categories</option>${expenseOptions(f.category)}</select></label>
+ <label>From<input data-exp="from" type="date" value="${esc(f.from||'')}"></label>
+ <label>To<input data-exp="to" type="date" value="${esc(f.to||'')}"></label></div>
+ <button data-k="expClear">Clear filters</button></div>
+ <div id="expenseRows">${expenseRows(rows,accounts)}</div><div style="height:80px"></div></div>
+ <button class="pri fab" data-k="expAdd">${PLS}Add expense</button>`;
+}
+function expenseRows(rows,accounts){
+ const f=V.expFilters||{},q=(f.query||'').trim().toLowerCase();
+ if(f.from&&f.to&&f.from>f.to)return '<p>Choose an end date on or after the start date.</p>';
+ const matches=rows.filter(e=>(!f.month||e.d.startsWith(f.month))&&(!f.from||e.d>=f.from)&&(!f.to||e.d<=f.to)&&
+ (!f.category||e.expense===f.category)&&[e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d].join(' ').toLowerCase().includes(q)).sort(byDate);
+ return '<div class="row"><small>Filtered total</small><b>'+fmt(matches.reduce((n,e)=>n+e.amt,0))+'</b></div>'+
+ (matches.map(e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
+ <span class="av dr bad">${ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
+ <small>${dt(e.d)} · ${esc(e.expense)} · ${esc(accounts[e.acc||0]||'Cash')}</small></div><b class="bad">${fmt(e.amt)}</b></div>`).join('')||'<div class="empty">No expenses found</div>');
+}
+function expenseSheet(e,copy=false){
+ if(e&&!expenseEligible(e))return;
+ const ac=LG().accts,acc=e?e.acc||0:ac.find(a=>a.isdef)?.id??V.la??0;
+ V.sh={t:'expense',id:e?.id||0,acc,original:e,copy};
+ const locked=copy?' disabled':'';
+ sheet(hd(copy?'Copy to Expenses':e?'Edit expense':'Add expense')+`<div class="lf">
+ <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="${e?e.amt/100:''}"${locked}>
+ <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense)}<option value="">Custom category…</option></select>
+ <input hidden id="expCustom" aria-label="Custom category" maxlength="32" placeholder="Category name">
+ <label for="en">Note (optional)</label><input id="en" maxlength="60" value="${esc(e?.note||'')}"${locked}>
+ <label for="ed">Date</label><input id="ed" type="date" value="${esc(e?.d||tod())}"${locked}>
+ <label>Withdraw from</label>${copy?'<b>'+esc(accMap()[acc]||'Cash')+'</b><small>Already recorded. Balances stay unchanged.</small>':lDd()+'<div id="expBalance" aria-live="polite"></div>'}
+ </div><div id="se" class="err" role="alert"></div><button class="pri w" data-k="expSave">Save expense</button>`+
+ (e&&!copy?'<button class="w" data-k="expRemove">Remove from Expenses</button><p>Removal keeps the ledger entry and all balances.</p><button class="w bad" data-k="ldl">Permanently delete transaction</button>':''));
+ expensePreview();
+}
+function expensePreview(){
+ const el=$('#expBalance');if(!el)return;
+ const {acc,original:e}=V.sh,a=ddAll().find(x=>x.id===acc);
+ const after=accBals()[acc]+(e&&(e.acc||0)===acc?e.amt:0)-(readAmount($('#ea').value)||0);
+ el.textContent=owes(a)?'Owed after expense · '+fmt(oweAmt(a.ob,after)):'Balance after expense · '+sfmt(after);
+}
+document.addEventListener('input',({target:t})=>{
+ if(t.id==='ea')expensePreview();
+ if(t.id==='expCat')$('#expCustom').hidden=!!t.value;
+ const key=t.dataset.exp;if(!key)return;
+ const f=V.expFilters??={};f[key]=t.value;
+ for(const other of key==='month'?['from','to']:['from','to'].includes(key)?['month']:[]){
+  f[other]='';$('[data-exp="'+other+'"]').value='';
+ }
+ $('#expenseRows').innerHTML=expenseRows(LG().rows.filter(e=>e.expense&&expenseEligible(e)),accMap());
+});
+function classifyExpense(e,expense){
+ opt('/ledger/expense',{id:e.id,previous:e.expense||null,expense},l=>{
+  l.rows.find(x=>x.id===e.id).expense=expense;
+ });
+}
+function saveExpense(){
+ const S=V.sh,e=S.original,expense=$('#expCat').value||$('#expCustom').value.trim();
+ if(!expense)return msg('se','Enter a category.');
+ if(S.copy)return classifyExpense(e,expense);
+ const amt=readAmount($('#ea').value),date=$('#ed').value,acc=S.acc,note=$('#en').value.trim();
+ if(!(amt>0)||!date||acc<0||!ddAll().some(a=>a.id===acc))return msg('se','Check amount, date and account.');
+ if(!D.expenses)return msg('se','Refresh to connect to the updated Worker.');
+ const body={id:S.id,dir:'o',expense,amt,acc,note,date,due:e?.due||''};
+ opt(e?'/ledger/edit':'/ledger/add',body,l=>{
+  const values={expense,amt,acc,note,d:date};
+  if(e)Object.assign(l.rows.find(x=>x.id===e.id),values);
+  else l.rows.push({...values,id:Date.now(),dir:'o',cat:''});
+ });
+}
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
- sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+amRow('ldl',AMI.del,'Delete entry',e.id,1,1)+'</div>':''))}
+ sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?(e.expense?'<button data-k="expEdit" data-id="'+e.id+'">Added to Expenses ✓</button>':'<button data-k="expCopy">Copy to Expenses</button>'):'')+'</div><button class="w bad" data-k="ldl">Delete entry</button>':''))}
 function lDir(x){V.sh.dir=x;document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
@@ -1487,7 +1580,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  async ndis(b){try{await api('/note',{act:'clear',id:+b.dataset.id});await sync(1)}catch(e){inf('Couldn’t dismiss notification',e.message)}},
  ngo(b){const l=D.links.find(x=>x.ph===b.dataset.ph);if(l){shut();K.open({dataset:{id:l.id}})}},
  sv(b){V.sv=b.dataset.v;render()},
- tab(b){V.ad=null;const nt=['l','a','s'].includes(b.dataset.v)?b.dataset.v:'k';if(nt!==V.tab){const d=(history.state&&history.state.d)||0;if(nt==='k'){if(d>0)history.go(-d)}else if(d>0)history.replaceState({tab:nt,d},'');else history.pushState({tab:nt,d:1},'')}V.tab=nt;try{localStorage.setItem('bk_tab',V.tab)}catch(e){}V.f={k:'all',a:'',b:''};scrollTo(0,0);render()},
+ tab(b){V.ad=null;const nt=['l','x','a','s'].includes(b.dataset.v)?b.dataset.v:'k';if(nt!==V.tab){const d=(history.state&&history.state.d)||0;if(nt==='k'){if(d>0)history.go(-d)}else if(d>0)history.replaceState({tab:nt,d},'');else history.pushState({tab:nt,d:1},'')}V.tab=nt;try{localStorage.setItem('bk_tab',V.tab)}catch(e){}V.f={k:'all',a:'',b:''};scrollTo(0,0);render()},
  lad(){lSheet('o')},lo(){V.dr=null;V.fo=0;accSheet(0)},lmo:lMenu,
  leo(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e)lSheet(e.dir,e)},
  ldo(){lDir('g')},ldi(){lDir('r')},
@@ -1499,7 +1592,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  lopt:optSheet,opn(){V.dr=null;V.fo=1;accSheet(undefined,1)},opd(b){if(+b.dataset.id<0)return;V.dr=null;V.fo=1;accSheet(+b.dataset.id,1)},lgoa(){V.tab='a';try{localStorage.setItem('bk_tab','a')}catch(e){}shut();scrollTo(0,0)},
  lbk(){if(V.dr)drOpen();else if(V.fo)optSheet();else shut()},
  ldd(b){const l=b.parentNode.querySelector('.ddl'),h=l.hidden;l.hidden=!h;b.setAttribute('aria-expanded',h?'true':'false');b.parentNode.classList.toggle('open',h);if(h)setTimeout(()=>{try{l.scrollIntoView({block:'nearest',behavior:'smooth'})}catch(e){}},30)},
- lddo(b){const S=V.sh;S.acc=+b.dataset.v;S.an=accMap()[S.acc]||'';$('#ldd').outerHTML=lDd();autoDue()},
+ lddo(b){const S=V.sh;S.acc=+b.dataset.v;S.an=accMap()[S.acc]||'';$('#ldd').outerHTML=lDd();expensePreview();autoDue()},
  lnew(){const S=V.sh;V.fo=0;V.dr={id:S.id,dir:S.dir,amt:$('#ea').value,note:$('#en').value,d:$('#ed').value,due:$('#edd').value,acc:S.acc,an:S.an||''};accSheet(undefined,1)},
  lak(b){const S=V.sh;S.kind=b.dataset.v;document.querySelectorAll('#lkt button').forEach(x=>x.classList.toggle('on',x===b));const kn=$('#lkn');if(kn)kn.hidden=!(S.kind==='c'||S.kind==='l');if(S.nw&&$('#oa')&&!$('#oa').value){S.neg=(S.kind==='c'||S.kind==='l')?1:0;lsg()}},
  las(b){const S=V.sh,a=S.om?0:readAmount(($('#oa').value||'0'));if(!(a>=0&&a<1e11))return msg('se','Enter a valid amount.');const v=S.om?(S.aid?(LG().accts.find(y=>y.id===S.aid)||{ob:0}).ob:0):(S.neg?-a:a);
@@ -1528,6 +1621,12 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   if((D.ledger?.rows||[]).some(e=>e.acc===id&&(e.transfer_id||e.cat==='Transfer')))
    return inf('Transfer history','This account is used by a transfer. Keep the account to preserve its history.');
   cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{l.accts=(l.accts||[]).filter(x=>x.id!==id);l.rows.forEach(e=>{if(e.acc===id)e.acc=0})},accDone))},
+ expAdd(){expenseSheet()},
+ expClear(){V.expFilters={};render()},
+ expEdit(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e?.expense)expenseSheet(e)},
+ expCopy(){const e=LG().rows.find(x=>x.id===V.sh.id);if(e&&!e.expense)expenseSheet(e,true)},
+ expSave:saveExpense,
+ expRemove(){classifyExpense(V.sh.original,null)},
  lsv(b){const a=readAmount($('#ea').value);if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');const S=V.sh;resAcc(S);if(S.acc<0)return msg('se','That account is still saving. Try again in a second.');const id=S.id,bd={id,dir:S.dir==='g'?'o':'i',amt:a,cat:'',acc:S.acc||0,note:$('#en').value.trim(),date:$('#ed').value||tod(),due:$('#edd').value||''};if(bd.due&&bd.due<bd.date)return msg('se','Due date cannot be before the entry date.');if(id){const o0=((D.ledger&&D.ledger.rows)||[]).find(x=>x.id===id);if(legacyTransfer(o0))return olderTransfer(o0);
   if(o0&&o0.transfer_id){
    if(o0.dir!==bd.dir)return msg('se','Keep the transfer direction.');
@@ -1540,11 +1639,11 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   opt(id?'/ledger/edit':'/ledger/add',bd,l=>{const row={id:id||Date.now(),dir:bd.dir,amt:a,cat:bd.cat,acc:bd.acc,note:bd.note,d:bd.date,due:bd.due};if(id){const i=l.rows.findIndex(x=>x.id===id);if(bd.transfer_id){
     row.transfer_id=bd.transfer_id;row.cat='Transfer';
     for(const leg of l.rows)if(leg.transfer_id===bd.transfer_id){leg.amt=a;leg.d=bd.date}
-   }if(i>=0)l.rows[i]=row}else l.rows.push(row)})},
+   }if(i>=0)l.rows[i]={...row,expense:row.dir==='o'?l.rows[i].expense:null}}else l.rows.push(row)})},
  ldl(){const id=V.sh.id,e=LG().rows.find(x=>x.id===id);
   if(e&&e.transfer_id)return cfm('Delete this transfer?','Both sides of this transfer will be removed.','Delete',()=>opt('/ledger/del',{id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
-  cfm('Delete this entry?','This ledger entry will be removed.','Delete',()=>opt('/ledger/del',{id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}))},
+  cfm('Delete this entry?',e?.expense?'Permanently delete this transaction from Ledger and Expenses? This reverses its balance change.':'This ledger entry will be removed.','Delete',()=>opt('/ledger/del',{id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}))},
  async lpdf(b){
   if(((V.lq||'').trim()||['i','o','n'].includes(V.lt))&&!confirm('The statement includes all posted ledger entries for the date filter. Search and entry type filters do not apply. Continue?'))return;
   const t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';try{const p=await mkLPdf(),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.');b.disabled=false;b.innerHTML=t}}, ep(){const l=lk(V.pid);if(!l)return;V.sh={t:'ep'};sheet(hd('Edit party')+'<small>+91 '+esc(l.ph)+'</small><label for="epn">Name</label><input id="epn" maxlength="40" autocomplete="off" placeholder="'+esc(l.rn||'Enter name')+'" value="'+esc(l.n||'')+'"><div class="note">'+(l.rn?'On Bright Khata as <b>'+esc(l.rn)+'</b>. Leave the name empty to show this name.':'The mobile number cannot be changed. To use another number, add a new party.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="eps">Save</button><button class="ghost w" data-k="x">Cancel</button>')},
@@ -1623,7 +1722,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.75';
+const BUILD='1.1.1.76';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
