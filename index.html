@@ -177,12 +177,19 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .pq{display:flex;gap:8px;margin:10px 0 0}.pq button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;margin:0;padding:6px 2px;font-size:12px;font-weight:700;white-space:nowrap}.pq button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.pq svg{width:20px;height:20px;flex:none}.pq .dl{background:var(--badbg);color:var(--bad)}#pactbox:empty{display:none}#pactbox .pact{margin-top:0}
 .cons{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;font-size:13.5px;line-height:1.5}.cons input{width:auto;min-height:0;margin-top:4px;flex:none}.cons .lnk{min-height:0;padding:0;font-size:13.5px}.legal{font-size:14px;line-height:1.6}.legal h3{font-size:15px;margin:18px 0 6px;color:var(--ink)}.legal p{margin:0 0 10px;color:var(--ink)}
 </style><style>
-.expGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.expGrid input,.lf select{min-width:0;width:100%;font:inherit;color:inherit;padding:10px;border-radius:12px;border:1px solid var(--line);background:white}
-.expGrid label{min-width:0}.expenses .lf{padding:14px}.expenses .row{justify-content:space-between}
-#expBalance{color:var(--mute);margin:10px 0}.nav button{min-width:0;padding-inline:0}
-.am2 button{border:1px solid var(--line);font-size:12.5px}.am2:has(>:only-child){grid-template-columns:1fr}
-#expCustom[hidden],.am2 button[hidden]{display:none}
+.expDates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.expDates input{min-width:0;width:100%;padding-inline:8px}
+.nav button{min-width:0;padding-inline:0}
+.expActions:has(>:only-child),.expActions:has(>[hidden]){grid-template-columns:1fr}
+#expCustom[hidden],.expActions [hidden]{display:none}
+.sh .expDelete{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--bad);background:#fff;border:1px solid var(--line)}
+.expDelete svg{width:18px;height:18px}
+#expBalance{margin:10px 0 0}
+.expDate{position:relative;display:block;min-width:0}
+.expDate input{width:100%;min-width:0}
+.expDate:not(:focus-within)::after{content:attr(data-display);position:absolute;inset:2px 32px 2px 3px;display:flex;align-items:center;background:white;color:var(--ink);font-size:13px;font-weight:500;pointer-events:none;border-radius:9px;padding-left:7px;white-space:nowrap}
+.expDate:has(input:disabled)::after{right:3px}
+.expHint{display:block;margin:6px 0;text-align:center;color:var(--mute)}
 </style></head>
 <body><main id="app" tabindex="-1"></main><div id="ov" hidden></div><div id="sp" hidden role="status" aria-label="Loading"><i></i></div><div id="upd" hidden role="status"><span>New version available</span><button id="updb">Update</button><button id="updx" aria-label="Later">×</button></div>
 <script>
@@ -714,7 +721,7 @@ function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');
  let rows;
  const capture=items=>{rows=items;return '<div class="list"></div>'};
  const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
- const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='x'?expenseView():V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
+ const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='x'?expenseView(capture):V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
  drawPage(a,html,rows,vk);if(l)acknowledgeParty(l);else viewStart=null;a.querySelector('.nav .on')?.setAttribute('aria-current','page');V.lp=V.pid;V.lv=vk;fitNames();if(sp&&!rows?.count){const q=sc();if(q)q.scrollTop=st}}
 // Dialog shells can replace their contents or stack over an existing sheet.
 const modalFocus=(()=>{
@@ -1146,34 +1153,57 @@ function expenseOptions(value){
  for(const row of LG().rows)if(row.expense)categories.add(row.expense);
  return [...categories].map(c=>'<option'+(value===c?' selected':'')+'>'+esc(c)+'</option>').join('');
 }
-function expenseView(){
+function expenseView(list=joinRows){
  const f=V.expFilters||{},today=tod(),start=new Date(today+'T12:00:00');
  start.setDate(start.getDate()-(start.getDay()+6)%7);
  const week=iso(start),rows=LG().rows.filter(e=>e.expense&&expenseEligible(e)),accounts=accMap();
  const total=test=>fmt(rows.reduce((n,e)=>test(e.d)?n+e.amt:n,0));
- return `<!--S--><div class="list expenses">
- <div class="sum"><span class="sun"></span><small>Spent this month</small><b>${total(d=>d.slice(0,7)===today.slice(0,7))}</b>
- <div class="strip"><div class="box badb"><small>Today’s expenses</small><b>${total(d=>d===today)}</b></div>
- <div class="box badb"><small>This week’s expenses</small><b>${total(d=>d>=week&&d<=today)}</b></div></div></div>
- <div class="lf"><b>Recent expenses</b>
- <input type="search" data-exp="query" aria-label="Search expenses" placeholder="Search expenses" value="${esc(f.query||'')}">
- <div class="expGrid"><label>Month<input data-exp="month" type="month" value="${esc(f.month||'')}"></label>
- <label>Category<select data-exp="category"><option value="">All categories</option>${expenseOptions(f.category)}</select></label>
- <label>From<input data-exp="from" type="date" value="${esc(f.from||'')}"></label>
- <label>To<input data-exp="to" type="date" value="${esc(f.to||'')}"></label></div>
- <button data-k="expClear">Clear filters</button></div>
- <div id="expenseRows">${expenseRows(rows,accounts)}</div><div style="height:80px"></div></div>
- <button class="pri fab" data-k="expAdd">${PLS}Add expense</button>`;
+ const dates=f.month||f.from||f.to,active=dates||f.category;
+ const control=(key,label,icon,on)=>`<button class="ib${on?' on':''}" data-k="${key}" aria-label="${label}">${icon}${on?'<i class="dot"></i>':''}</button>`;
+ return `<div class="sum"><span class="sun"></span><small>Spent this month</small><b>${total(d=>d.slice(0,7)===today.slice(0,7))}</b>
+ <div class="strip"><div class="box okb"><small>Today</small><b>${total(d=>d===today)}</b></div>
+ <div class="box badb"><small>This week</small><b>${total(d=>d>=week&&d<=today)}</b></div></div></div>
+ <div class="sr"><input id="expSearch" data-exp="query" type="search" aria-label="Search expenses" autocomplete="off" placeholder="Search expenses" value="${esc(f.query||'')}">
+ ${control('expDates','Filter by date',ICO.cal,dates)}${control('expFilter','Filter expenses',ICO.flt,f.category)}</div>
+ ${expenseRows(rows,accounts,list,active)}
+ <div style="height:70px"></div><button class="pri fab" data-k="expAdd">${PLS}Add expense</button>`;
 }
-function expenseRows(rows,accounts){
+const expenseDate=value=>value?value.split('-').reverse().join('/'):'DD/MM/YYYY';
+function formatSheetDates(){
+ for(const input of document.querySelectorAll('#ov input[type=date]')){
+  const wrapper=document.createElement('span');
+  wrapper.className='expDate';
+  input.before(wrapper);wrapper.append(input);
+  const update=()=>wrapper.dataset.display=expenseDate(input.value);
+  update();input.addEventListener('input',update);
+ }
+}
+function expenseFilters(calendar){
+ const f=V.expFilters||{};
+ V.sh={t:'expenseFilters'};
+ sheet(hd('Filter expenses')+`<div class="lf" lang="en-IN">
+ <label for="expMonth">Month</label><input id="expMonth" data-exp="month" type="month" value="${esc(f.month||'')}">
+ <label for="expCategory">Category</label><select id="expCategory" data-exp="category"><option value="">All categories</option>${expenseOptions(f.category)}</select>
+ <div class="expDates"><label>From<input data-exp="from" type="date" value="${esc(f.from||'')}"></label>
+ <label>To<input data-exp="to" type="date" value="${esc(f.to||'')}"></label></div></div>
+ <div id="se" role="alert" class="err"></div><button class="pri w" data-k="expApply">Apply filters</button>
+ <button class="ghost w" data-k="expClear">Clear filters</button>`);
+ formatSheetDates();
+ if(calendar)$('#expMonth').focus();
+}
+function expenseRows(rows,accounts,list,active){
  const f=V.expFilters||{},q=(f.query||'').trim().toLowerCase();
- if(f.from&&f.to&&f.from>f.to)return '<p>Choose an end date on or after the start date.</p>';
  const matches=rows.filter(e=>(!f.month||e.d.startsWith(f.month))&&(!f.from||e.d>=f.from)&&(!f.to||e.d<=f.to)&&
  (!f.category||e.expense===f.category)&&[e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d].join(' ').toLowerCase().includes(q)).sort(byDate);
- return '<div class="row"><small>Filtered total</small><b>'+fmt(matches.reduce((n,e)=>n+e.amt,0))+'</b></div>'+
- (matches.map(e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
+ const summary=active||q?`<div class="note">Filtered total · <b>${fmt(matches.reduce((n,e)=>n+e.amt,0))}</b> <button class="lnk" data-k="expClear">Clear</button></div>`:'';
+ return summary+'<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
  <span class="av dr bad">${ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
- <small>${dt(e.d)} · ${esc(e.expense)} · ${esc(accounts[e.acc||0]||'Cash')}</small></div><b class="bad">${fmt(e.amt)}</b></div>`).join('')||'<div class="empty">No expenses found</div>');
+ <small>${esc(expenseDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
+ <div class="r"><b class="bad">−${fmt(e.amt)}</b></div></div>`):'<div class="empty" id="expenseRows"><b>No expenses found</b></div>');
+}
+const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2M20 12h-5v5h5"/>');
+function deleteLedgerButton(label){
+ return '<button class="w expDelete" data-k="ldl">'+AMI.del+label+'</button>';
 }
 function expenseSheet(e,copy=false){
  if(e&&!expenseEligible(e))return;
@@ -1181,15 +1211,15 @@ function expenseSheet(e,copy=false){
  V.sh={t:'expense',id:e?.id||0,acc,original:e,copy};
  const locked=copy?' disabled':'';
  sheet(hd(copy?'Copy to Expenses':e?'Edit expense':'Add expense')+`<div class="lf">
- <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="${e?e.amt/100:''}"${locked}>
+ <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="${e?e.amt/100:''}"${locked}>
  <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense)}<option value="">Custom category…</option></select>
  <input hidden id="expCustom" aria-label="Custom category" maxlength="32" placeholder="Category name">
  <label for="en">Note (optional)</label><input id="en" maxlength="60" value="${esc(e?.note||'')}"${locked}>
- <label for="ed">Date</label><input id="ed" type="date" value="${esc(e?.d||tod())}"${locked}>
- <label>Withdraw from</label>${copy?'<b>'+esc(accMap()[acc]||'Cash')+'</b><small>Already recorded. Balances stay unchanged.</small>':lDd()+'<div id="expBalance" aria-live="polite"></div>'}
+ <label for="ed">Date</label><input id="ed" lang="en-IN" type="date" value="${esc(e?.d||tod())}"${locked}>
+ <label>Withdraw from</label>${copy?'<b>'+esc(accMap()[acc]||'Cash')+'</b><div class="note">Already recorded. Balances stay unchanged.</div>':lDd()+'<div id="expBalance" class="note" aria-live="polite"></div>'}
  </div><div id="se" class="err" role="alert"></div><button class="pri w" data-k="expSave">Save expense</button>`+
- (e&&!copy?'<button class="w" data-k="expRemove">Remove from Expenses</button><p>Removal keeps the ledger entry and all balances.</p><button class="w bad" data-k="ldl">Permanently delete transaction</button>':''));
- expensePreview();
+ (e&&!copy?'<button class="ghost w" data-k="expRemove">Remove from Expenses</button><small class="expHint">Removal keeps the ledger entry and all balances.</small>'+deleteLedgerButton('Permanently delete transaction'):''));
+ formatSheetDates();expensePreview();
 }
 function expensePreview(){
  const el=$('#expBalance');if(!el)return;
@@ -1201,11 +1231,14 @@ document.addEventListener('input',({target:t})=>{
  if(t.id==='ea')expensePreview();
  if(t.id==='expCat')$('#expCustom').hidden=!!t.value;
  const key=t.dataset.exp;if(!key)return;
- const f=V.expFilters??={};f[key]=t.value;
- for(const other of key==='month'?['from','to']:['from','to'].includes(key)?['month']:[]){
-  f[other]='';$('[data-exp="'+other+'"]').value='';
- }
- $('#expenseRows').innerHTML=expenseRows(LG().rows.filter(e=>e.expense&&expenseEligible(e)),accMap());
+ if(key==='query'){
+  (V.expFilters??={}).query=t.value;
+  const start=t.selectionStart,end=t.selectionEnd;
+  render();
+  const input=$('#expSearch');input.focus({preventScroll:true});input.setSelectionRange(start,end);
+ }else if(key==='month'){
+  for(const field of document.querySelectorAll('#ov .expDate input')){field.value='';field.parentNode.dataset.display=expenseDate('')}
+ }else if(key==='from'||key==='to')$('#expMonth').value='';
 });
 function classifyExpense(e,expense){
  opt('/ledger/expense',{id:e.id,previous:e.expense||null,expense},l=>{
@@ -1228,7 +1261,7 @@ function saveExpense(){
  });
 }
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
- sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?(e.expense?'<button data-k="expEdit" data-id="'+e.id+'">Added to Expenses ✓</button>':'<button data-k="expCopy">Copy to Expenses</button>'):'')+'</div><button class="w bad" data-k="ldl">Delete entry</button>':''))}
+ sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?amRow(e.expense?'expEdit':'expCopy',expenseWallet,e.expense?'Added to Expenses ✓':'Copy to Expenses',e.id,0,1):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
 function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!=='g';document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
@@ -1623,7 +1656,14 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
    return inf('Transfer history','This account is used by a transfer. Keep the account to preserve its history.');
   cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{l.accts=(l.accts||[]).filter(x=>x.id!==id);l.rows.forEach(e=>{if(e.acc===id)e.acc=0})},accDone))},
  expAdd(){expenseSheet()},
- expClear(){V.expFilters={};render()},
+ expDates(){expenseFilters(true)},expFilter(){expenseFilters(false)},
+ expApply(){
+  const f={query:V.expFilters?.query||''};
+  for(const el of document.querySelectorAll('#ov [data-exp]'))f[el.dataset.exp]=el.value;
+  if(f.from&&f.to&&f.from>f.to)return msg('se','Choose an end date on or after the start date.');
+  V.expFilters=f;shut();
+ },
+ expClear(){V.expFilters={};if(V.sh?.t==='expenseFilters')shut();else render()},
  expEdit(b){const e=LG().rows.find(x=>x.id===+b.dataset.id);if(e?.expense)expenseSheet(e)},
  expCopy(){const e=LG().rows.find(x=>x.id===V.sh.id);if(e&&!e.expense&&V.sh.dir==='g')expenseSheet(e,true)},
  expSave:saveExpense,
@@ -1723,7 +1763,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.76';
+const BUILD='1.1.1.77';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}

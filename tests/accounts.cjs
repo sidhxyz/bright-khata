@@ -160,13 +160,31 @@ const pdfFile=process.env.JSPDF_FILE;
   const totals=()=>p.evaluate(()=>[accBals()[1],lbal(),ledgerView().includes(fmt(4343107+(40879-lbal()))),
    sumView().includes(sfmt(lbal()-122530)),LG().rows.filter(e=>e.expense).reduce((n,e)=>n+e.amt,0),D.entries.length]);
   assert.deepEqual(await totals(),[8988,40879,true,true,0,0]);
-  await p.click('.nav [data-v=x]');
+  // Compare actual layout at phone widths without hard-coding theme dimensions.
+  const geometry=()=>p.evaluate(()=>['.sum','.sum .box','.sum .sun','.sr'].map(selector=>{
+   const el=document.querySelector(selector),{x,y,width,height}=el.getBoundingClientRect(),s=getComputedStyle(el);
+   return [x,y,width,height,s.padding,s.margin,s.borderRadius,s.boxShadow,s.font];
+  }));
+  for(const width of [320,360,430,390]){
+   await p.setViewportSize({width,height:844});
+   await p.click('.nav [data-v=l]');
+   const reference=await geometry();
+   await p.click('.nav [data-v=x]');
+   assert.deepEqual(await geometry(),reference);
+   assert.equal(await p.locator('#expMonth').count(),0);
+  }
   await p.click('[data-k=expAdd]');
   await p.fill('#ea','5');
   await p.fill('#en','Chai');
   assert.match(await p.innerText('#expBalance'),/84\.88/);
   await p.click('[data-k=expSave]');
   assert.deepEqual(await totals(),[8488,40379,true,true,500,0]);
+  await p.click('[data-k=expFilter]');
+  await p.selectOption('#expCategory','Travel');
+  await p.click('[data-k=expApply]');
+  assert.match(await p.innerText('#expenseRows'),/No expenses/);
+  await p.click('[data-k=expDates]');
+  await p.click('#ov [data-k=expClear]');
   await p.fill('[data-exp=query]','Coffee');
   assert.match(await p.innerText('#expenseRows'),/No expenses/);
   await p.fill('[data-exp=query]','Chai');
