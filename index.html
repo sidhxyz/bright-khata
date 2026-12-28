@@ -331,7 +331,21 @@ function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')||(e.st==='a'&&e.er&&!e.er.me)),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine);
 let ledgerBusy=false,OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
-try{const c=JSON.parse(localStorage.getItem('bk_d'));if(c&&A&&c.u===A.phone&&Array.isArray(c.d?.entries)&&Array.isArray(c.d.links)&&Number.isSafeInteger(c.r)){D=c.d;if(D&&D.entries)D.entries=D.entries.filter(e=>e.id>0);R=c.r}}catch(e){}
+// A cache may predate optional sync metadata. Require the same owner and
+// monetary types as a full response before trusting its revision offline.
+function validLedger(l){
+ return Array.isArray(l?.rows)&&Array.isArray(l.accts)&&Number.isSafeInteger(l.open)
+   &&l.rows.every(x=>Number.isSafeInteger(x?.amt)&&Number.isSafeInteger(x.id)&&['i','o'].includes(x.dir)&&typeof x.d==='string')
+   &&l.accts.every(x=>Number.isSafeInteger(x?.id)&&Number.isSafeInteger(x.ob));
+}
+try{
+ const c=JSON.parse(localStorage.getItem('bk_d')),d=c?.d;
+ if(A?.phone&&c?.u===A.phone&&d?.me?.phone===A.phone&&Number.isSafeInteger(c.r)&&c.r>=0
+   &&Array.isArray(d.links)&&Array.isArray(d.entries)&&validLedger(d.ledger)
+   &&d.entries.every(e=>Number.isSafeInteger(e?.id)&&Number.isSafeInteger(e.amt)&&['g','r'].includes(e.dir))){
+  D=d;D.entries=d.entries.filter(e=>e.id>0);R=c.r;
+ }
+}catch(e){}
 const busy=()=>V.sh||(document.activeElement&&document.activeElement.tagName==='INPUT');
 let PT=[];   // entries shown at once while they are still being saved in the background
 const sameE=(a,b)=>a.link===b.link&&a.dir===b.dir&&a.amt===b.amt&&a.d===b.d&&!!a.mine===!!b.mine,   // a saved entry and the temporary one shown while it was saving
@@ -347,9 +361,7 @@ function validSync(j){
  if(!j.links.every(l=>typeof l.ph==='string')||!j.notes.every(n=>typeof n.kind==='string'&&Number.isSafeInteger(n.at)))return false;
  if(!j.entries.every(e=>Number.isSafeInteger(e.amt)&&['g','r'].includes(e.dir)&&typeof e.d==='string'&&typeof e.st==='string'))return false;
  if(j.ledger===undefined)return !!D.ledger&&D.lv!==undefined&&D.lv===j.lv;
- return Array.isArray(j.ledger?.rows)&&Array.isArray(j.ledger.accts)&&Number.isSafeInteger(j.ledger.open)
-   &&j.ledger.rows.every(x=>Number.isSafeInteger(x?.amt)&&Number.isSafeInteger(x.id))
-   &&j.ledger.accts.every(x=>Number.isSafeInteger(x?.id)&&Number.isSafeInteger(x.ob));
+ return validLedger(j.ledger);
 }
 function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
  if(!validSync(j))throw Object.assign(Error('Incomplete account data.'),{invalid:true});
@@ -1067,7 +1079,8 @@ function paSheet(){const S=V.sh,g=LG(),e=g.pend.find(x=>x.id===S.pid);if(!e){shu
 function currentLabel(id,B){return !id&&beforeOpening(D.ledger||{},tod())?'Unavailable':sfmt(B[id]||0)}
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
 function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)),RB={};let run=g.open,closing=g.open;all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run;if(!r?.[1]||e.d<=r[1])closing=run});
- const E0=g.rows.filter(e=>inR(e,r)).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>!sq||[e.note,e.cat,AM[e.acc||0]||AM[0],dt(e.d),fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase().includes(sq),E=(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
+ const dates=new Map(),searchDate=d=>{if(!dates.has(d))dates.set(d,dt(d));return dates.get(d)};
+ const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>!sq||[e.note,e.cat,AM[e.acc||0]||AM[0],searchDate(e.d),fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase().includes(sq),E=(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
  return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(g,r?.[1]||tod())?'Unavailable':sfmt(closing))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
  (tf||nf?'<div class="note" style="margin:0 0 10px">'+(tf||nf?'Showing only <b class="'+(V.lt==='i'?'ok':'bad')+'">'+(V.lt==='i'?'Money in':V.lt==='n'?'Needs account':'Money out')+'</b> · ':'')+E.length+(E.length===1?' entry':' entries')+' <button class="lnk" data-k="fx" style="min-height:0;padding:0 4px">Clear</button></div>':'')+
@@ -1075,6 +1088,9 @@ function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g
   (!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
   (on||tf||sq)?'<div class="empty"><b>No matching entries</b><p>Try another date range or entry type, or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Add money in or money out to start your ledger. Only you can see it.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lad">'+PLS+'Add entry</button>'}
 // Only the saved account kind affects balances. Custom labels are device-local.
+// Positive card openings are facilities. Only posted money above that
+// baseline is an asset. Never count loan availability or unposted points.
+const heldMoney=(a,b)=>a.kind==='c'?Math.max(0,b-Math.max(0,a.ob)):owes(a)?0:Math.max(0,b);
 const owes=a=>a&&a.id!==0&&(a.kind==='c'||a.kind==='l'),oweAmt=(ob,bal)=>ob>0?Math.max(0,ob-bal):Math.max(0,-bal),ddAll=()=>[{id:0,kind:'o',name:'Cash'}].concat(LG().accts),accSub=a=>a.id===0?'Cash and other':tyl(a)+(a.isdef?' · Default':''),
 resAcc=S=>{if(S.acc<0&&S.an){const a=LG().accts.find(x=>x.name===S.an);if(a)S.acc=a.id}},
 ddItem=(a,B,sel)=>'<button type="button" role="option" aria-selected="'+(sel?'true':'false')+'" class="ddo'+(sel?' on':'')+'" data-k="lddo" data-v="'+a.id+'">'+accTile(a.kind)+'<span class="dgt"><b>'+esc(a.name)+'</b><small>'+esc(accSub(a))+'</small></span><span class="dbl"><b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+currentLabel(a.id,B)+'</b></span></button>',
@@ -1095,11 +1111,11 @@ function sumView(){
  /* transactions inside the chosen date range */
  const tx={};g.rows.forEach(e=>{if(!inR(e,R))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
  const T=k=>tx[k]||{i:0,o:0,n:0};
- let cash=0,owedC=0;const cards=[],banks=[];
- L.forEach(a=>{const b=B[a.id]||0;if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{cash+=b;if(a.id!==0||b!==0||T(a.id).n)banks.push({a,b,t:T(a.id)})}});
+ let assets=0,owedC=0;const cards=[],banks=[];
+ L.forEach(a=>{const b=B[a.id]||0;assets+=heldMoney(a,b);if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{owedC+=Math.max(0,-b);if(a.id!==0||b!==0||T(a.id).n)banks.push({a,b,t:T(a.id)})}});
  const KB={};D.entries.forEach(e=>{if(e.st==='a'&&le(e.d||tod()))KB[e.link]=(KB[e.link]||0)+(e.dir==='g'?e.amt:-e.amt)});
  let got=0,give=0,kt=0;Object.keys(KB).forEach(k=>{const b=KB[k];kt+=b;if(b>0)got+=b;else give-=b});
- const nw=(got+cash)-(give+owedC);
+ const nw=(got+assets)-(give+owedC);
  let lin=0,lout=0,ln=0;g.rows.forEach(e=>{if(!inR(e,R))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
  const sr=(t,v,c,sub)=>'<div class="row"><div class="g"><b>'+t+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="r"><b class="'+(c||'')+'">'+v+'</b></div></div>';
  const nT=n=>n+(n===1?' transaction':' transactions');
@@ -1107,7 +1123,7 @@ function sumView(){
  const cardRows=cards.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Total due',fmt(x.o),x.o?'bad':'ok')+sr('Total spent',fmt(x.t.o),'bad',nT(x.t.n))+sr('Total paid',fmt(x.t.i),'ok')+'</div>').join('');
  /* khatabook: entries inside the date range, accepted only */
  let kg=0,kr=0,kn=0;D.entries.forEach(e=>{if(e.st==='a'&&inR(e,R)){kn++;if(e.dir==='g')kg+=e.amt;else kr+=e.amt}});
- return '<div class="sum"><span class="sun"></span><small>Net worth'+(f1?' as on '+esc(dt(f1)):'')+'</small><b>'+(unknown?'Unavailable':sfmt(nw))+'</b><div class="strip"><div class="box okb"><small>Total balance</small><b>'+(unknown?'Unavailable':sfmt(got+cash))+'</b></div><div class="box badb"><small>Total Due</small><b>'+fmt(give+owedC)+'</b></div></div></div><!--S-->'
+ return '<div class="sum"><span class="sun"></span><small>Net worth'+(f1?' as on '+esc(dt(f1)):'')+'</small><b>'+(unknown?'Unavailable':sfmt(nw))+'</b><div class="strip"><div class="box okb"><small>Total balance</small><b>'+(unknown?'Unavailable':sfmt(got+assets))+'</b></div><div class="box badb"><small>Total Due</small><b>'+fmt(give+owedC)+'</b></div></div></div><!--S-->'
  +'<div class="dfbar"><button class="dfb'+(fOn()?' on':'')+'" data-k="fl" aria-label="Filter by date: '+esc(fLabel())+'"><span class="dfi">'+ICO.cal+'</span><span class="dft"><small>Date filter</small><b>'+esc(fLabel())+'</b></span><svg class="dfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>'+(fOn()?'<button class="dfx" data-k="fx" aria-label="Clear date filter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>':'')+'</div>'
  +'<div class="sumb" role="region" aria-label="Account and khata summary" tabindex="0">'
  +(unknown?'<div class="note">History unavailable before '+dt(g.od)+'. Cash opening balance has not taken effect.</div>':'')+(V.f.k==='due'?'<div class="note">Transaction totals include entries with a due date. Balances and net worth still include all posted entries.</div>':'')
@@ -1140,7 +1156,7 @@ const xDd=w=>{const S=V.sh,L=ddAll(),B=accBals(),id=w==='f'?S.from:S.to,cur=L.fi
  return '<div class="dd" id="xdd'+w+'"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false">'+accTile(cur.kind)+'<span class="dgt"><b>'+esc(cur.name)+'</b><small>'+esc(accSub(cur))+' · '+bl(cur)+'</small></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+L.map(a=>ddItem(a,B,a.id===cur.id).replace('data-k="lddo"','data-k="xdo" data-w="'+w+'"')).join('')+'</div></div>'};
 function xfSheet(){const L=ddAll();if(L.length<2)return inf('Add another account','Self transfer needs at least two accounts. Add a bank, card or wallet first.');const dv=(LG().accts.find(x=>x.isdef)||L[0]).id,to=(L.find(a=>a.id!==dv)||L[0]).id;V.sh={t:'xf',from:dv,to:to};
  sheet(hd('Self transfer')+'<div class="lf"><label>From</label>'+xDd('f')+'<div style="display:flex;justify-content:center;margin:8px 0 0"><button type="button" class="ib" data-k="xsw" aria-label="Swap accounts" style="width:36px;height:36px;border-radius:50%">'+ic('<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/>')+'</button></div><label>To</label>'+xDd('t')+'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="xa">Amount (₹)</label><input id="xa" inputmode="decimal" placeholder="0"></div><div style="min-width:0"><label for="xd">Date</label><input id="xd" type="date" value="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label for="xn">Note (optional)</label><input id="xn" maxlength="60" autocomplete="off"></div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="xfs">Transfer</button>')}
-function acctView(){const g=LG(),B=accBals(g),L=ddAll(),LT={};g.rows.forEach(e=>{const k=(e.acc||0) in B?(e.acc||0):0,v=e.d+'|'+String(e.id).padStart(10,'0');if(!LT[k]||v>LT[k])LT[k]=v});const aq=(V.aq||'').trim().toLowerCase(),at=V.at||'all',AL=L.filter(a=>!aq||[a.name,accSub(a),currentLabel(a.id,B),String((B[a.id]||0)/100)].concat(owes(a)?['owe',fmt(oweAmt(a.ob,B[a.id]||0))]:[]).join(' ').toLowerCase().includes(aq)).filter(a=>at==='all'||atOf(a)===at).sort((x,y)=>(LT[y.id]||'').localeCompare(LT[x.id]||'')),hold=L.reduce((x,a)=>!owes(a)&&(B[a.id]||0)>0?x+B[a.id]:x,0),owe=L.reduce((x,a)=>x+(owes(a)?oweAmt(a.ob,B[a.id]||0):Math.max(0,-(B[a.id]||0))),0);
+function acctView(){const g=LG(),B=accBals(g),L=ddAll(),LT={};g.rows.forEach(e=>{const k=(e.acc||0) in B?(e.acc||0):0,v=e.d+'|'+String(e.id).padStart(10,'0');if(!LT[k]||v>LT[k])LT[k]=v});const aq=(V.aq||'').trim().toLowerCase(),at=V.at||'all',AL=L.filter(a=>!aq||[a.name,accSub(a),currentLabel(a.id,B),String((B[a.id]||0)/100)].concat(owes(a)?['owe',fmt(oweAmt(a.ob,B[a.id]||0))]:[]).join(' ').toLowerCase().includes(aq)).filter(a=>at==='all'||atOf(a)===at).sort((x,y)=>(LT[y.id]||'').localeCompare(LT[x.id]||'')),hold=L.reduce((x,a)=>x+heldMoney(a,B[a.id]||0),0),owe=L.reduce((x,a)=>x+(owes(a)?oweAmt(a.ob,B[a.id]||0):Math.max(0,-(B[a.id]||0))),0);
  return '<div class="sum"><span class="sun"></span><small>Total balance</small><b>'+(beforeOpening(g,tod())?'Unavailable':sfmt(lbal(B)))+'</b><div class="strip"><div class="box okb"><small>You have</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(hold))+'</b></div><div class="box badb"><small>You owe</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(owe))+'</b></div></div></div><div class="sr"><input id="aq" type="search" aria-label="Search accounts" name="s_aq" autocomplete="off" data-lpignore="true" placeholder="Search accounts" value="'+esc(V.aq||'')+'"><button class="ib" data-k="xfr" aria-label="Self transfer" style="color:var(--pri)">'+ic('<path d="M7 7h13l-4-4M17 17H4l4 4"/>')+'</button><button class="ib'+(at!=='all'?' on':'')+'" data-k="asr" aria-label="Filter">'+ICO.flt+(at!=='all'?'<i class="dot"></i>':'')+'</button></div><!--S-->'+(AL.length?'<div class="list">'+AL.map(a=>'<div class="row"><div class="tap account-link" data-k="adv" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(tc(a.name))+'</b><small>'+esc(a.id===0&&g.od?'Cash and other · from '+dt(g.od):accSub(a))+'</small></div><div class="r">'+(owes(a)?'<b class="bad">'+fmt(oweAmt(a.ob,B[a.id]||0))+'</b>':'<b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+currentLabel(a.id,B)+'</b>')+'</div></div><button type="button" class="rm" data-k="acm" data-id="'+a.id+'" aria-label="Options for '+esc(a.name)+'">'+ICO.more+'</button></div>').join('')+'</div>':'<div class="empty"><b>No accounts match</b><p>Try another search or account type.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lan">'+PLS+'Add account</button>'}
 const legacyTransfer=e=>e&&e.cat==='Transfer'&&!e.transfer_id;
 function olderTransfer(e){
@@ -1202,13 +1218,13 @@ function expRange(f,today=expToday()){
  }
 }
 function expenseView(list=joinRows){
- const f=V.expFilters||{},period=f.period||'all',accounts=accMap(),q=(f.query||'').trim().toLowerCase();
+ const ledger=LG(),f=V.expFilters||{},period=f.period||'all',accounts=accMap(ledger),q=(f.query||'').trim().toLowerCase();
  const [from,to]=expRange(f);
- const rows=LG().rows.filter(e=>e.expense&&expenseEligible(e)&&(!from||e.d>=from)&&(!to||e.d<=to)&&
+ const rows=ledger.rows.filter(e=>e.expense&&expenseEligible(e)&&(!from||e.d>=from)&&(!to||e.d<=to)&&
   (!f.type||e.dir===f.type)&&(!f.category||e.expense===f.category)&&(!q||
    [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,expenseDate(e.d)].join(' ').toLowerCase().includes(q))).sort(byDate);
- const total=dir=>rows.reduce((n,e)=>e.dir===dir?n+e.amt:n,0);
- const income=total('i'),spent=total('o');
+ let income=0,spent=0;
+ for(const e of rows){if(e.dir==='i')income+=e.amt;else if(e.dir==='o')spent+=e.amt}
  const dates=period!=='all',active=dates||f.category||f.type||q;
  const rangeLabel=period==='custom'?expenseDate(from)+' – '+expenseDate(to):expPeriods[period][0];
  const control=(key,label,icon,on)=>`<button class="ib${on?' on':''}" data-k="${key}" aria-label="${label}">${icon}${on?'<i class="dot"></i>':''}</button>`;
@@ -1340,8 +1356,8 @@ function saveExpense(){
  });
 }
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',expectedLv:dr?dr.expectedLv:D.lv,dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
- sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?expenseAction(e):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
-function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!==(LG().rows.find(e=>e.id===V.sh.id)?.dir==='i'?'r':'g');document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
+ sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo" aria-pressed="'+o+'">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi" aria-pressed="'+!o+'">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?expenseAction(e):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
+function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!==(LG().rows.find(e=>e.id===V.sh.id)?.dir==='i'?'r':'g');document.querySelectorAll('[data-k=ldo],[data-k=ldi]').forEach(b=>{const on=b.dataset.k===(x==='g'?'ldo':'ldi');b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))});const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
 const tyIn=cur=>{const L=TYS().slice();if(cur&&cur.indexOf('x:')===0&&L.indexOf(cur.slice(2))<0)L.push(cur.slice(2));const O=[['b','Bank account'],['c','Credit card'],['l','Loan account']].concat(L.map(n=>['x:'+n,n])),lb=(O.find(o=>o[0]===cur)||O[0])[1];
@@ -1733,7 +1749,13 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  lax(){const id=V.sh.aid;
   if((D.ledger?.rows||[]).some(e=>e.acc===id&&(e.transfer_id||e.cat==='Transfer')))
    return inf('Transfer history','This account is used by a transfer. Keep the account to preserve its history.');
-  cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{l.accts=(l.accts||[]).filter(x=>x.id!==id);l.rows.forEach(e=>{if(e.acc===id)e.acc=0})},accDone))},
+  cfm('Delete this account?','Its existing balance is removed and its entries move to Cash.','Delete',()=>opt('/ledger/acc',{act:'del',id},l=>{
+   // Keep the original confirmation and error paths. Never optimistically
+   // detach postings, even with a stale client snapshot.
+   const account=l.accts?.find(a=>a.id===id);
+   if(!account||account.ob||l.rows.some(e=>e.acc===id))
+    throw Error('Keep this account to preserve its opening balance and financial history.');
+  },accDone))},
  expAdd(){expenseSheet()},
  expKind(b){
   const S=V.sh,dir=b.dataset.v;

@@ -323,11 +323,11 @@ const pdfFile=process.env.JSPDF_FILE;
    }
    V.f={k:'all'};D.ledger.open=10000;
    D.ledger.accts=[{id:1,kind:'b',name:'Bank',ob:-15000}];
-   out.push([sums(sumView)[0],sums(sumView)[1],sums(acctView)[0],lbal()]);
+   out.push([sums(sumView)[0],sums(sumView)[1],sums(sumView)[2],sums(acctView)[0],lbal()]);
    return out;
   },!!pdfFile);
   assert.deepEqual(historical,[['Unavailable','Unavailable',true],['Unavailable','Unavailable',true],
-   ['₹600.00','₹600.00',true],['-₹50.00','-₹50.00','-₹50.00',-5000]]);
+   ['₹600.00','₹600.00',true],['-₹50.00','₹100.00','₹150.00','-₹50.00',-5000]]);
   await p.evaluate(()=>{
    calls=[];D.lv=42;D.ledger.rows=[{id:909,dir:'i',amt:7512,acc:1,note:'Pay',d:'2026-12-28'}];
    lSheet('i',D.ledger.rows[0]);D.lv=43;
