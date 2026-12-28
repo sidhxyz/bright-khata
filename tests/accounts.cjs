@@ -174,6 +174,56 @@ const pdfFile=process.env.JSPDF_FILE;
     [['/ledger/expense','i','Gift'],['/ledger/add','i','Consulting']]);
   await p.fill('#expSearch','consulting');
   assert.equal(await p.locator('[data-k="expEdit"]').count(),1);
+  {
+  // Monday in Kolkata while still Sunday in UTC.
+  await p.clock.setFixedTime(new Date('2026-12-27T18:31:00Z'));
+  await p.evaluate(()=>{
+   shut();V.tab='x';V.expFilters={};D.income=D.expenses=true;calls=[];
+   D.ledger={open:0,set:1,accts:[{id:1,name:'Savings Account',kind:'b',ob:100000,isdef:1}],rows:[
+    {id:1,acc:1,dir:'o',amt:6500,expense:'Food',note:'Breakfast',d:'2026-12-28'},
+    {id:2,acc:1,dir:'i',amt:1,expense:'Interest',note:'Savings interest',d:'2026-12-28'},
+    {id:3,acc:1,dir:'o',amt:10100,expense:'Travel',note:'Bus ticket',d:'2026-11-13'}]};
+   render();
+  });
+  const act=k=>p.click('[data-k="'+k+'"]');
+  const period=v=>p.click('[data-k="expPeriod"][data-v="'+v+'"]');
+  const totals=()=>p.evaluate(()=>[...Array.from(document.querySelectorAll('.sum b'),e=>e.textContent),document.querySelectorAll('[data-k="expEdit"]').length]);
+  const all=['-₹165.99','₹0.01','₹166.00',3],dec=['-₹64.99','₹0.01','₹65.00',2];
+  assert.equal(await p.evaluate(()=>expToday()),'2026-12-28');
+  assert.deepEqual(await totals(),all);
+  assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13/11/2026');
+  await p.fill('#expSearch','28/12/2026');
+  assert.deepEqual(await totals(),dec);
+  await p.fill('#expSearch','');
+  for(const value of ['today','week','month','last','custom','all']){
+   await act('expDates');await period(value);
+   if(value==='custom'){
+    await p.fill('[data-exp="from"]','2026-12-01');await p.fill('[data-exp="to"]','2026-12-31');
+   }
+   await act('expApply');
+   assert.deepEqual(await totals(),value==='last'?['-₹101.00','₹0.00','₹101.00',1]:value==='all'?all:dec);
+  }
+  await act('expFilter');await p.selectOption('#expCategory',{label:'Food'});await act('expApply');
+  assert.deepEqual(await totals(),['-₹65.00','₹0.00','₹65.00',1]);
+  await p.fill('#expSearch','bus');assert.deepEqual(await totals(),['₹0.00','₹0.00','₹0.00',0]);
+  await act('expClear');
+  const beforeRemoval=()=>p.evaluate(()=>[accBals()[1],lbal(),LG().rows.map(({expense,...row})=>row)]);
+  const originalLedger=await beforeRemoval();
+  for(const id of [1,2]){
+   await p.click('[data-k="expEdit"][data-id="'+id+'"]');
+   assert.equal(await p.locator('#ov [data-k="ldl"]').count(),0);
+   assert.equal(await p.locator('#ed').getAttribute('type'),'date');
+   assert.equal(await p.locator('#ov .expDate').getAttribute('data-display'),'28/12/2026');
+   assert.equal(await p.innerText('.expHint'),'Remove keeps the Ledger entry and balances unchanged.');
+   const [save,remove]=await p.locator('.expEditActions button').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
+   assert(save.width===remove.width&&save.y===remove.y);
+   await act('expRemove');assert.deepEqual(await beforeRemoval(),originalLedger);
+   assert.deepEqual(await p.evaluate(()=>calls.at(-1).slice(0,2).map((x,i)=>i?x.expense:x)),['/ledger/expense',null]);
+  }
+  await p.evaluate(()=>lSheet('o',LG().rows[0]));
+  assert(await p.isVisible('#ov [data-k="ldl"]'));
+  assert.deepEqual(errors,[]);
+  }
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
