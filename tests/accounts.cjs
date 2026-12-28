@@ -147,6 +147,33 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00')&&!pdf.fullLedger.includes('Rs. 999.99'));
   assert(pdf.creditOnly.includes('Rs. 1,000.00')&&pdf.creditOnly.includes('Rs. 0.00')&&pdf.creditOnly.includes('Card / loan out Rs. 250.00'));
   assert(pdf.late.includes('Rs. 1,075.12')&&pdf.late.includes('Rs. 1,065.07'));
+  // Savings uses only classified money. Copying is metadata-only.
+  await p.evaluate(()=>{
+   shut();calls=[];D.income=D.expenses=true;V.tab='x';V.expFilters={};
+   D.ledger={open:0,set:1,accts:[{id:1,name:'Bank',kind:'b',ob:8988,isdef:1}],rows:[
+    {id:1,acc:1,dir:'o',amt:500,expense:'Food',note:'Chai',d:tod()},
+    {id:2,acc:1,dir:'i',amt:1000,note:'Tip',d:tod()}]};
+   render();
+  });
+  const savings=()=>p.evaluate(()=>[accBals()[1],$('.sum>b').textContent,LG().rows.length]);
+  assert.deepEqual(await savings(),[9488,'-₹5.00',2]);
+  await p.evaluate(()=>lSheet('i',LG().rows[1]));
+  await p.click('[data-k="expCopy"]');
+  await p.selectOption('#expCat',{label:'Gift'});
+  await p.click('[data-k="expSave"]');
+  assert.deepEqual(await savings(),[9488,'₹5.00',2]);
+  await p.click('[data-k="expAdd"]');
+  await p.fill('#ea','20');
+  await p.click('[data-k="expKind"][data-v="i"]');
+  assert((await p.innerText('#expBalance')).includes('₹114.88'));
+  await p.selectOption('#expCat','');
+  await p.fill('#expCustom','Consulting');
+  await p.click('[data-k="expSave"]');
+  assert.deepEqual(await savings(),[11488,'₹25.00',3]);
+  assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.dir,b.expense])),
+    [['/ledger/expense','i','Gift'],['/ledger/add','i','Consulting']]);
+  await p.fill('#expSearch','consulting');
+  assert.equal(await p.locator('[data-k="expEdit"]').count(),1);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
