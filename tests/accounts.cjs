@@ -147,6 +147,74 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00')&&!pdf.fullLedger.includes('Rs. 999.99'));
   assert(pdf.creditOnly.includes('Rs. 1,000.00')&&pdf.creditOnly.includes('Rs. 0.00')&&pdf.creditOnly.includes('Card / loan out Rs. 250.00'));
   assert(pdf.late.includes('Rs. 1,075.12')&&pdf.late.includes('Rs. 1,065.07'));
+  // Exercise the mobile sheet and the actual ledger and net worth renderers.
+  await p.evaluate(()=>{
+   if(!document.querySelector('#ov').hidden)shut();
+   calls=[];V.pid=0;V.f={k:'all'};V.tab='l';D.entries=[];D.expenses=true;
+   D.ledger={open:4374998,set:1,accts:[
+    {id:1,name:'Slice Saving Account',kind:'b',ob:8988,isdef:1},
+    {id:2,name:'Card',kind:'c',ob:-122530}],
+    rows:[{id:1,amt:4343107,acc:0,dir:'o',note:'Previous',d:tod()}]};
+   render();
+  });
+  const totals=()=>p.evaluate(()=>[accBals()[1],lbal(),ledgerView().includes(fmt(4343107+(40879-lbal()))),
+   sumView().includes(sfmt(lbal()-122530)),LG().rows.filter(e=>e.expense).reduce((n,e)=>n+e.amt,0),D.entries.length]);
+  assert.deepEqual(await totals(),[8988,40879,true,true,0,0]);
+  // Compare actual layout at phone widths without hard-coding theme dimensions.
+  const geometry=()=>p.evaluate(()=>['.sum','.sum .box','.sum .sun','.sr'].map(selector=>{
+   const el=document.querySelector(selector),{x,y,width,height}=el.getBoundingClientRect(),s=getComputedStyle(el);
+   return [x,y,width,height,s.padding,s.margin,s.borderRadius,s.boxShadow,s.font];
+  }));
+  for(const width of [320,360,430,390]){
+   await p.setViewportSize({width,height:844});
+   await p.click('.nav [data-v=l]');
+   const reference=await geometry();
+   await p.click('.nav [data-v=x]');
+   assert.deepEqual(await geometry(),reference);
+   assert.equal(await p.locator('#expMonth').count(),0);
+  }
+  await p.click('[data-k=expAdd]');
+  await p.fill('#ea','5');
+  await p.fill('#en','Chai');
+  assert.match(await p.innerText('#expBalance'),/84\.88/);
+  await p.click('[data-k=expSave]');
+  assert.deepEqual(await totals(),[8488,40379,true,true,500,0]);
+  await p.click('[data-k=expFilter]');
+  await p.selectOption('#expCategory','Travel');
+  await p.click('[data-k=expApply]');
+  assert.match(await p.innerText('#expenseRows'),/No expenses/);
+  await p.click('[data-k=expDates]');
+  await p.click('#ov [data-k=expClear]');
+  await p.fill('[data-exp=query]','Coffee');
+  assert.match(await p.innerText('#expenseRows'),/No expenses/);
+  await p.fill('[data-exp=query]','Chai');
+  await p.click('[data-k=expEdit]');
+  await p.click('[data-k=expRemove]');
+  assert.deepEqual(await totals(),[8488,40379,true,true,0,0]);
+  await p.click('.nav [data-v=l]');
+  await p.locator('[data-k=leo]').filter({hasText:'Chai'}).click();
+  await p.click('[data-k=ldi]');
+  assert.equal(await p.isVisible('[data-k=expCopy]'),false);
+  await p.click('[data-k=ldo]');
+  await p.click('[data-k=expCopy]');
+  assert(await p.isDisabled('#ea'));
+  await p.selectOption('#expCat','');
+  await p.fill('#expCustom','Tea');
+  await p.click('[data-k=expSave]');
+  assert.deepEqual(await totals(),[8488,40379,true,true,500,0]);
+  assert.deepEqual(await p.evaluate(()=>calls.map(c=>c[0])),['/ledger/add','/ledger/expense','/ledger/expense']);
+  await p.click('.nav [data-v=x]');
+  await p.click('[data-k=expEdit]');
+  await p.fill('#ea','7.50');
+  await p.click('[data-k=expSave]');
+  assert.deepEqual(await totals(),[8238,40129,true,true,750,0]);
+  await p.click('[data-k=expEdit]');
+  await p.click('[data-k=ldl]');
+  await p.click('[data-c="0"]');
+  assert.deepEqual(await totals(),[8238,40129,true,true,750,0]);
+  await p.click('[data-k=ldl]');
+  for(let i=0;i<3;i++)await p.click('[data-c="1"]');
+  assert.deepEqual(await totals(),[8988,40879,true,true,0,0]);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
