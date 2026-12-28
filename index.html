@@ -1079,7 +1079,7 @@ function paSheet(){const S=V.sh,g=LG(),e=g.pend.find(x=>x.id===S.pid);if(!e){shu
 function currentLabel(id,B){return !id&&beforeOpening(D.ledger||{},tod())?'Unavailable':sfmt(B[id]||0)}
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
 function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)),RB={};let run=g.open,closing=g.open;all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run;if(!r?.[1]||e.d<=r[1])closing=run});
- const dates=new Map(),searchDate=d=>{if(!dates.has(d))dates.set(d,dt(d));return dates.get(d)};
+ const dates=new Map(),searchDate=d=>{if(dates.has(d))return dates.get(d);const value=dt(d);if(dates.size<512)dates.set(d,value);return value};
  const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>!sq||[e.note,e.cat,AM[e.acc||0]||AM[0],searchDate(e.d),fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase().includes(sq),E=(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
  return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(g,r?.[1]||tod())?'Unavailable':sfmt(closing))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
@@ -1220,9 +1220,17 @@ function expRange(f,today=expToday()){
 function expenseView(list=joinRows){
  const ledger=LG(),f=V.expFilters||{},period=f.period||'all',accounts=accMap(ledger),q=(f.query||'').trim().toLowerCase();
  const [from,to]=expRange(f);
+ // Avoid formatting every amount and date for a matching note. Preserve
+ // combined-field searches and bound temporary memory for varied dates.
+ const dateCache=new Map(),displayDate=d=>{
+  if(dateCache.has(d))return dateCache.get(d);
+  const value=expenseDate(d);
+  if(dateCache.size<512)dateCache.set(d,value);
+  return value;
+ };
  const rows=ledger.rows.filter(e=>e.expense&&expenseEligible(e)&&(!from||e.d>=from)&&(!to||e.d<=to)&&
-  (!f.type||e.dir===f.type)&&(!f.category||e.expense===f.category)&&(!q||
-   [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,expenseDate(e.d)].join(' ').toLowerCase().includes(q))).sort(byDate);
+  (!f.type||e.dir===f.type)&&(!f.category||e.expense===f.category)&&(!q||String(e.note||'').toLowerCase().includes(q)||
+   [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,displayDate(e.d)].join(' ').toLowerCase().includes(q))).sort(byDate);
  let income=0,spent=0;
  for(const e of rows){if(e.dir==='i')income+=e.amt;else if(e.dir==='o')spent+=e.amt}
  const dates=period!=='all',active=dates||f.category||f.type||q;
