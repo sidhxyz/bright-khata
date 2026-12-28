@@ -1244,19 +1244,37 @@ if(p==='/ledger/expense'){
  if(!Number.isSafeInteger(b.id)||(!expense&&!b.previous))return er('Select a classified ledger entry.');
  // The existing category column is direction-neutral. Older clients only classify outflows.
  const dir=b.dir==='i'?'i':'o';
- // Confirm new card links on the server regardless of note or category.
+ // Only clients predating the confirmation field may use the original posted
+ // outflow rule. An explicit false, null or malformed flag is not legacy consent.
+ const legacy=!Object.hasOwn(b,'confirmed');
+ // Unlinked repayments may have only a description. Require explicit consent
+ // for identifiable sensitive card debits even if the client omits the flag.
+ let reviewed=null;
+ if(legacy&&dir==='o'&&expense&&!b.previous){
+  reviewed=await q.prepare(`SELECT l.note,l.cat,l.acc,a.kind FROM lentries l LEFT JOIN laccts a
+   ON a.uid=l.uid AND a.id=l.acc WHERE l.uid=? AND l.id=? AND l.dir='o'`).bind(u.id,b.id).first();
+  if(!reviewed)return er('Refresh and try again.',409);
+  const description=[reviewed.note,reviewed.cat].join(' ').replace(/[^a-z0-9]+/gi,' ');
+  if(reviewed.kind!=='c')reviewed=null;
+  if(reviewed&&/\b(?:repay(?:ment)?s?|emi|transfer|card (?:bill|payment)|cc (?:bill|payment)|loan payment|pay off)\b/i.test(description))
+   return er('Update the app to confirm this classification.',409);
+ }
  // Compare and set in one statement so competing devices cannot count both legs.
  const changed=await q.prepare(`UPDATE lentries SET expense=?1 WHERE uid=?2 AND id=?3
    AND expense IS ?4 AND dir=?5 AND pend=0
    AND (expense IS NOT NULL OR
     (?6=1 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
+    OR (?7=1 AND dir='o' AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
+      AND note IS ?8 AND cat IS ?9 AND acc=?10 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
     OR (transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
-      AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))
-      AND (acc=0 OR EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b'))))
+      AND ((dir='o' AND (acc=0 OR EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind IN ('b','l'))))
+       OR (dir='i' AND eid IS NULL AND COALESCE(cat,'')='' AND (acc=0 OR EXISTS(
+        SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b'))))))
    AND (?1 IS NULL OR transfer_id IS NULL OR NOT EXISTS(
     SELECT 1 FROM lentries peer WHERE peer.uid=lentries.uid AND peer.transfer_id=lentries.transfer_id
     AND peer.id<>lentries.id AND peer.expense IS NOT NULL))
-   RETURNING id`).bind(expense||null,u.id,b.id,b.previous||null,dir,b.confirmed===true?1:0).first();
+   RETURNING id`).bind(expense||null,u.id,b.id,b.previous||null,dir,b.confirmed===true?1:0,
+    reviewed?1:0,reviewed?.note??null,reviewed?.cat??null,reviewed?.acc??null).first();
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }

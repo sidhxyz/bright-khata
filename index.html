@@ -1166,8 +1166,8 @@ const incomeAccount=(id,original)=>!id||LG().accts.some(a=>a.id===id&&
 function expenseEligible(e){
  if(!e||e.pend)return false;
  if(e.expense||cardRow(e))return true;
- if(transferRow(e)||!incomeAccount(e.acc))return false;
- return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat);
+ if(transferRow(e))return false;
+ return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&incomeAccount(e.acc));
 }
 function expenseOptions(value,dir){
  const categories=new Set();

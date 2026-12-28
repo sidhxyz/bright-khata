@@ -125,6 +125,9 @@ for(const acc of [loan,2]){
 }
 console.log('Income lifecycle, duplicate prevention and sync passed');
 
+// Run the extended compatibility matrix in a fresh simulated minute.
+const realNow=Date.now;
+Date.now=()=>realNow()+120000;
 // Existing card credit: classification is metadata, never another posting.
 db.exec("UPDATE laccts SET name='HDFC Credit Card' WHERE id=2");
 async function recorded(note,acc=2,dir='i'){
@@ -154,7 +157,14 @@ for(const dir of ['i','o'])for(const note of ['','Cashback','Rewards','Refund','
  assert.equal(row.expense,null);
  if(note==='Other')prepare("UPDATE lentries SET cat='Other',eid=123 WHERE id=?").bind(row.id).run();
  const snapshot=await financial(),body={dir,id:row.id,expense:'Others'};
- await post('ledger/expense',body,false);
+ const supported=dir==='o'&&!['Credit card repayment','Loan repayment','Self transfer'].includes(note);
+ await post('ledger/expense',body,supported);
+ if(supported){
+  await post('ledger/expense',body,false);
+  await post('ledger/expense',{...body,expense:null,previous:'Others'});
+ }
+ await post('ledger/expense',{...body,confirmed:false},false);
+ await post('ledger/expense',{...body,confirmed:null},false);
  await post('ledger/expense',{...body,confirmed:'true'},false);
  await post('ledger/expense',{...body,confirmed:true,dir:dir==='i'?'o':'i'},false);
  await post('ledger/expense',{...body,confirmed:true});
@@ -181,6 +191,7 @@ const tag=e=>({id:e.id,dir:e.dir,expense:'Others',confirmed:true});
 const untag=e=>({...tag(e),confirmed:false,previous:'Others',expense:null});
 async function onlyOne(a,b){
  const snapshot=await financial();
+ for(const e of [a,b])await post('ledger/expense',{id:e.id,dir:e.dir,expense:'Food'},false);
  await post('ledger/expense',tag(a));
  await post('ledger/expense',tag(b),false);
  await post('ledger/expense',untag(a));
@@ -194,6 +205,7 @@ await onlyOne(...(await sync()).ledger.rows.slice(-2));
 const a=await recorded('Old',2,'o'),b=await recorded('Old',to,'i');
 prepare("UPDATE lentries SET cat='Transfer' WHERE id IN (?,?)").bind(a.id,b.id).run();
 const pairing={id:a.id,other:b.id,from:2,to,date,amt};
+await post('ledger/expense',{id:a.id,dir:'o',expense:'Food'},false);
 await post('ledger/expense',tag(a));await post('ledger/expense',tag(b));
 await post('ledger/link-transfer',pairing,false);
 await post('ledger/expense',untag(b));
@@ -202,3 +214,4 @@ await post('ledger/expense',tag(b),false);
 await post('ledger/expense',untag(a));
 await onlyOne(a,b);
 console.log('Manual card classification, confirmations, transfer pairing and removal passed');
+Date.now=realNow;
