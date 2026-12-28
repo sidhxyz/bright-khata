@@ -191,6 +191,10 @@ const pdfFile=process.env.JSPDF_FILE;
   const all=['-₹165.99','₹0.01','₹166.00',3],dec=['-₹64.99','₹0.01','₹65.00',2];
   assert.equal(await p.evaluate(()=>expToday()),'2026-12-28');
   assert.deepEqual(await totals(),all);
+  assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13/11/2026');
+  await p.fill('#expSearch','28/12/2026');
+  assert.deepEqual(await totals(),dec);
+  await p.fill('#expSearch','');
   for(const value of ['today','week','month','last','custom','all']){
    await act('expDates');await period(value);
    if(value==='custom'){
@@ -208,6 +212,8 @@ const pdfFile=process.env.JSPDF_FILE;
   for(const id of [1,2]){
    await p.click('[data-k="expEdit"][data-id="'+id+'"]');
    assert.equal(await p.locator('#ov [data-k="ldl"]').count(),0);
+   assert.equal(await p.locator('#ed').getAttribute('type'),'date');
+   assert.equal(await p.locator('#ov .expDate').getAttribute('data-display'),'28/12/2026');
    assert.equal(await p.innerText('.expHint'),'Remove keeps the Ledger entry and balances unchanged.');
    const [save,remove]=await p.locator('.expEditActions button').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
    assert(save.width===remove.width&&save.y===remove.y);

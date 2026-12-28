@@ -1194,7 +1194,7 @@ function expenseView(list=joinRows){
  const [from,to]=expRange(f);
  const rows=LG().rows.filter(e=>e.expense&&expenseEligible(e)&&(!from||e.d>=from)&&(!to||e.d<=to)&&
   (!f.type||e.dir===f.type)&&(!f.category||e.expense===f.category)&&(!q||
-   [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d].join(' ').toLowerCase().includes(q))).sort(byDate);
+   [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,expenseDate(e.d)].join(' ').toLowerCase().includes(q))).sort(byDate);
  const total=dir=>rows.reduce((n,e)=>e.dir===dir?n+e.amt:n,0);
  const income=total('i'),spent=total('o');
  const dates=period!=='all',active=dates||f.category||f.type||q;
@@ -1240,7 +1240,7 @@ function expenseFilters(calendar){
 function expenseRows(matches,accounts,list){
  return '<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
  <span class="av dr ${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?ICO.dn:ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
- <small>${dt(e.d)}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
+ <small>${esc(expenseDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
  <div class="r"><b class="${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?'+':'−'}${fmt(e.amt)}</b></div></div>`):'<div class="empty" id="expenseRows"><b>No entries found</b></div>');
 }
 const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2M20 12h-5v5h5"/>');
