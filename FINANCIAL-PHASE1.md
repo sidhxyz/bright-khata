@@ -10,7 +10,7 @@ The new client uses /entry/copy, /entry/move and /ledger/revise. Do not enable i
 
 A pending move keeps the existing delete consent flow. Its destination party ID is private in move:<entry ID> in meta. A keep or cancellation discards the intent. Only final agreement or a valid direct move can replace the source in one batch. The original owner’s linked Ledger row stays in place. Independently edited counterparty records retain their existing ownership rules. Check pending moves before administrative purges or rollback.
 
-The old .83 client can still send unversioned edits and indistinguishable ordinary /entry creates for copy or move. These cannot reliably be deduplicated by business intent. The new routes protect upgraded clients only. Avoid mixed versions for these operations. After verifying .84 distribution, use the existing update notice and review retirement of legacy writes separately.
+Legacy clients retain reads, account-bound Khata creates and snapshot-checked classified edits. Unscoped /entry submissions are rejected before replay because the old move handler would otherwise continue to deletion. Intentional party copies use /entry/party-copy with the visible source and a stable request ID. Missing revisions on plain and paired edits return 409. A server cannot reconstruct historical intent for a move already started by another version. Never resolve those records automatically.
 
 ## Recovery and rollback
 

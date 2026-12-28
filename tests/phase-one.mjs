@@ -74,14 +74,14 @@ try{
  assert.deepEqual(db.prepare('SELECT * FROM laccts ORDER BY id').all(),beforeScheduleTests);
  for(const amt of [1.1,null,'123',0,-1,1e11])await post('ledger/add',{amt},false);
  await post('ledger/add',{amt:123,dir:'i'});
- await post('ledger/edit',{id:1,amt:234,dir:'o'});
+ await post('ledger/edit',{expectedLv:(await post('sync')).lv,id:1,amt:234,dir:'o'});
  assert.equal(prepare('SELECT amt FROM lentries').first().amt,234);
  await post('ledger/del',{id:1});
  await post('ledger/transfer',{from:0,to:1,amt:10000});
  const rows=()=>db.prepare('SELECT * FROM lentries ORDER BY id').all();
  const [a,z]=(await post('sync')).ledger.rows;
  assert(a.transfer_id&&a.transfer_id===z.transfer_id);
- const edit={id:a.id,amt:999,dir:'o',date:'2026-02-01',acc:0};
+ const edit={expectedLv:(await post('sync')).lv,id:a.id,amt:999,dir:'o',date:'2026-02-01',acc:0};
  await post('ledger/edit',edit,false);
  await post('ledger/del',{id:a.id},false);
  edit.transfer_id=a.transfer_id;
@@ -89,8 +89,9 @@ try{
  await post('ledger/edit',{...edit,dir:'i'},false);
  await post('ledger/edit',edit);
  assert.deepEqual(rows().map(e=>[e.amt,e.d,e.dir]),[[999,edit.date,'o'],[999,edit.date,'i']]);
- const opposite={...edit,id:z.id,acc:1,dir:'i',due:'2026-02-02'};
+ const opposite={...edit,expectedLv:(await post('sync')).lv,id:z.id,acc:1,dir:'i',due:'2026-02-02'};
  await post('ledger/edit',opposite);
+ edit.expectedLv=(await post('sync')).lv;
  const unchanged=rows();
  await post('ledger/edit',{...edit,date:'2026-02-03',amt:200},false);
  assert.deepEqual(rows(),unchanged);

@@ -38,7 +38,12 @@ assert.equal(one('SELECT count(*) n FROM entries').n,2);
 const old=(await sync()).lv;
 await race('ledger/revise',{...credit,id:1,expectedLv:old,amt:12000},{...credit,id:1,expectedLv:old,amt:9000});
 await conflict('ledger/revise',{...credit,id:1,expectedLv:old});
-await ok('ledger/edit',{...credit,id:1}); // .83 compatibility
+const prior=image();
+await conflict('ledger/edit',{...credit,id:1});
+await conflict('ledger/edit',{...credit,id:1,expense:'Salary',original:{}});
+await conflict('ledger/edit',{...credit,id:1,expectedLv:null});
+assert.deepEqual(image(),prior);
+await ok('ledger/edit',{...credit,id:1,expectedLv:(await sync()).lv});
 await ok('ledger/transfer',{from:0,to:1,date,amt:2500,operationId:'transfer-origin-001'});
 const pair=rows("SELECT * FROM lentries WHERE transfer_id IS NOT NULL");
 const lv=(await sync()).lv;
@@ -46,6 +51,9 @@ const edit=(x,amt)=>({id:x.id,dir:x.dir,transfer_id:x.transfer_id,amt,acc:x.acc,
 await race('ledger/revise',edit(pair[0],6000),edit(pair[1],7000));
 assert.equal(one("SELECT count(DISTINCT amt) n FROM lentries WHERE transfer_id IS NOT NULL").n,1);
 await conflict('ledger/revise',edit(pair[1],7500));
+const pairImage=image();
+for(const leg of pair)await conflict('ledger/edit',{...leg,date,amt:300});
+assert.deepEqual(image(),pairImage);
 const original={dir:'g',amt:5050,note:'Move',d:date,kh:'',due:''};
 await ok('entry',{...original,phone:b,date,lacc:1,operationId:'move-original-001'});
 const id=one('SELECT max(id) n FROM entries').n;
@@ -76,7 +84,7 @@ assert.equal(one('SELECT count(*) n FROM entries').n,3);
 assert.equal(one('SELECT b FROM entries WHERE amt=5050').b,c);
 assert.deepEqual(rows('SELECT uid FROM lentries WHERE amt=5050 ORDER BY uid').map(x=>x.uid),[1,3]);
 assert.equal(one('SELECT id FROM lentries WHERE uid=1 AND amt=5050').id,before[1].find(x=>x.uid===1&&x.amt===5050).id);
-await ok('entry',{...original,phone:'9000000003',date,operationId:'move-without-peer1'});
+await ok('entry',{...original,phone:'9000000003',date,lacc:0,operationId:'move-without-peer1'});
 const direct={...request,id:one('SELECT max(id) n FROM entries').n,operationId:'direct-transfer-001'};
 await ok('entry/move',direct);
 assert((await ok('entry/move',direct)).replayed);
@@ -138,3 +146,29 @@ assert.equal((await last(winner)).status,200);
 assert.equal(capacity(),20000);
 assert.equal(one("SELECT count(*) n FROM receipts WHERE uid=3 AND op LIKE 'capacity-fixture-%'").n,1);
 console.log('Capacity race and committed replay passed');
+
+// Exact .83 account-less /entry bodies from Ledger Copy and from the
+// destination step of a party move. Fresh operation IDs must not help.
+const savedBooks=image();
+const oldCopy={phone:c,name:'C',dir:'g',date,amt:5050,note:'Move',due:''};
+await Promise.all([oldCopy,{...oldCopy,kh:''}].map(async(body,i)=>{
+ await conflict('entry',body);
+ await conflict('entry',{...body,operationId:'legacy-intent-000'+i});
+}));
+const historical={...oldCopy,kh:'',operationId:'legacy-already-saved-01'};
+db.prepare('INSERT INTO receipts(uid,op,digest) VALUES(1,?,?)')
+ .run(historical.operationId,createHash('sha256').update('/entry '+JSON.stringify(historical)).digest('hex'));
+await conflict('entry',historical);
+assert.deepEqual(image(),savedBooks);
+const linked={...oldCopy,lacc:0,operationId:'ordinary-save-00001'};
+await ok('entry',linked);
+assert((await ok('entry',linked)).replayed);
+const src=one('SELECT max(id) n FROM entries').n;
+const partyCopy={...oldCopy,phone:b,kh:'',sourceId:src,operationId:'party-retry-00001'};
+await conflict('entry/party-copy',{...partyCopy,amt:999});
+await conflict('entry/party-copy',{...partyCopy,phone:'9000000003'},2);
+await Promise.all([ok('entry/party-copy',partyCopy),ok('entry/party-copy',partyCopy)]);
+assert.equal(one('SELECT max(id) n FROM entries').n,src+1);
+assert((await ok('entry/party-copy',partyCopy)).replayed);
+assert((await sync()).ledger.rows.length);
+console.log('Legacy copy, move, pair and ordinary edit gates, reads and intentional party copy passed');

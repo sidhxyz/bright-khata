@@ -1153,11 +1153,16 @@ const t=(req.headers.get('authorization')||'').slice(7),u=await authTok(q,t);
 if(!u&&t&&p==='/logout')await q.prepare("DELETE FROM push_subs WHERE EXISTS(SELECT 1 FROM meta WHERE k='ps:'||push_subs.id AND v=?)").bind(await th(t)).run();
 if(!u)return er('Please sign in again.',401);
 if(u.dis)return er('This account is disabled. Contact the admin.',401);
-if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/revise','/ledger/transfer','/entry','/entry/copy','/entry/edit'].includes(p)){
+if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/revise','/ledger/transfer','/entry','/entry/copy','/entry/party-copy','/entry/edit'].includes(p)){
  for(const v of [b.date,b.due])if(v!=null&&v!==''&&!calendarDate(v))return er('Enter a valid calendar date.');
 }
+// Normal .83 entries explicitly select lacc (including zero for Cash).
+// An account-less legacy create could be either half of an unsafe copy/move.
+// Never guess from amounts or notes. Reject before receipt replay so an old move cannot continue to deletion.
+if(p==='/entry'&&(b.lacc===undefined||b.sourceId!==undefined))
+ return er('Update the app and reopen the source entry before copying or moving.',409);
 const copying=p==='/entry/khata'&&b.mode!=='move';
-const op=copying||['/entry','/entry/move','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
+const op=copying||['/entry','/entry/move','/entry/party-copy','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
 if(copying&&!op)return er('Refresh the app before copying this entry.',409);
 if(op!==undefined&&(typeof op!=='string'||!(/^[a-zA-Z0-9_-]{16,64}$/).test(op)))return er('Invalid save identifier.');
 const digest=op?await th(p+' '+raw):null;
@@ -1371,6 +1376,13 @@ if(p==='/ledger/add'||p==='/ledger/edit'||p==='/ledger/revise'){
  const versioned=p==='/ledger/revise'||b.expectedLv!==undefined;
  if(versioned&&(!Number.isSafeInteger(b.expectedLv)||b.expectedLv<0))
   return er('Refresh your ledger and reopen the entry.',409);
+ // .83 classification forms already supply a row snapshot. The SQL below
+ // compares it inside the write. This exception never applies to a pair.
+ const prev=b.original;
+ const guardedTag=expense&&!b.transfer_id&&typeof prev?.expense==='string'&&prev.expense.length>0
+   &&Number.isSafeInteger(prev.amt)&&Number.isSafeInteger(prev.acc)&&calendarDate(prev.d);
+ if(p==='/ledger/edit'&&!versioned&&!guardedTag)
+  return er('Update the app, refresh your ledger and reopen the entry before editing.',409);
  const expectedLv=versioned?b.expectedLv:null;
  if(b.expense!==undefined&&(!expense||expense.length>32||!['i','o'].includes(b.dir)||b.cat||b.transfer_id||(!op&&p==='/ledger/add')))return er('Invalid expense or missing save identifier.');
  const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
@@ -1594,8 +1606,10 @@ if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many r
  await q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET n=excluded.n').bind(u.id,ph,String(b.name||'').trim().slice(0,40)).run();
  const r=await q.prepare('SELECT id FROM parties WHERE uid=? AND ph=?').bind(u.id,ph).first();await lg(q,'user','party_add',u.ph,ph);await bump(env,'id=?',u.id);return J({id:r.id})}
 
-const ledgerCopy=p==='/entry/copy';
-if(p==='/entry'||ledgerCopy){const ph=ph10(b.phone),amt=paise(b.amt),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
+const ledgerCopy=p==='/entry/copy',partyCopy=p==='/entry/party-copy';
+if(partyCopy&&(!op||!Number.isSafeInteger(b.sourceId)||b.sourceId<1||b.lacc!==undefined||!['g','r'].includes(b.dir)))
+ return er('Refresh and reopen the original Khata entry.',409);
+if(p==='/entry'||ledgerCopy||partyCopy){const ph=ph10(b.phone),amt=paise(b.amt),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;if(ph.length!==10||ph===u.ph)return er('Invalid party.');if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date(Date.now()+19800000).toISOString().slice(0,10);
  if(due&&due<d)return er('Due date cannot be before the entry date.');
  const lacc=b.lacc===undefined?-1:b.lacc;
@@ -1613,6 +1627,17 @@ if(p==='/entry'||ledgerCopy){const ph=ph10(b.phone),amt=paise(b.amt),due=/^\d{4}
  // trip 2: party + khata entry + my Ledger row + refresh signal, saved together or not at all
  const st=[q.prepare('INSERT INTO parties(uid,ph,n) VALUES(?,?,?) ON CONFLICT(uid,ph) DO NOTHING').bind(u.id,ph,String(b.name||'').slice(0,40)||null),
   q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,ph,amt,b.dir==='r'?'r':'g',String(b.note||'').slice(0,60),d,String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30)||null,due2||null)];
+ // Intentional party copies are repeatable with a fresh operation ID.
+ // Compare the source in the insert itself. NULL aborts the whole receipt
+ // batch on a stale, unrelated or unavailable source.
+ if(partyCopy)st[1]=q.prepare(`INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due)
+  VALUES(CASE WHEN EXISTS(SELECT 1 FROM entries e WHERE e.id=?8
+   AND ?1 IN(e.a,e.b) AND ?2 NOT IN(e.a,e.b)
+   AND e.amt=?3 AND e.d=?6 AND COALESCE(e.note,'')=?5
+   AND COALESCE(e.kh,'')=?7 AND COALESCE(e.due,'')=?9
+   AND CASE WHEN e.a=?1 THEN e.dir=?4 ELSE e.dir<>?4 END
+  ) THEN ?1 END,?2,?3,?4,?5,?6,'a',NULLIF(?7,''),NULLIF(?9,''))`)
+  .bind(u.ph,ph,amt,b.dir,String(b.note||''),d,String(b.kh||''),b.sourceId,due||'');
  if(lacc>=0)st.push(q.prepare('INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid) VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7) THEN ?7 END,NULL,last_insert_rowid())').bind(u.id,b.dir==='r'?'i':'o',amt,'',String(b.lnote||b.note||'').trim().slice(0,60),d,lacc));
  st.push(q.prepare("INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,eid,pend) SELECT y.id,?1,?2,'',?3,?4,COALESCE((SELECT id FROM laccts WHERE uid=y.id AND isdef=1),0),NULL,(SELECT MAX(id) FROM entries WHERE a=?5 AND b=?6),CASE WHEN EXISTS(SELECT 1 FROM laccts WHERE uid=y.id AND isdef=1) THEN 0 ELSE 1 END FROM users y WHERE y.ph=?6").bind(b.dir==='r'?'o':'i',amt,((u.name||u.ph)+(String(b.note||'').trim()?' · '+String(b.note||'').trim():'')).slice(0,60),d,u.ph,ph));   // the other person's Ledger gets its own linked row, silently: their default account, or 'waiting for an account' (pend=1) if they have none
 
@@ -1637,6 +1662,8 @@ if(p==='/entry'||ledgerCopy){const ph=ph10(b.phone),amt=paise(b.amt),due=/^\d{4}
   }else R2=await createOnce(q,u.id,op,digest,st)
  }
  catch(error){
+  if(partyCopy&&/NOT NULL constraint failed: entries.a/i.test(String(error)))
+   return er('Source changed. Refresh and reopen the original entry.',409);
   if(ledgerCopy&&/constraint failed: receipts/i.test(String(error)))
    return er('Already copied or source unavailable. Refresh and check Khata.',409);
   if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('Account unavailable. Refresh and select an account again.',409);

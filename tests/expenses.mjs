@@ -46,7 +46,7 @@ const original=(await sync()).ledger.rows.find(e=>e.id===id);
 await post('ledger/edit',{...chai,id,amt:750,expense:'Tea',original});
 await post('ledger/edit',{...chai,id,amt:900,original},false);
 await check(750,750);
-await post('ledger/edit',{...chai,id,expense:undefined,amt:600});
+await post('ledger/edit',{expectedLv:(await sync()).lv,...chai,id,expense:undefined,amt:600});
 await check(600,600);
 await post('ledger/del',{id});
 await check(0,0);
@@ -62,7 +62,7 @@ for(const acc of [0,2]){
  await post('ledger/add',{...chai,acc,operationId:'expense-account-'+acc});
  const row=(await sync()).ledger.rows.at(-1);
  assert.deepEqual([row.acc,row.dir,row.amt,row.expense],[acc,'o',500,'Food']);
- await post('ledger/edit',{id:row.id,acc,dir:'i',amt:500,date:chai.date});
+ await post('ledger/edit',{expectedLv:(await sync()).lv,id:row.id,acc,dir:'i',amt:500,date:chai.date});
  assert.equal((await sync()).ledger.rows.at(-1).expense,null);
  await post('ledger/expense',{id:row.id,expense:'Food'},false);
 }
@@ -114,7 +114,7 @@ await post('ledger/expense',link,false);
 const update=await post('sync',{rev:cursor.rev,lv:cursor.lv});
 assert.equal(update.ledger.rows.at(-1).expense,'Salary');
 await verifyIncome(310000,310000);
-await post('ledger/edit',{...edit,original:undefined,expense:undefined,amt:315000});
+await post('ledger/edit',{expectedLv:(await sync()).lv,...edit,original:undefined,expense:undefined,amt:315000});
 await verifyIncome(315000,315000);
 await post('ledger/del',{id:pay.id});
 await post('ledger/add',salary);
@@ -215,3 +215,36 @@ await post('ledger/expense',untag(a));
 await onlyOne(a,b);
 console.log('Manual card classification, confirmations, transfer pairing and removal passed');
 Date.now=realNow;
+
+// Independent test-only view. Principal is supplied by the synthetic loan
+// schedule, never guessed from a label, memo or the direction of money.
+function economicSavings(postings,principal=new Map()){
+ let net=0;
+ for(const row of postings){
+  if(row.pend||!row.expense||row.transfer_id)continue;
+  const capital=principal.get(row.id)??0;
+  assert(Number.isSafeInteger(capital)&&capital>=0&&capital<=row.amt);
+  net+=(row.dir==='i'?1:-1)*(row.amt-capital);
+ }
+ return net;
+}
+for(const [fromAccount,toAccount,manual] of [[1,2,12345],[2,1,-12345]]){
+ await post('ledger/transfer',{from:fromAccount,to:toAccount,date,amt:12345});
+ const both=(await sync()).ledger.rows.slice(-2);
+ assert(both[0].transfer_id&&both[0].transfer_id===both[1].transfer_id);
+ const leg=both.find(r=>r.acc===2);
+ await post('ledger/expense',tag(leg));
+ const tagged=(await sync()).ledger.rows.filter(r=>r.transfer_id===leg.transfer_id);
+ assert.equal(tagged.length,2);
+ assert.equal(tagged.reduce((n,r)=>n+(r.expense?(r.dir==='i'?r.amt:-r.amt):0),0),manual);
+ assert.equal(economicSavings(tagged),0);
+}
+const principalCase=[
+ {id:1,amt:50000,dir:'i',expense:'Salary'},
+ {id:2,amt:10200,dir:'o',expense:'Payment'},
+ {id:3,amt:7000,dir:'i',expense:'Principal returned'},
+ {id:4,amt:1000,dir:'o',expense:'Food'}
+];
+assert.equal(economicSavings(principalCase,new Map([[2,10000],[3,7000]])),48800);
+assert.throws(()=>economicSavings(principalCase,new Map([[2,10201]])));
+console.log('Manual transfer tags preserved, matched flows and principal excluded only in reference');
