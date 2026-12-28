@@ -1076,7 +1076,7 @@ function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g
 const owes=a=>a&&a.id!==0&&(a.kind==='c'||a.kind==='l'),oweAmt=(ob,bal)=>ob>0?Math.max(0,ob-bal):Math.max(0,-bal),ddAll=()=>[{id:0,kind:'o',name:'Cash'}].concat(LG().accts),accSub=a=>a.id===0?'Cash and other':tyl(a)+(a.isdef?' · Default':''),
 resAcc=S=>{if(S.acc<0&&S.an){const a=LG().accts.find(x=>x.name===S.an);if(a)S.acc=a.id}},
 ddItem=(a,B,sel)=>'<button type="button" role="option" aria-selected="'+(sel?'true':'false')+'" class="ddo'+(sel?' on':'')+'" data-k="lddo" data-v="'+a.id+'">'+accTile(a.kind)+'<span class="dgt"><b>'+esc(a.name)+'</b><small>'+esc(accSub(a))+'</small></span><span class="dbl"><b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+sfmt(B[a.id]||0)+'</b></span></button>',
-lDd=()=>{const S=V.sh,L=ddAll().filter(a=>S.entryDir!=='i'||incomeAccount(a.id)),B=accBals();resAcc(S);const cur=L.find(a=>a.id===S.acc)||L[0];S.acc=cur.id;
+lDd=()=>{const S=V.sh,L=ddAll().filter(a=>S.entryDir!=='i'||incomeAccount(a.id,S.original)),B=accBals();resAcc(S);const cur=L.find(a=>a.id===S.acc)||L[0];S.acc=cur.id;
  return '<div class="dd" id="ldd"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false">'+accTile(cur.kind)+'<span class="dgt"><b>'+esc(cur.name)+'</b><small>'+esc(accSub(cur))+' · Bal '+sfmt(B[cur.id]||0)+'</small></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+L.map(a=>ddItem(a,B,a.id===cur.id)).join('')+'</div></div>'},
 drOpen=()=>{const r=V.dr;V.dr=null;if(!r){shut();return}render();const e=r.id?LG().rows.find(x=>x.id===r.id):null;lSheet(r.dir==='g'?'o':'i',e,r)},
 accDone=()=>{if(V.dr)drOpen();else if(V.pa){const p=V.pa;V.pa=null;V.sh={t:'pa',pid:p.pid,acc:-1,an:p.an||'',all:p.all};paSheet()}else if(V.fo){V.fo=0;optSheet()}else shut()};
@@ -1147,22 +1147,32 @@ function olderTransfer(e){
   x.dir!==e.dir&&x.amt===e.amt&&x.d===e.d&&(x.acc||0)!==(e.acc||0));
  const describe=x=>'#'+x.id+' · '+(x.dir==='o'?'From ':'To ')+(names[x.acc||0]||'Cash')+
   ' · '+fmt(x.amt)+' · '+dt(x.d)+(x.note?' · '+x.note:'');
- V.sh={t:'legacy',id:e.id};
+ V.sh={t:'legacy',id:e.id,dir:e.dir==='i'?'r':'g'};
  const options=matches.map(x=>'<option value="'+x.id+'">'+esc(describe(x))+'</option>').join('');
  sheet(hd('Review older transfer')+'<p>'+esc(describe(e))+'</p>'+
   (matches.length?'<label for="pairChoice">Matching record</label><select id="pairChoice"><option value="">Select the other side</option>'+options+'</select>'+
    '<p class="note">Check both records. Linking keeps the amounts unchanged and pairs future edits and deletions.</p>'+
    '<button class="pri w" data-k="pairReview">Review and link</button>':
    '<p class="note">No matching opposite entry on this date. Both records are required before editing or deleting a transfer.</p>')+
-  '<div id="se" role="alert" class="err"></div><button class="w" data-k="legacyCopy">Copy to Khata</button>');
+  '<div id="se" role="alert" class="err"></div>'+
+  (expenseEligible(e)?'<div class="am2 expActions">'+amRow('legacyCopy',AMI.xc,'Copy to Khata',e.id,0,1)+expenseAction(e)+'</div>':
+   '<button class="w" data-k="legacyCopy">Copy to Khata</button>'));
 }
-const incomeAccount=id=>!id||LG().accts.some(a=>a.id===id&&a.kind==='b');
-const expenseEligible=e=>e&&!e.pend&&!e.transfer_id&&e.cat!=='Transfer'&&
- (e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&incomeAccount(e.acc)));
+const cardRow=e=>!!e&&LG().accts.some(a=>a.id===e.acc&&a.kind==='c');
+const transferRow=e=>!!(e&&(e.transfer_id||e.cat==='Transfer'));
+const otherClassified=e=>e.transfer_id&&LG().rows.some(x=>x.id!==e.id&&x.transfer_id===e.transfer_id&&x.expense);
+const incomeAccount=(id,original)=>!id||LG().accts.some(a=>a.id===id&&
+ (a.kind==='b'||(a.kind==='c'&&original?.acc===id&&original.dir==='i'&&!!original.expense)));
+function expenseEligible(e){
+ if(!e||e.pend)return false;
+ if(e.expense||cardRow(e))return true;
+ if(transferRow(e))return false;
+ return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&incomeAccount(e.acc));
+}
 function expenseOptions(value,dir){
  const categories=new Set();
  if(dir!=='i')for(const c of ['Food','Travel','Shopping','Bills','Medical','Education','Fuel','Entertainment','Others'])categories.add(c);
- if(dir!=='o')for(const c of ['Salary','Business','Commission','Cashback','Interest','Gift','Others'])categories.add(c);
+ if(dir!=='o')for(const c of ['Salary','Business','Commission','Cashback','Rewards','Interest','Gift','Others'])categories.add(c);
  for(const row of LG().rows)if(row.expense&&(!dir||dir===row.dir))categories.add(row.expense);
  return [...categories].map(c=>'<option'+(value===c?' selected':'')+'>'+esc(c)+'</option>').join('');
 }
@@ -1247,20 +1257,22 @@ const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2
 function deleteLedgerButton(label){
  return '<button class="w expDelete" data-k="ldl">'+AMI.del+label+'</button>';
 }
+const expenseAction=e=>amRow(e.expense?'expEdit':'expCopy',expenseWallet,e.expense?'Added to Expenses ✓':'Copy to Expenses',e.id,0,1);
 function expenseSheet(e,copy=false){
  if(e&&!expenseEligible(e))return;
  const ac=LG().accts,acc=e?e.acc||0:ac.find(a=>a.isdef)?.id??V.la??0;
  const dir=e?.dir||'o',income=dir==='i';
  V.sh={t:'expense',entryDir:dir,id:e?.id||0,acc,original:e,copy};
- const locked=copy?' disabled':'';
+ // Transfer amounts must always be edited as a pair in Ledger.
+ const locked=copy||transferRow(e)||(cardRow(e)&&(e.cat||e.eid))?' disabled':'';
  sheet(hd(copy?'Copy to Expenses':e?(income?'Edit income':'Edit expense'):'Add entry')+`<div class="lf">
  ${e?'':'<div class="seg sp"><button class="g on bad" data-k="expKind" data-v="o" aria-pressed="true">Expense</button><button class="r ok" data-k="expKind" data-v="i" aria-pressed="false">Income</button></div>'}
  <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="${e?e.amt/100:''}"${locked}>
- <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense,dir)}<option value="">Custom category…</option></select>
+ <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense||(copy&&income&&cardRow(e)?'Others':null),dir)}<option value="">Custom category…</option></select>
  <input hidden id="expCustom" aria-label="Custom category" maxlength="32" placeholder="Category name">
  <label for="en">Note (optional)</label><input id="en" maxlength="60" value="${esc(e?.note||'')}"${locked}>
  <label for="ed">Date</label><input id="ed" lang="en-IN" type="date" value="${esc(e?.d||expToday())}"${locked}>
- <label id="expAccount">${income?'Credit to':'Withdraw from'}</label>${copy?'<b>'+esc(accMap()[acc]||'Cash')+'</b><div class="note">Already recorded. Balances stay unchanged.</div>':lDd()+'<div id="expBalance" class="note" aria-live="polite"></div>'}
+ <label id="expAccount">${income?'Credit to':'Withdraw from'}</label>${locked?'<b>'+esc(accMap()[acc]||'Cash')+'</b><div class="note">Already recorded. Balances stay unchanged.</div>':lDd()+'<div id="expBalance" class="note" aria-live="polite"></div>'}
  </div><div id="se" class="err" role="alert"></div>`+
  (e&&!copy?`<div class="expEditActions"><button class="pri" data-k="expSave">Save</button>
  <button class="ghost" data-k="expRemove">${ic('<path d="M9 15l6-6M8 8l-4 4a5 5 0 0 0 7 7l2-2m3-1 4-4a5 5 0 0 0-7-7l-2 2M3 3l18 18"/>')}Remove</button></div>
@@ -1272,7 +1284,7 @@ function expensePreview(){
  const el=$('#expBalance');if(!el)return;
  const {acc,original:e}=V.sh,a=ddAll().find(x=>x.id===acc);
  const income=V.sh.entryDir==='i',kind=income?'income':'expense';
- if(income&&!incomeAccount(acc)){el.textContent='Choose cash or a bank account.';return}
+ if(income&&!incomeAccount(acc,e)){el.textContent='Choose cash or a bank account.';return}
  const delta=(readAmount($('#ea').value)||0)-(e&&(e.acc||0)===acc?e.amt:0);
  const after=accBals()[acc]+(income?delta:-delta);
  const value=document.createElement('b');
@@ -1296,8 +1308,8 @@ document.addEventListener('input',({target:t})=>{
   const input=$('#expSearch');input.focus({preventScroll:true});input.setSelectionRange(start,end);
  }else if(key==='from'||key==='to')$('#expMonth').value='';
 });
-function classifyExpense(e,expense){
- opt('/ledger/expense',{id:e.id,dir:e.dir,previous:e.expense||null,expense},l=>{
+function classifyExpense(e,expense,confirmed=false){
+ opt('/ledger/expense',{id:e.id,dir:e.dir,previous:e.expense||null,expense,confirmed},l=>{
   l.rows.find(x=>x.id===e.id).expense=expense;
  });
 }
@@ -1305,11 +1317,18 @@ function saveExpense(){
  const S=V.sh,e=S.original,expense=$('#expCat').value||$('#expCustom').value.trim();
  if(!expense)return msg('se','Enter a category.');
  if(S.entryDir==='i'&&!D.income)return msg('se','Refresh to connect to the updated Worker.');
- if(S.copy)return classifyExpense(e,expense);
+ if(S.copy&&cardRow(e)){
+  if(otherClassified(e))return msg('se','The other side is already in Expenses. Remove it first.');
+  // Repayments are not reliably marked. Ask for every manual card classification.
+  return cfm('Count as '+(e.dir==='i'?'Income':'Expense')+'?',
+   'Including a repayment or internal transfer may distort Income, Expenses and Savings reports. Only one side of a linked transfer can be counted. Balances stay unchanged.',
+   'Confirm',()=>{if(V.sh===S)classifyExpense(e,expense,true)},'quick');
+ }
+ if(S.copy||$('#ea').disabled)return classifyExpense(e,expense);
  const amt=readAmount($('#ea').value),date=$('#ed').value,acc=S.acc,note=$('#en').value.trim();
  if(!(amt>0)||!date||acc<0||!ddAll().some(a=>a.id===acc))return msg('se','Check amount, date and account.');
  if(!D.expenses)return msg('se','Refresh to connect to the updated Worker.');
- if(S.entryDir==='i'&&!incomeAccount(acc))return msg('se','Choose cash or a bank account.');
+ if(S.entryDir==='i'&&!incomeAccount(acc,e))return msg('se','Choose cash or a bank account.');
  const body={id:S.id,dir:S.entryDir,expense,amt,acc,note,date,due:e?.due||''};
  if(e)body.original={expense:e.expense,amt:e.amt,acc:e.acc||0,d:e.d,note:e.note,due:e.due};
  opt(e?'/ledger/edit':'/ledger/add',body,l=>{
@@ -1319,7 +1338,7 @@ function saveExpense(){
  });
 }
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
- sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?amRow(e.expense?'expEdit':'expCopy',expenseWallet,e.expense?'Added to Expenses ✓':'Copy to Expenses',e.id,0,1):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
+ sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?expenseAction(e):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
 function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!==(LG().rows.find(e=>e.id===V.sh.id)?.dir==='i'?'r':'g');document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
@@ -1762,7 +1781,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   opt(id?'/ledger/edit':'/ledger/add',bd,l=>{const row={id:id||Date.now(),dir:bd.dir,amt:a,cat:bd.cat,acc:bd.acc,note:bd.note,d:bd.date,due:bd.due};if(id){const i=l.rows.findIndex(x=>x.id===id);if(bd.transfer_id){
     row.transfer_id=bd.transfer_id;row.cat='Transfer';
     for(const leg of l.rows)if(leg.transfer_id===bd.transfer_id){leg.amt=a;leg.d=bd.date}
-   }if(i>=0)l.rows[i]={...row,expense:row.dir===l.rows[i].dir&&(row.dir==='o'||incomeAccount(row.acc))?l.rows[i].expense:null}}else l.rows.push(row)})},
+   }if(i>=0)l.rows[i]={...row,expense:row.dir===l.rows[i].dir&&(row.dir==='o'||incomeAccount(row.acc,l.rows[i]))?l.rows[i].expense:null}}else l.rows.push(row)})},
  ldl(){const id=V.sh.id,e=LG().rows.find(x=>x.id===id);
   if(e&&e.transfer_id)return cfm('Delete this transfer?','Both sides of this transfer will be removed.','Delete',()=>opt('/ledger/del',{id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
@@ -1845,7 +1864,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.81';
+const BUILD='1.1.1.83';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}

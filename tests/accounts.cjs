@@ -224,6 +224,77 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(await p.isVisible('#ov [data-k="ldl"]'));
   assert.deepEqual(errors,[]);
   }
+  {
+   await p.evaluate(()=>{
+    shut();V.tab='l';V.f={k:'all'};V.expFilters={};V.lq='';V.lt='all';D.income=D.expenses=true;calls=[];
+    D.ledger={open:0,set:1,accts:[{id:2,name:'HDFC Credit Card',kind:'c',ob:-100000}],rows:[
+     {id:91,dir:'i',amt:101,acc:2,cat:'',note:'Cashback',d:'2026-12-28'}]};
+    render();
+   });
+   const clickCard=k=>p.click('#ov [data-k="'+k+'"]');
+   const financialState=()=>p.evaluate(()=>[LG().rows.length,accBals(),lbal(),oweAmt(-100000,accBals()[2]),sumView()]);
+   const original=await financialState();
+   assert.equal(original[3],99899);
+   await p.click('[data-k="leo"][data-id="91"]');
+   const buttons=await p.locator('#ov .expActions [data-k]').evaluateAll(nodes=>nodes.map(n=>[n.dataset.k,n.offsetTop,!!n.querySelector('svg')]));
+   assert.deepEqual(buttons.map(b=>b[0]),['lcp','expCopy']);
+   assert(buttons.every(b=>b[1]===buttons[0][1]&&b[2]));
+   await clickCard('expCopy');
+   await p.selectOption('#expCat',{label:'Cashback'});
+   assert.deepEqual(await p.evaluate(()=>['ea','en','ed','expCat'].map(id=>document.getElementById(id).value)),['1.01','Cashback','2026-12-28','Cashback']);
+   assert((await p.innerText('#ov')).includes('HDFC Credit Card'));
+   await clickCard('expSave');
+   assert((await p.innerText('.cfo')).includes('Income, Expenses and Savings'));
+   await p.click('.cfo [data-c="0"]');
+   assert.equal(await p.evaluate(()=>calls.length),0);
+   await clickCard('expSave');
+   await p.click('.cfo [data-c="1"]');
+   assert.equal(await p.evaluate(()=>calls[0][1].confirmed),true);
+   assert.deepEqual(await financialState(),original);
+   await p.click('[data-k="leo"][data-id="91"]');
+   assert.equal(await p.locator('#ov [data-k="expCopy"]').count(),0);
+   assert((await p.innerText('#ov')).includes('Added to Expenses'));
+   await p.evaluate(()=>{shut();V.tab='x';render()});
+   assert.equal(await p.innerText('.sum .okb b'),'₹1.01');
+   await p.click('[data-k="expEdit"][data-id="91"]');
+   assert((await p.innerText('#ldd')).includes('HDFC Credit Card'));
+   await clickCard('expRemove');
+   assert.deepEqual(await financialState(),original);
+   assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.expense])),[['/ledger/expense','Cashback'],['/ledger/expense',null]]);
+   assert.deepEqual(await p.evaluate(()=>['Rewards','Credit card payment','Cashback reversal','Loan repayment'].map(note=>expenseEligible({...LG().rows[0],note}))),[true,true,true,true]);
+   for(const dir of ['i','o']){
+    await p.evaluate(dir=>{
+     V.tab='l';calls=[];V.expFilters={};
+     const row=LG().rows[0];
+     Object.assign(row,{dir,cat:'Transfer',transfer_id:'pair',note:'Card repayment',expense:null});
+     D.ledger.rows[1]={...row,id:92,dir:dir==='i'?'o':'i',acc:3};
+     LG().accts[1]={id:3,name:'Second card',kind:'c',ob:-20000};
+     render();
+    },dir);
+    const initial=await financialState();
+    await p.click('[data-k="leo"][data-id="91"]');
+    await clickCard('expCopy');await clickCard('expSave');
+    assert((await p.innerText('.cfo')).includes('internal transfer'));
+    await p.click('.cfo [data-c="1"]');
+    await p.click('[data-k="leo"][data-id="92"]');
+    await clickCard('expCopy');await clickCard('expSave');
+    assert((await p.innerText('#se')).includes('other side'));
+    await p.evaluate(()=>{shut();V.tab='x';render()});
+    assert.equal(await p.locator('[data-k="expEdit"]').count(),1);
+    assert.equal(await p.innerText(dir==='i'?'.sum .okb b':'.sum .badb b'),'₹1.01');
+    await p.click('[data-k="expEdit"]');
+    await p.selectOption('#expCat',{label:'Others'});
+    await clickCard('expSave');
+    await p.click('[data-k="expEdit"]');
+    await clickCard('expRemove');
+    assert.deepEqual(await financialState(),initial);
+    assert.deepEqual(await p.evaluate(()=>calls.map(x=>x[0])),Array(3).fill('/ledger/expense'));
+    await p.evaluate(()=>{const e=LG().rows[0];e.transfer_id=null;olderTransfer(e)});
+    assert(await p.isVisible('#ov [data-k="legacyCopy"]'));
+    await clickCard('expCopy');assert(await p.isVisible('#expCat'));
+    await p.evaluate(()=>shut());
+   }
+  }
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
