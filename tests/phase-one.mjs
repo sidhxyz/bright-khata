@@ -48,7 +48,7 @@ const load=async id=>(await import('data:text/javascript;base64,'+Buffer.from(sr
 try{
  const worker=await load(1);
  await worker.scheduled({},env,{});
- assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'30');
+ assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'31');
  db.exec("INSERT INTO users(ph,name) VALUES('9000000000','Sample')");
  const now=Date.now();
  prepare('INSERT INTO sess(h,uid,at,seen) VALUES(?,1,?,?)').bind(createHash('sha256').update('fixture').digest('hex'),now,now).run();
@@ -191,3 +191,5 @@ try{
  assert.equal(prepare("SELECT v FROM meta WHERE k='mig'").first().v,'28');
  console.log('Financial and session regression tests passed');
 }catch(e){console.error(e.message);process.exitCode=1}
+
+await import('./expenses.mjs');

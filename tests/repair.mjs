@@ -51,6 +51,11 @@ try{
  INSERT INTO entries(a,b,amt,dir,d,st,kh) VALUES('9000000000','9000000002',101,'g','2024-02-29','a','Older');
  INSERT INTO lentries(uid,dir,amt,d,eid) VALUES(1,'o',101,'2024-02-29',1);`);
  const before=snapshot();
+ if(prepare("SELECT v FROM meta WHERE k='mig'").first().v==='30'){
+  // Version 31 invalidates both sync cursors and adds one nullable column.
+  for(const user of before[0]){user.rev++;user.lv++}
+  for(const row of before[3])row.expense=null;
+ }
  await worker.scheduled({},env,{});
  assert.deepEqual(snapshot(),before);
  console.log('Historical rows unchanged',baseline?'from baseline':'on repeat initialization');
