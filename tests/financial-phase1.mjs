@@ -82,3 +82,59 @@ await ok('entry/move',direct);
 assert((await ok('entry/move',direct)).replayed);
 assert.equal(one('SELECT count(*) n FROM entries').n,4);
 console.log('Owner copy, revision conflicts, legacy edit, move consent, abort, replay and direct move passed');
+
+// Legacy clients may still ask to move all postings to Cash on delete.
+const originalBooks=image();
+await conflict('ledger/acc',{act:'del',id:1});
+assert.deepEqual(image(),originalBooks);
+await conflict('ledger/acc',{act:'del',id:2});
+for(const opening of [500000,-500000,0]){
+ const account=Number(db.prepare("INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Close','b',?)").run(opening).lastInsertRowid);
+ const state=image();
+ if(opening){
+  await conflict('ledger/acc',{act:'del',id:account});
+  assert.deepEqual(image(),state);
+ }else{
+  // Account still referenced by a restorable archive even without live rows.
+  const archive=db.prepare("INSERT INTO khbin(a,b,k,at,n,ent) VALUES(?,?,'Personal',?,1,?)")
+    .run(a,b,Date.now(),JSON.stringify({v:3,lentries:[{uid:1,acc:account}]})).lastInsertRowid;
+  await conflict('ledger/acc',{act:'del',id:account});
+  assert.deepEqual(image(),state);
+  db.prepare('UPDATE khbin SET at=0 WHERE id=?').run(archive);
+  await ok('ledger/acc',{act:'del',id:account});
+  db.prepare("INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Used','b',0)").run();
+  const acc=one('SELECT max(id) id FROM laccts').id;
+  await ok('ledger/add',{...credit,acc,operationId:'history-original-001'});
+  const used=image();
+  await conflict('ledger/acc',{act:'del',id:acc});
+  assert.deepEqual(image(),used);
+ }
+}
+console.log('Deletion preserves signed openings and posting links, including legacy calls');
+// Race for the final space in an independent user's Ledger.
+const capacity=()=>one('SELECT count(*) n FROM lentries WHERE uid=3').n;
+db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${19999-capacity()})
+ INSERT INTO lentries(uid,dir,amt,d) SELECT 3,'i',1,'2026-01-01' FROM n`);
+assert.equal(capacity(),19999);
+const last=i=>call('ledger/add',{...credit,acc:0,operationId:'capacity-fixture-000'+i},3);
+// Hold both write batches until both requests finish reading.
+const batch=env.DB.batch;
+let writes=0,release;
+const ready=new Promise(resolve=>{release=resolve});
+env.DB.batch=async statements=>{
+ if(statements.length===3){
+  if(++writes===2)release();
+  await ready;
+ }
+ return batch(statements);
+};
+const lastTwo=await Promise.all([last(1),last(2)]);
+env.DB.batch=batch;
+assert.equal(writes,2);
+assert.equal(capacity(),20000);
+const winner=lastTwo.findIndex(x=>x.status===200)+1;
+assert(winner&&lastTwo.some(x=>x.status===400));
+assert.equal((await last(winner)).status,200);
+assert.equal(capacity(),20000);
+assert.equal(one("SELECT count(*) n FROM receipts WHERE uid=3 AND op LIKE 'capacity-fixture-%'").n,1);
+console.log('Capacity race and committed replay passed');

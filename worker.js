@@ -1383,12 +1383,17 @@ if(p==='/ledger/add'||p==='/ledger/edit'||p==='/ledger/revise'){
  const cardEdit=p!=='/ledger/add'&&dir==='i'&&account?.kind==='c';
  const debt=dir==='i'&&acc&&account.kind!=='b'&&!cardEdit;
  if(expense&&debt)return er('Choose cash or a bank account for income.');
- if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
+ if(p==='/ledger/add'){
+  // Check the existing direct-add cap at insert time, not in a separate
+  // read. The NOT NULL guard also rolls back the receipt on a full Ledger.
   // Check ownership again inside the receipt batch if another device removed the account.
   const insert=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,expense)
-   VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7 AND (?2='o' OR ?9 IS NULL OR kind='b')) THEN ?7 END,?8,?9)`);
+   VALUES(?1,?2,CASE WHEN NOT EXISTS(
+    SELECT 1 FROM lentries WHERE uid=?1 LIMIT 1 OFFSET 19999
+   ) THEN ?3 END,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7 AND (?2='o' OR ?9 IS NULL OR kind='b')) THEN ?7 END,?8,?9)`);
   try{return await createLedger(env,u.id,op,digest,[insert.bind(u.id,dir,amt,cat,note,d,acc,due,expense||null)])}
   catch(error){
+   if(/NOT NULL constraint failed: lentries.amt/.test(String(error)))return er('Your ledger is full.');
    if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh and try again.',409);
    throw error
   }
@@ -1437,15 +1442,20 @@ if(p==='/ledger/acc'){
  if(b.act==='del'){
   const id=Number(b.id);
   if(!Number.isSafeInteger(id)||id<=0)return er('Account not found.');
-  // Never collapse linked or legacy transfers into Cash. Both statements use the same
-  // predicate in a single transaction, so rejection leaves all ordinary rows untouched too.
-  const safe=`EXISTS(SELECT 1 FROM laccts WHERE id=?2 AND uid=?1)
-    AND NOT EXISTS(SELECT 1 FROM lentries WHERE uid=?1 AND acc=?2
-      AND (transfer_id IS NOT NULL OR cat='Transfer'))`;
-  const [,removed]=await q.batch([
-   q.prepare(`UPDATE lentries SET acc=0 WHERE uid=?1 AND acc=?2 AND ${safe}`).bind(u.id,id),
-   q.prepare(`DELETE FROM laccts WHERE uid=?1 AND id=?2 AND ${safe} RETURNING id`).bind(u.id,id)]);
-  if(!removed.results.length)return er('Account unavailable or contains transfer history. Accounts with transfers must be kept.',409);
+  // Guard in the delete itself so even stale clients cannot erase an opening
+  // or detach posted, pending, classified or paired rows from their account.
+  const removed=await q.prepare(`DELETE FROM laccts WHERE uid=?1 AND id=?2 AND ob=0
+    AND NOT EXISTS(SELECT 1 FROM lentries WHERE uid=?1 AND acc=?2)
+    AND NOT EXISTS(
+     SELECT 1 FROM khbin h
+     WHERE (h.a=?3 OR h.b=?3) AND h.at>=?4
+      AND NOT EXISTS(SELECT 1 FROM meta WHERE k='khrestored:'||h.id)
+      AND CASE WHEN json_valid(h.ent) THEN EXISTS(
+       SELECT 1 FROM json_each(h.ent,'$.lentries') j
+       WHERE json_extract(j.value,'$.uid')=?1 AND json_extract(j.value,'$.acc')=?2
+      ) ELSE 1 END)
+    RETURNING id`).bind(u.id,id,u.ph,Date.now()-KBIN).first();
+  if(!removed)return er('Account unavailable or has an opening balance or history. Keep it to preserve your records.',409);
   await bump(env,'id=?',u.id);return J({ok:1})}
  if(b.act==='default'||b.act==='undefault'){const id=Math.floor(+b.id),on=b.act==='default';
   if(on&&!(id>0&&await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(id,u.id).first()))return er('Account not found.');
