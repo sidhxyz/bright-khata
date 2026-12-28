@@ -124,3 +124,36 @@ for(const acc of [loan,2]){
  await post('ledger/expense',{...link,id:(await sync()).ledger.rows.at(-1).id},false);
 }
 console.log('Income lifecycle, duplicate prevention and sync passed');
+
+// Existing card credit: classification is metadata, never another posting.
+db.exec("UPDATE laccts SET name='HDFC Credit Card' WHERE id=2");
+async function recorded(note,acc=2,dir='i'){
+ await post('ledger/add',{dir,acc,note,amt:101,date:'2026-12-28'});
+ return (await sync()).ledger.rows.at(-1);
+}
+const cardCredit=await recorded('Cashback');
+const cashback={id:cardCredit.id,dir:'i',expense:'Cashback'};
+const financial=async()=>{
+ const {ledger,entries}=await sync();
+ return {entries,...ledger,rows:ledger.rows.map(({expense,...row})=>row)};
+};
+const initial=await financial();
+const beforeLink=await sync();
+await post('ledger/expense',cashback);
+await post('ledger/expense',cashback,false);
+assert.deepEqual(await financial(),initial);
+const incremental=await post('sync',{rev:beforeLink.rev,lv:beforeLink.lv});
+assert.equal(incremental.ledger.rows.at(-1).expense,'Cashback');
+await post('ledger/edit',{...cashback,note:'Cashback',amt:101,date:cardCredit.d,acc:2,original:incremental.ledger.rows.at(-1)});
+await post('ledger/expense',{...cashback,expense:null,previous:'Cashback'});
+assert.deepEqual(await financial(),initial);
+for(const [note,acc,dir] of [['Card bill payment',2,'i'],['Loan repayment',1,'o'],['Credit card payment',0,'o'],['Cashback reversal',2,'i'],['Rewards',loan,'i'],['Refund',2,'i']]){
+ const row=await recorded(note,acc,dir);
+ await post('ledger/expense',{...cashback,dir,id:row.id,note:'Cashback'},false);
+}
+for(const [note,acc,dir] of [['Reward points',2,'i'],['Lunch',2,'o'],['Cashback',0,'i'],['Gift',1,'i'],['Food',0,'o'],['Taxi',1,'o']]){
+ const row=await recorded(note,acc,dir),snapshot=await financial();
+ await post('ledger/expense',{id:row.id,dir,expense:note});
+ assert.deepEqual(await financial(),snapshot);
+}
+console.log('HDFC cashback, reward eligibility and unchanged financial rows passed');

@@ -224,6 +224,38 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(await p.isVisible('#ov [data-k="ldl"]'));
   assert.deepEqual(errors,[]);
   }
+  {
+   await p.evaluate(()=>{
+    shut();V.tab='l';V.f={k:'all'};V.expFilters={};V.lq='';V.lt='all';D.income=D.expenses=true;calls=[];
+    D.ledger={open:0,set:1,accts:[{id:2,name:'HDFC Credit Card',kind:'c',ob:-100000}],rows:[
+     {id:91,dir:'i',amt:101,acc:2,cat:'',note:'Cashback',d:'2026-12-28'}]};
+    render();
+   });
+   const clickCard=k=>p.click('#ov [data-k="'+k+'"]');
+   const financialState=()=>p.evaluate(()=>[LG().rows.length,accBals(),lbal(),oweAmt(-100000,accBals()[2]),sumView()]);
+   const original=await financialState();
+   assert.equal(original[3],99899);
+   await p.click('[data-k="leo"][data-id="91"]');
+   const buttons=await p.locator('#ov .expActions [data-k]').evaluateAll(nodes=>nodes.map(n=>[n.dataset.k,n.offsetTop,!!n.querySelector('svg')]));
+   assert.deepEqual(buttons.map(b=>b[0]),['lcp','expCopy']);
+   assert(buttons.every(b=>b[1]===buttons[0][1]&&b[2]));
+   await clickCard('expCopy');
+   assert.deepEqual(await p.evaluate(()=>['ea','en','ed','expCat'].map(id=>document.getElementById(id).value)),['1.01','Cashback','2026-12-28','Cashback']);
+   assert((await p.innerText('#ov')).includes('HDFC Credit Card'));
+   await clickCard('expSave');
+   assert.deepEqual(await financialState(),original);
+   await p.click('[data-k="leo"][data-id="91"]');
+   assert.equal(await p.locator('#ov [data-k="expCopy"]').count(),0);
+   assert((await p.innerText('#ov')).includes('Added to Expenses'));
+   await p.evaluate(()=>{shut();V.tab='x';render()});
+   assert.equal(await p.innerText('.sum .okb b'),'₹1.01');
+   await p.click('[data-k="expEdit"][data-id="91"]');
+   assert((await p.innerText('#ldd')).includes('HDFC Credit Card'));
+   await clickCard('expRemove');
+   assert.deepEqual(await financialState(),original);
+   assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.expense])),[['/ledger/expense','Cashback'],['/ledger/expense',null]]);
+   assert.deepEqual(await p.evaluate(()=>['Rewards','Credit card payment','Cashback reversal','Loan repayment'].map(note=>expenseEligible({...LG().rows[0],note}))),[true,false,false,false]);
+  }
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}

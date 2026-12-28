@@ -1076,7 +1076,7 @@ function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g
 const owes=a=>a&&a.id!==0&&(a.kind==='c'||a.kind==='l'),oweAmt=(ob,bal)=>ob>0?Math.max(0,ob-bal):Math.max(0,-bal),ddAll=()=>[{id:0,kind:'o',name:'Cash'}].concat(LG().accts),accSub=a=>a.id===0?'Cash and other':tyl(a)+(a.isdef?' · Default':''),
 resAcc=S=>{if(S.acc<0&&S.an){const a=LG().accts.find(x=>x.name===S.an);if(a)S.acc=a.id}},
 ddItem=(a,B,sel)=>'<button type="button" role="option" aria-selected="'+(sel?'true':'false')+'" class="ddo'+(sel?' on':'')+'" data-k="lddo" data-v="'+a.id+'">'+accTile(a.kind)+'<span class="dgt"><b>'+esc(a.name)+'</b><small>'+esc(accSub(a))+'</small></span><span class="dbl"><b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+sfmt(B[a.id]||0)+'</b></span></button>',
-lDd=()=>{const S=V.sh,L=ddAll().filter(a=>S.entryDir!=='i'||incomeAccount(a.id)),B=accBals();resAcc(S);const cur=L.find(a=>a.id===S.acc)||L[0];S.acc=cur.id;
+lDd=()=>{const S=V.sh,L=ddAll().filter(a=>S.entryDir!=='i'||incomeAccount(a.id,S.original)),B=accBals();resAcc(S);const cur=L.find(a=>a.id===S.acc)||L[0];S.acc=cur.id;
  return '<div class="dd" id="ldd"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false">'+accTile(cur.kind)+'<span class="dgt"><b>'+esc(cur.name)+'</b><small>'+esc(accSub(cur))+' · Bal '+sfmt(B[cur.id]||0)+'</small></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+L.map(a=>ddItem(a,B,a.id===cur.id)).join('')+'</div></div>'},
 drOpen=()=>{const r=V.dr;V.dr=null;if(!r){shut();return}render();const e=r.id?LG().rows.find(x=>x.id===r.id):null;lSheet(r.dir==='g'?'o':'i',e,r)},
 accDone=()=>{if(V.dr)drOpen();else if(V.pa){const p=V.pa;V.pa=null;V.sh={t:'pa',pid:p.pid,acc:-1,an:p.an||'',all:p.all};paSheet()}else if(V.fo){V.fo=0;optSheet()}else shut()};
@@ -1156,13 +1156,29 @@ function olderTransfer(e){
    '<p class="note">No matching opposite entry on this date. Both records are required before editing or deleting a transfer.</p>')+
   '<div id="se" role="alert" class="err"></div><button class="w" data-k="legacyCopy">Copy to Khata</button>');
 }
-const incomeAccount=id=>!id||LG().accts.some(a=>a.id===id&&a.kind==='b');
-const expenseEligible=e=>e&&!e.pend&&!e.transfer_id&&e.cat!=='Transfer'&&
- (e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&incomeAccount(e.acc)));
+// Card credits have no separate reward flag. Check the recorded description,
+// never the category chosen in the copy form.
+function ledgerCreditType(note,dir){
+ const text=String(note||'').toLowerCase().replace(/[^a-z0-9]+/g,' ');
+ if(/\b(?:self transfer|internal transfer|balance transfer|loan repayment|loan payment|emi|repayment|pay off|card bill|cc bill|card payment|cc payment|credit card payoff)\b/.test(text))return 'excluded';
+ if(dir==='i'&&/\b(?:refund|reversal|reversed|chargeback|loan|borrowed|payment received|bill payment)\b/.test(text))return 'excluded';
+ if(/\bcash ?back\b/.test(text))return 'Cashback';
+ return /\brewards?\b/.test(text)?'Rewards':'';
+}
+const incomeAccount=(id,original)=>!id||LG().accts.some(a=>a.id===id&&
+ (a.kind==='b'||(a.kind==='c'&&original?.acc===id&&original.dir==='i'&&!!original.expense)));
+function expenseEligible(e){
+ if(!e||e.pend||e.transfer_id||e.cat==='Transfer')return false;
+ if(e.expense)return true;
+ const kind=e.acc?LG().accts.find(a=>a.id===e.acc)?.kind:'cash';
+ const type=ledgerCreditType(e.note,e.dir);
+ if(!kind||kind==='l'||type==='excluded')return false;
+ return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&(kind!=='c'||!!type));
+}
 function expenseOptions(value,dir){
  const categories=new Set();
  if(dir!=='i')for(const c of ['Food','Travel','Shopping','Bills','Medical','Education','Fuel','Entertainment','Others'])categories.add(c);
- if(dir!=='o')for(const c of ['Salary','Business','Commission','Cashback','Interest','Gift','Others'])categories.add(c);
+ if(dir!=='o')for(const c of ['Salary','Business','Commission','Cashback','Rewards','Interest','Gift','Others'])categories.add(c);
  for(const row of LG().rows)if(row.expense&&(!dir||dir===row.dir))categories.add(row.expense);
  return [...categories].map(c=>'<option'+(value===c?' selected':'')+'>'+esc(c)+'</option>').join('');
 }
@@ -1256,7 +1272,7 @@ function expenseSheet(e,copy=false){
  sheet(hd(copy?'Copy to Expenses':e?(income?'Edit income':'Edit expense'):'Add entry')+`<div class="lf">
  ${e?'':'<div class="seg sp"><button class="g on bad" data-k="expKind" data-v="o" aria-pressed="true">Expense</button><button class="r ok" data-k="expKind" data-v="i" aria-pressed="false">Income</button></div>'}
  <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="${e?e.amt/100:''}"${locked}>
- <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense,dir)}<option value="">Custom category…</option></select>
+ <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense||(copy&&income?ledgerCreditType(e.note,dir):null),dir)}<option value="">Custom category…</option></select>
  <input hidden id="expCustom" aria-label="Custom category" maxlength="32" placeholder="Category name">
  <label for="en">Note (optional)</label><input id="en" maxlength="60" value="${esc(e?.note||'')}"${locked}>
  <label for="ed">Date</label><input id="ed" lang="en-IN" type="date" value="${esc(e?.d||expToday())}"${locked}>
@@ -1272,7 +1288,7 @@ function expensePreview(){
  const el=$('#expBalance');if(!el)return;
  const {acc,original:e}=V.sh,a=ddAll().find(x=>x.id===acc);
  const income=V.sh.entryDir==='i',kind=income?'income':'expense';
- if(income&&!incomeAccount(acc)){el.textContent='Choose cash or a bank account.';return}
+ if(income&&!incomeAccount(acc,e)){el.textContent='Choose cash or a bank account.';return}
  const delta=(readAmount($('#ea').value)||0)-(e&&(e.acc||0)===acc?e.amt:0);
  const after=accBals()[acc]+(income?delta:-delta);
  const value=document.createElement('b');
@@ -1309,7 +1325,7 @@ function saveExpense(){
  const amt=readAmount($('#ea').value),date=$('#ed').value,acc=S.acc,note=$('#en').value.trim();
  if(!(amt>0)||!date||acc<0||!ddAll().some(a=>a.id===acc))return msg('se','Check amount, date and account.');
  if(!D.expenses)return msg('se','Refresh to connect to the updated Worker.');
- if(S.entryDir==='i'&&!incomeAccount(acc))return msg('se','Choose cash or a bank account.');
+ if(S.entryDir==='i'&&!incomeAccount(acc,e))return msg('se','Choose cash or a bank account.');
  const body={id:S.id,dir:S.entryDir,expense,amt,acc,note,date,due:e?.due||''};
  if(e)body.original={expense:e.expense,amt:e.amt,acc:e.acc||0,d:e.d,note:e.note,due:e.due};
  opt(e?'/ledger/edit':'/ledger/add',body,l=>{
@@ -1762,7 +1778,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   opt(id?'/ledger/edit':'/ledger/add',bd,l=>{const row={id:id||Date.now(),dir:bd.dir,amt:a,cat:bd.cat,acc:bd.acc,note:bd.note,d:bd.date,due:bd.due};if(id){const i=l.rows.findIndex(x=>x.id===id);if(bd.transfer_id){
     row.transfer_id=bd.transfer_id;row.cat='Transfer';
     for(const leg of l.rows)if(leg.transfer_id===bd.transfer_id){leg.amt=a;leg.d=bd.date}
-   }if(i>=0)l.rows[i]={...row,expense:row.dir===l.rows[i].dir&&(row.dir==='o'||incomeAccount(row.acc))?l.rows[i].expense:null}}else l.rows.push(row)})},
+   }if(i>=0)l.rows[i]={...row,expense:row.dir===l.rows[i].dir&&(row.dir==='o'||incomeAccount(row.acc,l.rows[i]))?l.rows[i].expense:null}}else l.rows.push(row)})},
  ldl(){const id=V.sh.id,e=LG().rows.find(x=>x.id===id);
   if(e&&e.transfer_id)return cfm('Delete this transfer?','Both sides of this transfer will be removed.','Delete',()=>opt('/ledger/del',{id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
@@ -1845,7 +1861,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.81';
+const BUILD='1.1.1.82';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
