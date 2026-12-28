@@ -100,9 +100,15 @@ const pdfFile=process.env.JSPDF_FILE;
     const b=document.querySelector('[data-k=xt]');
     await Promise.all([K.xt(b),K.xt(b)]);return calls;
    });
-   assert.deepEqual(actions[0],['/entry',{phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
-   assert.equal(actions.length,mode==='move'?2:1);
-   if(mode==='move')assert.deepEqual(actions[1],['/entry/act',{id:1,act:'delete'}]);
+   if(mode==='copy')assert.deepEqual(actions[0],['/entry',{phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
+   assert.equal(actions.length,1);
+   if(mode==='move'){
+    assert.equal(actions[0][0],'/entry/move');
+    assert.equal(actions[0][1].id,1);
+    assert.equal(actions[0][1].phone,'9000000002');
+    assert.equal(actions[0][1].original.amt,5025);
+    assert(actions[0][1].operationId);
+   }
   }
   // With the real library, keep all generated PDF bytes in memory.
   if(pdfFile)await p.addScriptTag({content:fs.readFileSync(pdfFile,'utf8')});
@@ -222,7 +228,7 @@ const pdfFile=process.env.JSPDF_FILE;
   }
   await p.evaluate(()=>lSheet('o',LG().rows[0]));
   assert(await p.isVisible('#ov [data-k="ldl"]'));
-  assert.deepEqual(errors,[]);
+   assert.deepEqual(errors,[]);
   }
   {
    await p.evaluate(()=>{
@@ -295,6 +301,42 @@ const pdfFile=process.env.JSPDF_FILE;
     await p.evaluate(()=>shut());
    }
   }
+  for(const [stamp,day] of [
+   ['2024-02-28T18:30:00Z','2024-02-29'],['2024-02-29T18:29:59Z','2024-02-29'],
+   ['2024-02-29T18:30:00Z','2024-03-01'],['2026-12-31T18:30:00Z','2027-01-01']]){
+   await p.clock.setFixedTime(new Date(stamp));
+   assert.deepEqual(await p.evaluate(()=>[tod(),expToday(),rng({k:'today'})[0]]),[day,day,day]);
+  }
+  assert.deepEqual(await p.evaluate(()=>[rng({k:'w7'}),expRange({period:'week'})]),
+   [['2026-12-26','2027-01-01'],['2026-12-28','2027-01-03']]);
+  const historical=await p.evaluate(async real=>{
+   const out=[];
+   D.entries=[];D.ledger={open:60000,set:1,od:'2026-12-28',accts:[],rows:[]};
+   const sums=fn=>{
+    const box=document.createElement('div');box.innerHTML=fn();
+    return [...box.querySelectorAll('.sum b')].map(x=>x.textContent);
+   };
+   for(const end of ['2026-01-31','2026-12-27','2026-12-28']){
+    V.f={k:'cus',a:'2026-01-01',b:end};
+    const text=await(await mkLPdf()).blob.text();
+    out.push([sums(sumView)[0],sums(ledgerView)[0],real||text.includes(end<'2026-12-28'?'Closing balance\nUnavailable':'Closing balance\nRs. 600.00')]);
+   }
+   V.f={k:'all'};D.ledger.open=10000;
+   D.ledger.accts=[{id:1,kind:'b',name:'Bank',ob:-15000}];
+   out.push([sums(sumView)[0],sums(sumView)[1],sums(acctView)[0],lbal()]);
+   return out;
+  },!!pdfFile);
+  assert.deepEqual(historical,[['Unavailable','Unavailable',true],['Unavailable','Unavailable',true],
+   ['₹600.00','₹600.00',true],['-₹50.00','-₹50.00','-₹50.00',-5000]]);
+  await p.evaluate(()=>{
+   calls=[];D.lv=42;D.ledger.rows=[{id:909,dir:'i',amt:7512,acc:1,note:'Pay',d:'2026-12-28'}];
+   lSheet('i',D.ledger.rows[0]);D.lv=43;
+  });
+  await p.click('#ov [data-k=lsv]');
+  assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].expectedLv]),['/ledger/revise',42]);
+  await p.evaluate(()=>{calls=[];lSheet('i',D.ledger.rows[0])});
+  for(const key of ['lcp','lcpp','lcps'])await p.click('#ov [data-k='+key+']');
+  assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].sourceId]),['/entry/copy',909]);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
