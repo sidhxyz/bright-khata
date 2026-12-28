@@ -109,7 +109,7 @@ assert.equal(db.prepare('SELECT count(*) n FROM push_subs WHERE uid=2').get().n,
 const listeners={},display=[];
 let cfg={};
 const self={addEventListener:(k,f)=>listeners[k]=f,registration:{scope:'https://fixture.invalid/__push/',showNotification:(...args)=>display.push(args)}};
-vm.runInNewContext(read('push-sw.js').replace(/const store=.*?self.addEventListener\('pushsubscriptionchange'/s,"const store=async()=>config();self.addEventListener('pushsubscriptionchange'"),{self,URL,config:()=>cfg});
+vm.runInNewContext(read('push-sw.js').replace(/const store=.*?self.addEventListener\('pushsubscriptionchange'/s,"const store=async()=>config();self.addEventListener('pushsubscriptionchange'"),{self,URL,Date,config:()=>cfg});
 const push=()=>new Promise(resolve=>listeners.push({waitUntil:resolve,data:{json:()=>({title:'Private',body:'₹500',id:'stable'})}}));
 await push();cfg=null;await push();
 assert.equal(display.length,1);
