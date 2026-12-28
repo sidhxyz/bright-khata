@@ -1226,14 +1226,14 @@ if(p==='/ledger/link-transfer'){
  if(![id,other,amt,from,to].every(Number.isSafeInteger)||id===other||from===to||amt<=0||!calendarDate(date))return er('Choose two matching transfer records.');
  const transfer=crypto.randomUUID();
  const result=await q.prepare(`WITH pair AS MATERIALIZED (
-   SELECT id FROM lentries
+   SELECT id,expense FROM lentries
    WHERE uid=?1 AND cat='Transfer' AND transfer_id IS NULL AND eid IS NULL AND pend=0
     AND amt=?2 AND d=?3 AND ((id=?4 AND dir='o' AND acc=?5) OR (id=?6 AND dir='i' AND acc=?7))
   )
   UPDATE lentries SET transfer_id=?8,cat='Transfer'
-  WHERE id IN (SELECT id FROM pair) AND (SELECT COUNT(*) FROM pair)=2
+  WHERE id IN (SELECT id FROM pair) AND (SELECT COUNT(*) FROM pair)=2 AND (SELECT COUNT(expense) FROM pair)<2
   RETURNING id`).bind(u.id,amt,date,id,from,other,to,transfer).all();
- if(result.results.length!==2)return er('These records no longer match. Refresh and check both entries.',409);
+ if(result.results.length!==2)return er('Check both records. Remove one classification if both sides are in Expenses.',409);
  await bump(env,'id=?',u.id);
  return J({ok:1,transfer_id:transfer});
 }
@@ -1243,12 +1243,38 @@ if(p==='/ledger/expense'){
  if(b.expense!==null&&(!expense||expense.length>32))return er('Enter a category up to 32 characters.');
  if(!Number.isSafeInteger(b.id)||(!expense&&!b.previous))return er('Select a classified ledger entry.');
  // The existing category column is direction-neutral. Older clients only classify outflows.
- const income=b.dir==='i';
- const changed=await q.prepare(`UPDATE lentries SET expense=? WHERE uid=? AND id=? AND expense IS ?
-   AND dir=? AND pend=0 AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
-   AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')='' AND (acc=0 OR EXISTS(
-    SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b')))) RETURNING id`)
-   .bind(expense||null,u.id,b.id,b.previous||null,income?'i':'o').first();
+ const dir=b.dir==='i'?'i':'o';
+ // Only clients predating the confirmation field may use the original posted
+ // outflow rule. An explicit false, null or malformed flag is not legacy consent.
+ const legacy=!Object.hasOwn(b,'confirmed');
+ // Unlinked repayments may have only a description. Require explicit consent
+ // for identifiable sensitive card debits even if the client omits the flag.
+ let reviewed=null;
+ if(legacy&&dir==='o'&&expense&&!b.previous){
+  reviewed=await q.prepare(`SELECT l.note,l.cat,l.acc,a.kind FROM lentries l LEFT JOIN laccts a
+   ON a.uid=l.uid AND a.id=l.acc WHERE l.uid=? AND l.id=? AND l.dir='o'`).bind(u.id,b.id).first();
+  if(!reviewed)return er('Refresh and try again.',409);
+  const description=[reviewed.note,reviewed.cat].join(' ').replace(/[^a-z0-9]+/gi,' ');
+  if(reviewed.kind!=='c')reviewed=null;
+  if(reviewed&&/\b(?:repay(?:ment)?s?|emi|transfer|card (?:bill|payment)|cc (?:bill|payment)|loan payment|pay off)\b/i.test(description))
+   return er('Update the app to confirm this classification.',409);
+ }
+ // Compare and set in one statement so competing devices cannot count both legs.
+ const changed=await q.prepare(`UPDATE lentries SET expense=?1 WHERE uid=?2 AND id=?3
+   AND expense IS ?4 AND dir=?5 AND pend=0
+   AND (expense IS NOT NULL OR
+    (?6=1 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
+    OR (?7=1 AND dir='o' AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
+      AND note IS ?8 AND cat IS ?9 AND acc=?10 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
+    OR (transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
+      AND ((dir='o' AND (acc=0 OR EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind IN ('b','l'))))
+       OR (dir='i' AND eid IS NULL AND COALESCE(cat,'')='' AND (acc=0 OR EXISTS(
+        SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b'))))))
+   AND (?1 IS NULL OR transfer_id IS NULL OR NOT EXISTS(
+    SELECT 1 FROM lentries peer WHERE peer.uid=lentries.uid AND peer.transfer_id=lentries.transfer_id
+    AND peer.id<>lentries.id AND peer.expense IS NOT NULL))
+   RETURNING id`).bind(expense||null,u.id,b.id,b.previous||null,dir,b.confirmed===true?1:0,
+    reviewed?1:0,reviewed?.note??null,reviewed?.cat??null,reviewed?.acc??null).first();
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }
@@ -1259,7 +1285,10 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
  if(due&&due<d)return er('Due date cannot be before the entry date.');
  const account=acc?await q.prepare('SELECT kind FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first():null;
  if(acc&&!account)return er('This account was removed. Pick another.');
- const debt=dir==='i'&&acc&&account.kind!=='b';
+ // Existing linked card income can be edited in place. New direct income
+ // is still restricted to cash/bank. Only explicit classification links cards.
+ const cardEdit=p==='/ledger/edit'&&dir==='i'&&account?.kind==='c';
+ const debt=dir==='i'&&acc&&account.kind!=='b'&&!cardEdit;
  if(expense&&debt)return er('Choose cash or a bank account for income.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
   // Check ownership again inside the receipt batch if another device removed the account.
@@ -1287,11 +1316,11 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
   if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
  }
  else{const prior=expense?b.original:null;
-  const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN dir<>? OR ?='Transfer' OR ?=1 THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir=? AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))))
-   AND (?=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=? AND id=? AND (?=0 OR kind='b')))
+  const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN dir<>? OR ?='Transfer' OR ?=1 OR (?=1 AND acc<>?) THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir=? AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))))
+   AND (?=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=? AND id=? AND (?=0 OR kind='b' OR (kind='c' AND lentries.acc=?))))
    AND (? IS NULL OR (expense=? AND amt=? AND acc=? AND d=? AND COALESCE(note,'')=? AND COALESCE(due,'')=?))
-   `).bind(dir,cat,debt?1:0,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null,dir,acc,u.id,acc,
-    expense&&dir==='i'?1:0,
+   `).bind(dir,cat,debt?1:0,cardEdit?1:0,acc,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null,dir,acc,u.id,acc,
+    expense&&dir==='i'?1:0,acc,
     prior?.expense??null,prior?.expense??null,prior?.amt??null,prior?.acc??null,prior?.d??null,prior?.note||'',prior?.due||'').run();if(!(r.meta&&r.meta.changes))return er('Entry or account changed. Refresh and try again.',409)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
