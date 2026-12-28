@@ -1050,7 +1050,7 @@ opt=async(p,b,fn,again,onSaved)=>{
  }
 },
 lbal=(B=accBals())=>{return ddAll().reduce((a,x)=>a+(x.id!==0&&owes(x)?0:(B[x.id]||0)),0)},sfmt=p=>(p<0?'-':'')+fmt(p);
-const nav=()=>'<nav class="nav" aria-label="Primary"><button class="'+(V.tab==='k'?'on':'')+'" data-k="tab" data-v="k">'+ICO.book+'<span>Khatabook</span></button><button class="'+(V.tab==='l'?'on':'')+'" data-k="tab" data-v="l">'+ICO.led+'<span>Ledger</span></button><button class="'+(V.tab==='x'?'on':'')+'" data-k="tab" data-v="x">'+ic('<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h4"/>')+'<span>Expenses</span></button><button class="'+(V.tab==='a'?'on':'')+'" data-k="tab" data-v="a">'+ICO.bank+'<span>Accounts</span></button><button class="'+(V.tab==='s'?'on':'')+'" data-k="tab" data-v="s">'+ICO.chart+'<span>Summary</span></button></nav>';
+const nav=()=>'<nav class="nav" aria-label="Primary"><button class="'+(V.tab==='k'?'on':'')+'" data-k="tab" data-v="k">'+ICO.book+'<span>Khatabook</span></button><button class="'+(V.tab==='x'?'on':'')+'" data-k="tab" data-v="x">'+ic('<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h4"/>')+'<span>Expenses</span></button><button class="'+(V.tab==='l'?'on':'')+'" data-k="tab" data-v="l">'+ICO.led+'<span>Ledger</span></button><button class="'+(V.tab==='a'?'on':'')+'" data-k="tab" data-v="a">'+ICO.bank+'<span>Accounts</span></button><button class="'+(V.tab==='s'?'on':'')+'" data-k="tab" data-v="s">'+ICO.chart+'<span>Summary</span></button></nav>';
 function pendRow(e){
  return '<div class="row tap" data-k="lpa" data-id="'+e.id+'" role="button" tabindex="0" style="background:var(--badbg);border-color:#efb3ab"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+'</small><small class="kl"><span class="chip w">Needs account</span>'+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'\u2212')+fmt(e.amt)+'</b><small class="bl">Tap to add account</small></div></div>'}
 function paSheet(){const S=V.sh,g=LG(),e=g.pend.find(x=>x.id===S.pid);if(!e){shut();return}
@@ -1789,7 +1789,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.79';
+const BUILD='1.1.1.80';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
