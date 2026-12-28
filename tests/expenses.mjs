@@ -79,3 +79,48 @@ try{
  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE op='concurrent-removal-1'").get().n,0);
 }finally{env.DB.prepare=prepareStatement}
 console.log('Expense lifecycle, privacy, card transfers and retries passed');
+
+// Income and expenses share ledger rows. Test the same user through independent sync cursors.
+db.exec("INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Loan','l',0)");
+const loan=prepare("SELECT id FROM laccts WHERE kind='l'").first().id;
+const salary={dir:'i',amt:300000,acc:1,note:'Payroll',date:chai.date,expense:'Salary',operationId:'salary-integration-001'};
+const baseline=await sync();
+const cashflow=s=>s.ledger.rows.reduce((n,e)=>n+(e.dir==='i'?e.amt:-e.amt),0);
+const bank=s=>s.ledger.rows.filter(e=>e.acc===1).reduce((n,e)=>n+(e.dir==='i'?e.amt:-e.amt),8988);
+async function verifyIncome(delta,classified){
+ const s=await sync();
+ assert.equal(s.income,true);
+ assert.equal(bank(s)-bank(baseline),delta);
+ assert.equal(cashflow(s)-cashflow(baseline),delta);
+ assert.equal(s.ledger.rows.filter(e=>e.dir==='i'&&e.expense).reduce((n,e)=>n+e.amt,0),classified);
+ assert.deepEqual(s.entries,baseline.entries);
+ return s.ledger.rows.at(-1);
+}
+for(const acc of [loan,2])await post('ledger/add',{...salary,acc},false);
+await post('ledger/add',salary);
+await post('ledger/add',salary);
+const pay=await verifyIncome(300000,300000);
+const edit={...salary,operationId:undefined,id:pay.id,amt:310000,expense:'Custom pay',original:pay};
+await post('ledger/edit',edit);
+await post('ledger/edit',edit,false);
+await verifyIncome(310000,310000);
+await post('ledger/expense',{id:pay.id,dir:'i',previous:'Custom pay',expense:null});
+await verifyIncome(310000,0);
+const cursor=await sync();
+const link={id:pay.id,dir:'i',expense:'Salary'};
+for(const e of [...pair,{id:2}])await post('ledger/expense',{...link,id:e.id},false);
+await post('ledger/expense',link);
+await post('ledger/expense',link,false);
+const update=await post('sync',{rev:cursor.rev,lv:cursor.lv});
+assert.equal(update.ledger.rows.at(-1).expense,'Salary');
+await verifyIncome(310000,310000);
+await post('ledger/edit',{...edit,original:undefined,expense:undefined,amt:315000});
+await verifyIncome(315000,315000);
+await post('ledger/del',{id:pay.id});
+await post('ledger/add',salary);
+await verifyIncome(0,0);
+for(const acc of [loan,2]){
+ await post('ledger/add',{...salary,acc,expense:undefined,operationId:'unclassified-credit-'+acc});
+ await post('ledger/expense',{...link,id:(await sync()).ledger.rows.at(-1).id},false);
+}
+console.log('Income lifecycle, duplicate prevention and sync passed');

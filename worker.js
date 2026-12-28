@@ -1242,22 +1242,29 @@ if(p==='/ledger/expense'){
  // Compare the previous classification to avoid overwriting another device's change.
  if(b.expense!==null&&(!expense||expense.length>32))return er('Enter a category up to 32 characters.');
  if(!Number.isSafeInteger(b.id)||(!expense&&!b.previous))return er('Select a classified ledger entry.');
+ // The existing category column is direction-neutral. Older clients only classify outflows.
+ const income=b.dir==='i';
  const changed=await q.prepare(`UPDATE lentries SET expense=? WHERE uid=? AND id=? AND expense IS ?
-   AND dir='o' AND pend=0 AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' RETURNING id`)
-   .bind(expense||null,u.id,b.id,b.previous||null).first();
+   AND dir=? AND pend=0 AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
+   AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')='' AND (acc=0 OR EXISTS(
+    SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b')))) RETURNING id`)
+   .bind(expense||null,u.id,b.id,b.previous||null,income?'i':'o').first();
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }
 if(p==='/ledger/add'||p==='/ledger/edit'){
- if(b.expense!==undefined&&(!expense||expense.length>32||b.dir!=='o'||b.cat||b.transfer_id||(!op&&p==='/ledger/add')))return er('Invalid expense or missing save identifier.');
+ if(b.expense!==undefined&&(!expense||expense.length>32||!['i','o'].includes(b.dir)||b.cat||b.transfer_id||(!op&&p==='/ledger/add')))return er('Invalid expense or missing save identifier.');
  const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return er('Enter a valid amount.');
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date().toISOString().slice(0,10),dir=b.dir==='i'?'i':'o',cat=String(b.cat||'').trim().slice(0,20),note=String(b.note||'').trim().slice(0,60),acc=Math.max(0,Math.floor(+b.acc||0)),due=/^\d{4}-\d\d-\d\d$/.test(b.due)?b.due:null;
  if(due&&due<d)return er('Due date cannot be before the entry date.');
- if(acc&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first()))return er('This account was removed. Pick another.');
+ const account=acc?await q.prepare('SELECT kind FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first():null;
+ if(acc&&!account)return er('This account was removed. Pick another.');
+ const debt=dir==='i'&&acc&&account.kind!=='b';
+ if(expense&&debt)return er('Choose cash or a bank account for income.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
   // Check ownership again inside the receipt batch if another device removed the account.
   const insert=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,expense)
-   VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7) THEN ?7 END,?8,?9)`);
+   VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7 AND (?2='o' OR ?9 IS NULL OR kind='b')) THEN ?7 END,?8,?9)`);
   try{return await createLedger(env,u.id,op,digest,[insert.bind(u.id,dir,amt,cat,note,d,acc,due,expense||null)])}
   catch(error){
    if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh and try again.',409);
@@ -1280,10 +1287,11 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
   if(r.results.length!==2)return er('Check both due dates, keep the direction and choose different accounts. Refresh if the transfer changed.');
  }
  else{const prior=expense?b.original:null;
-  const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN ?='i' OR ?='Transfer' THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir='o'))
-   AND (?=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=? AND id=?))
+  const r=await q.prepare(`UPDATE lentries SET expense=CASE WHEN dir<>? OR ?='Transfer' OR ?=1 THEN NULL ELSE COALESCE(?,expense) END,dir=?,amt=?,cat=?,note=?,d=?,acc=?,due=?,dued=CASE WHEN due IS ? THEN dued ELSE 0 END,pend=0,own=CASE WHEN own=1 OR amt<>? OR d<>? OR dir<>? THEN 1 ELSE 0 END WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR (expense IS NOT NULL AND pend=0 AND dir=? AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))))
+   AND (?=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=? AND id=? AND (?=0 OR kind='b')))
    AND (? IS NULL OR (expense=? AND amt=? AND acc=? AND d=? AND COALESCE(note,'')=? AND COALESCE(due,'')=?))
-   `).bind(dir,cat,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null,acc,u.id,acc,
+   `).bind(dir,cat,debt?1:0,expense||null,dir,amt,cat,note,d,acc,due,due,amt,d,dir,+b.id,u.id,expense||null,dir,acc,u.id,acc,
+    expense&&dir==='i'?1:0,
     prior?.expense??null,prior?.expense??null,prior?.amt??null,prior?.acc??null,prior?.d??null,prior?.note||'',prior?.due||'').run();if(!(r.meta&&r.meta.changes))return er('Entry or account changed. Refresh and try again.',409)}
  await bump(env,'id=?',u.id);return J({ok:1})}
 
@@ -1444,7 +1452,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
  const reads=owner?RS[0].results:[];
  return J({owner,readIds:owner?reads.map(r=>r.eid):undefined,
-  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
