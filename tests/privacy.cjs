@@ -58,6 +58,34 @@ function rules(path){
     assert.equal(fs.readFileSync(await download.path()).subarray(0,5).toString(),'%PDF-');
    }
   }
+  // Never persist a partial Khata update beside the previous Ledger.
+  const evidence=await page.evaluate(()=>{
+   D.links=[{id:1,n:'Customer',ph:'9000000001'}];D.entries=[];
+   D.ledger={open:0,accts:[],rows:[]};R=40;
+   const prior=JSON.stringify({u:A.phone,d:D,r:R});
+   localStorage.setItem('bk_d',prior);
+   const row={id:5,f:D.links[0].ph,amt:101,d:tod(),dir:'g'};
+   const ok=ltLive({r:41,e:row});
+   const intact=localStorage.getItem('bk_d')===prior;
+   const bad=ltLive({r:41,e:{...row,t:'u',amt:'101'}});
+   return [ok,intact,bad,D.entries[0].amt];
+  });
+  assert.deepEqual(evidence,[true,true,false,101]);
+  assert(await page.evaluate(()=>{
+   const original=Storage.prototype.setItem,prior=localStorage.getItem('bk_d');
+   try{
+    Storage.prototype.setItem=()=>{throw new DOMException('full','QuotaExceededError')};
+    cacheSnapshot();
+   }finally{Storage.prototype.setItem=original}
+   if(localStorage.getItem('bk_d')!==prior)return false;
+   const user=localStorage.getItem('bk_a');
+   localStorage.setItem('bk_a',JSON.stringify({...A,token:'another-session'}));
+   cacheSnapshot();
+   localStorage.setItem('bk_a',user);
+   if(localStorage.getItem('bk_d')!==prior)return false;
+   cacheSnapshot();
+   return JSON.parse(localStorage.getItem('bk_d')).d.entries.length===1;
+  }));
   const other=await ctx.newPage();
   await other.goto(home);
   assert.equal(await other.evaluate(()=>ATM().fixture),'Private');
@@ -83,6 +111,13 @@ function rules(path){
   await page.waitForFunction(()=>!K,null,{timeout:3000});
   assert(await page.evaluate(()=>!BN.length&&!NT&&!TP&&!sessionStorage.getItem('bk_adm')));
   assert.deepEqual(await page.evaluate(()=>violations),[]);
+  // Admin session can remain valid after a temporary linking password expires.
+  assert(await page.evaluate(()=>{
+   K=(Date.now()+60000)+'.test';
+   TP={phone:'9000000000',pw:'fixture',exp:Date.now()-1};T='users';render();
+   watchExpiry();
+   const expired=!TP&&!!K&&!document.querySelector('[data-k=tc]');clearAdmin();return expired;
+  }));
   await page.goto('http://localhost/speed.html');
   assert.deepEqual(await page.evaluate(()=>violations),[]);
   assert.deepEqual(errors,[]);

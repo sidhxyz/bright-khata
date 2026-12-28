@@ -79,7 +79,13 @@ function watchExpiry(){
  if(!K)return;
  const remaining=Number(K.split('.')[0])-Date.now();
  if(!(remaining>0)){clearAdmin();render();return}
- expiryTimer=setTimeout(watchExpiry,Math.min(remaining,1800000));
+ const ttl=TP?.exp-Date.now();
+ if(TP&&!(ttl>0)){
+  TP=null;
+  // Remove only the expired secret, without disturbing in-progress forms.
+  document.querySelector('[data-k=tc]')?.closest('.card')?.remove();
+ }
+ expiryTimer=setTimeout(watchExpiry,Math.min(remaining,TP?ttl:1800000,1800000));
 }
 addEventListener('pageshow',watchExpiry);
 document.addEventListener('visibilitychange',watchExpiry);
@@ -153,17 +159,39 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
  async ac(b){b.disabled=true;try{await call({act:'accept',id:b.dataset.id,code:b.dataset.code});await load();ok('Accepted. The user can now sign in once with the temporary password.')}catch(e){fail(e)}render()},
  async rs(b){const pw=gen(),ph=b.dataset.ph;b.disabled=true;try{await call({act:'reset',id:b.dataset.id,phone:ph,pw});NEW={phone:ph,pw};ERR='';await load()}catch(e){fail(e);render()}},
  async dm(b){if(!confirm('Remove this request?'))return;try{await call({act:'dismiss',id:b.dataset.id});await load()}catch(e){fail(e);render()}},
- async cp(){try{await navigator.clipboard.writeText(NEW.pw);ok('Copied.')}catch(e){prompt('Copy password',NEW.pw)}render()},
- wa(){open('https://wa.me/91'+NEW.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+NEW.pw+'\nSign in with it, then change it from Profile.'),'_blank')},
+ async cp(){
+  watchExpiry();
+  const secret=NEW,session=K;
+  if(!session||!secret)return;
+  try{await navigator.clipboard.writeText(secret.pw)}
+  catch(e){
+   watchExpiry();
+   if(session===K&&secret===NEW)prompt('Copy password',secret.pw);
+   return;
+  }
+  if(session===K&&secret===NEW){ok('Copied.');render()}
+ },
+ wa(){watchExpiry();if(!K||!NEW)return;open('https://wa.me/91'+NEW.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+NEW.pw+'\nSign in with it, then change it from Profile.'),'_blank','noopener,noreferrer')},
  async us(){UQ=userDraft=($('#uq').value||'').trim();U=[];UT=0;if(await loadU(0))render()},
  async um(){if(await loadU(U.length))render()},
  async bm(b){if(!binNext)return;b.disabled=true;await loadB(binNext);render()},
  async ud(b){const ph=b.dataset.ph,on=b.dataset.on==='1';if(!confirm((on?'Disable':'Enable')+' +91 '+ph+'?'+(on?' They will be signed out and cannot sign in until you enable the account.':'')))return;
   try{await call({act:'disable',phone:ph,on:on?1:0});const u=U.find(x=>x.ph===ph);if(u)u.dis=on?1:0;ok((on?'Disabled ':'Enabled ')+'+91 '+ph+'.')}catch(e){fail(e)}render()},
  async ut(b){const ph=b.dataset.ph;if(!confirm('Generate a temporary password for +91 '+ph+'?\n\nFirst verify the user by calling this number.'))return;
-  try{const j=await call({act:'temppw',phone:ph});TP={phone:ph,pw:j.pw,exp:j.exp};ERR=''}catch(e){fail(e)}render();scrollTo(0,0)},
- async tc(){try{await navigator.clipboard.writeText(TP.pw);ok('Copied.')}catch(e){prompt('Copy password',TP.pw)}render()},
- tw(){open('https://wa.me/91'+TP.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+TP.pw+'\nValid for 30 minutes. Tap Continue with Google, enter your mobile number, then this password.'),'_blank')},
+  try{const j=await call({act:'temppw',phone:ph});TP={phone:ph,pw:j.pw,exp:j.exp};watchExpiry();ERR=''}catch(e){fail(e)}render();scrollTo(0,0)},
+ async tc(){
+  watchExpiry();
+  const secret=TP,session=K;
+  if(!session||!secret)return;
+  try{await navigator.clipboard.writeText(secret.pw)}
+  catch(e){
+   watchExpiry();
+   if(session===K&&secret===TP)prompt('Copy password',secret.pw);
+   return;
+  }
+  if(session===K&&secret===TP){ok('Copied.');render()}
+ },
+ tw(){watchExpiry();if(!K||!TP)return;open('https://wa.me/91'+TP.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+TP.pw+'\nValid for 30 minutes. Tap Continue with Google, enter your mobile number, then this password.'),'_blank','noopener,noreferrer')},
  tx(){TP=null;render()},
  async ug(b){
   const phone=b.dataset.ph,email=prompt('Verified destination Google email for +91 '+phone);

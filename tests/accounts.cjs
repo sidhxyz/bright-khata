@@ -100,7 +100,10 @@ const pdfFile=process.env.JSPDF_FILE;
     const b=document.querySelector('[data-k=xt]');
     await Promise.all([K.xt(b),K.xt(b)]);return calls;
    });
-   if(mode==='copy')assert.deepEqual(actions[0],['/entry',{phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
+   if(mode==='copy'){
+    assert.match(actions[0][1].operationId,/^[a-f0-9-]{36}$/);
+    assert.deepEqual(actions[0],['/entry/party-copy',{sourceId:1,operationId:actions[0][1].operationId,phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
+   }
    assert.equal(actions.length,1);
    if(mode==='move'){
     assert.equal(actions[0][0],'/entry/move');
