@@ -1147,33 +1147,27 @@ function olderTransfer(e){
   x.dir!==e.dir&&x.amt===e.amt&&x.d===e.d&&(x.acc||0)!==(e.acc||0));
  const describe=x=>'#'+x.id+' · '+(x.dir==='o'?'From ':'To ')+(names[x.acc||0]||'Cash')+
   ' · '+fmt(x.amt)+' · '+dt(x.d)+(x.note?' · '+x.note:'');
- V.sh={t:'legacy',id:e.id};
+ V.sh={t:'legacy',id:e.id,dir:e.dir==='i'?'r':'g'};
  const options=matches.map(x=>'<option value="'+x.id+'">'+esc(describe(x))+'</option>').join('');
  sheet(hd('Review older transfer')+'<p>'+esc(describe(e))+'</p>'+
   (matches.length?'<label for="pairChoice">Matching record</label><select id="pairChoice"><option value="">Select the other side</option>'+options+'</select>'+
    '<p class="note">Check both records. Linking keeps the amounts unchanged and pairs future edits and deletions.</p>'+
    '<button class="pri w" data-k="pairReview">Review and link</button>':
    '<p class="note">No matching opposite entry on this date. Both records are required before editing or deleting a transfer.</p>')+
-  '<div id="se" role="alert" class="err"></div><button class="w" data-k="legacyCopy">Copy to Khata</button>');
+  '<div id="se" role="alert" class="err"></div>'+
+  (expenseEligible(e)?'<div class="am2 expActions">'+amRow('legacyCopy',AMI.xc,'Copy to Khata',e.id,0,1)+expenseAction(e)+'</div>':
+   '<button class="w" data-k="legacyCopy">Copy to Khata</button>'));
 }
-// Card credits have no separate reward flag. Check the recorded description,
-// never the category chosen in the copy form.
-function ledgerCreditType(note,dir){
- const text=String(note||'').toLowerCase().replace(/[^a-z0-9]+/g,' ');
- if(/\b(?:self transfer|internal transfer|balance transfer|loan repayment|loan payment|emi|repayment|pay off|card bill|cc bill|card payment|cc payment|credit card payoff)\b/.test(text))return 'excluded';
- if(dir==='i'&&/\b(?:refund|reversal|reversed|chargeback|loan|borrowed|payment received|bill payment)\b/.test(text))return 'excluded';
- if(/\bcash ?back\b/.test(text))return 'Cashback';
- return /\brewards?\b/.test(text)?'Rewards':'';
-}
+const cardRow=e=>!!e&&LG().accts.some(a=>a.id===e.acc&&a.kind==='c');
+const transferRow=e=>!!(e&&(e.transfer_id||e.cat==='Transfer'));
+const otherClassified=e=>e.transfer_id&&LG().rows.some(x=>x.id!==e.id&&x.transfer_id===e.transfer_id&&x.expense);
 const incomeAccount=(id,original)=>!id||LG().accts.some(a=>a.id===id&&
  (a.kind==='b'||(a.kind==='c'&&original?.acc===id&&original.dir==='i'&&!!original.expense)));
 function expenseEligible(e){
- if(!e||e.pend||e.transfer_id||e.cat==='Transfer')return false;
- if(e.expense)return true;
- const kind=e.acc?LG().accts.find(a=>a.id===e.acc)?.kind:'cash';
- const type=ledgerCreditType(e.note,e.dir);
- if(!kind||kind==='l'||type==='excluded')return false;
- return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat&&(kind!=='c'||!!type));
+ if(!e||e.pend)return false;
+ if(e.expense||cardRow(e))return true;
+ if(transferRow(e)||!incomeAccount(e.acc))return false;
+ return e.dir==='o'||(e.dir==='i'&&!e.eid&&!e.cat);
 }
 function expenseOptions(value,dir){
  const categories=new Set();
@@ -1263,20 +1257,22 @@ const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2
 function deleteLedgerButton(label){
  return '<button class="w expDelete" data-k="ldl">'+AMI.del+label+'</button>';
 }
+const expenseAction=e=>amRow(e.expense?'expEdit':'expCopy',expenseWallet,e.expense?'Added to Expenses ✓':'Copy to Expenses',e.id,0,1);
 function expenseSheet(e,copy=false){
  if(e&&!expenseEligible(e))return;
  const ac=LG().accts,acc=e?e.acc||0:ac.find(a=>a.isdef)?.id??V.la??0;
  const dir=e?.dir||'o',income=dir==='i';
  V.sh={t:'expense',entryDir:dir,id:e?.id||0,acc,original:e,copy};
- const locked=copy?' disabled':'';
+ // Transfer amounts must always be edited as a pair in Ledger.
+ const locked=copy||transferRow(e)||(cardRow(e)&&(e.cat||e.eid))?' disabled':'';
  sheet(hd(copy?'Copy to Expenses':e?(income?'Edit income':'Edit expense'):'Add entry')+`<div class="lf">
  ${e?'':'<div class="seg sp"><button class="g on bad" data-k="expKind" data-v="o" aria-pressed="true">Expense</button><button class="r ok" data-k="expKind" data-v="i" aria-pressed="false">Income</button></div>'}
  <label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="${e?e.amt/100:''}"${locked}>
- <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense||(copy&&income?ledgerCreditType(e.note,dir):null),dir)}<option value="">Custom category…</option></select>
+ <label for="expCat">Category</label><select id="expCat">${expenseOptions(e?.expense||(copy&&income&&cardRow(e)?'Others':null),dir)}<option value="">Custom category…</option></select>
  <input hidden id="expCustom" aria-label="Custom category" maxlength="32" placeholder="Category name">
  <label for="en">Note (optional)</label><input id="en" maxlength="60" value="${esc(e?.note||'')}"${locked}>
  <label for="ed">Date</label><input id="ed" lang="en-IN" type="date" value="${esc(e?.d||expToday())}"${locked}>
- <label id="expAccount">${income?'Credit to':'Withdraw from'}</label>${copy?'<b>'+esc(accMap()[acc]||'Cash')+'</b><div class="note">Already recorded. Balances stay unchanged.</div>':lDd()+'<div id="expBalance" class="note" aria-live="polite"></div>'}
+ <label id="expAccount">${income?'Credit to':'Withdraw from'}</label>${locked?'<b>'+esc(accMap()[acc]||'Cash')+'</b><div class="note">Already recorded. Balances stay unchanged.</div>':lDd()+'<div id="expBalance" class="note" aria-live="polite"></div>'}
  </div><div id="se" class="err" role="alert"></div>`+
  (e&&!copy?`<div class="expEditActions"><button class="pri" data-k="expSave">Save</button>
  <button class="ghost" data-k="expRemove">${ic('<path d="M9 15l6-6M8 8l-4 4a5 5 0 0 0 7 7l2-2m3-1 4-4a5 5 0 0 0-7-7l-2 2M3 3l18 18"/>')}Remove</button></div>
@@ -1312,8 +1308,8 @@ document.addEventListener('input',({target:t})=>{
   const input=$('#expSearch');input.focus({preventScroll:true});input.setSelectionRange(start,end);
  }else if(key==='from'||key==='to')$('#expMonth').value='';
 });
-function classifyExpense(e,expense){
- opt('/ledger/expense',{id:e.id,dir:e.dir,previous:e.expense||null,expense},l=>{
+function classifyExpense(e,expense,confirmed=false){
+ opt('/ledger/expense',{id:e.id,dir:e.dir,previous:e.expense||null,expense,confirmed},l=>{
   l.rows.find(x=>x.id===e.id).expense=expense;
  });
 }
@@ -1321,7 +1317,14 @@ function saveExpense(){
  const S=V.sh,e=S.original,expense=$('#expCat').value||$('#expCustom').value.trim();
  if(!expense)return msg('se','Enter a category.');
  if(S.entryDir==='i'&&!D.income)return msg('se','Refresh to connect to the updated Worker.');
- if(S.copy)return classifyExpense(e,expense);
+ if(S.copy&&cardRow(e)){
+  if(otherClassified(e))return msg('se','The other side is already in Expenses. Remove it first.');
+  // Repayments are not reliably marked. Ask for every manual card classification.
+  return cfm('Count as '+(e.dir==='i'?'Income':'Expense')+'?',
+   'Including a repayment or internal transfer may distort Income, Expenses and Savings reports. Only one side of a linked transfer can be counted. Balances stay unchanged.',
+   'Confirm',()=>{if(V.sh===S)classifyExpense(e,expense,true)},'quick');
+ }
+ if(S.copy||$('#ea').disabled)return classifyExpense(e,expense);
  const amt=readAmount($('#ea').value),date=$('#ed').value,acc=S.acc,note=$('#en').value.trim();
  if(!(amt>0)||!date||acc<0||!ddAll().some(a=>a.id===acc))return msg('se','Check amount, date and account.');
  if(!D.expenses)return msg('se','Refresh to connect to the updated Worker.');
@@ -1335,7 +1338,7 @@ function saveExpense(){
  });
 }
 function lSheet(d,e,dr,selectedAccount){if(legacyTransfer(e))return olderTransfer(e);const o=d==='o',ac=LG().accts,dv=(ac.find(x=>x.isdef)||{}).id||(ac.some(x=>x.id===V.la)||V.la===0?V.la:(ac.length?ac[0].id:0));V.sh={t:'le',dir:o?'g':'r',acc:dr?dr.acc:e?(e.acc||0):(selectedAccount??dv),an:dr?dr.an:'',id:e?e.id:0};
- sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?amRow(e.expense?'expEdit':'expCopy',expenseWallet,e.expense?'Added to Expenses ✓':'Copy to Expenses',e.id,0,1):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
+ sheet(hd(e?'Edit ledger entry':'New ledger entry')+'<div class="lf"><div class="seg sp"><button class="g '+(o?'on':'')+'" data-k="ldo">Money out</button><button class="r '+(o?'':'on')+'" data-k="ldi">Money in</button></div><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" placeholder="0" value="'+(dr?esc(dr.amt):e?esc(String(e.amt/100)):'')+'"><label for="en">Note (optional)</label><input id="en" maxlength="60" autocomplete="off" value="'+esc(dr?dr.note:e?e.note:'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+esc(dr?dr.d||tod():e?e.d:tod())+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+esc(dr?dr.due||'':e?e.due||'':'')+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label id="lal">'+(o?'Withdraw from':'Credit to')+'</label>'+lDd()+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lsv">Save</button>'+(e?'<div class="am2 expActions">'+amRow('lcp',AMI.xc,'Copy to Khata',e.id,0,1)+(expenseEligible(e)?expenseAction(e):'')+'</div>'+deleteLedgerButton('Delete entry'):''));if(e)formatSheetDates()}
 function lDir(x){V.sh.dir=x;const copy=$('.am2 [data-k="expCopy"],.am2 [data-k="expEdit"]');if(copy)copy.hidden=x!==(LG().rows.find(e=>e.id===V.sh.id)?.dir==='i'?'r':'g');document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(x==='g'?'ldo':'ldi')));const l=$('#lal');if(l)l.textContent=x==='g'?'Withdraw from':'Credit to'}
 function loSheet(){const g=LG();V.sh={t:'lo'};
  sheet(hd('Existing balance')+'<p style="margin:12px 0 0;color:var(--mute)">The money you already have in each bank, card or cash before you start this ledger. Add as many as you need.</p><div class="list" style="margin-top:12px"><div class="row tap" data-k="lac" data-id="0" role="button" tabindex="0">'+accTile('o')+'<div class="g"><b>Cash</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.ob0<0?'bad':'ok')+'">'+sfmt(g.ob0)+'</b></div></div>'+g.accts.map(a=>'<div class="row tap" data-k="lac" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+tyl(a)+'</small></div><div class="r"><b class="'+(a.ob<0?'bad':'ok')+'">'+sfmt(a.ob)+'</b></div></div>').join('')+'</div><button class="pri w" data-k="lan">+ Add bank, card or loan</button><div class="note">Total existing balance: <b>'+sfmt(g.open)+'</b></div><button class="ghost w" data-k="x">Close</button>')}
@@ -1861,7 +1864,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.82';
+const BUILD='1.1.1.83';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}

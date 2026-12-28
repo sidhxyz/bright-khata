@@ -129,10 +129,10 @@ console.log('Income lifecycle, duplicate prevention and sync passed');
 db.exec("UPDATE laccts SET name='HDFC Credit Card' WHERE id=2");
 async function recorded(note,acc=2,dir='i'){
  await post('ledger/add',{dir,acc,note,amt:101,date:'2026-12-28'});
- return (await sync()).ledger.rows.at(-1);
+ return prepare('SELECT * FROM lentries WHERE uid=1 ORDER BY id DESC LIMIT 1').first();
 }
 const cardCredit=await recorded('Cashback');
-const cashback={id:cardCredit.id,dir:'i',expense:'Cashback'};
+const cashback={confirmed:true,id:cardCredit.id,dir:'i',expense:'Cashback'};
 const financial=async()=>{
  const {ledger,entries}=await sync();
  return {entries,...ledger,rows:ledger.rows.map(({expense,...row})=>row)};
@@ -147,13 +147,58 @@ assert.equal(incremental.ledger.rows.at(-1).expense,'Cashback');
 await post('ledger/edit',{...cashback,note:'Cashback',amt:101,date:cardCredit.d,acc:2,original:incremental.ledger.rows.at(-1)});
 await post('ledger/expense',{...cashback,expense:null,previous:'Cashback'});
 assert.deepEqual(await financial(),initial);
-for(const [note,acc,dir] of [['Card bill payment',2,'i'],['Loan repayment',1,'o'],['Credit card payment',0,'o'],['Cashback reversal',2,'i'],['Rewards',loan,'i'],['Refund',2,'i']]){
- const row=await recorded(note,acc,dir);
- await post('ledger/expense',{...cashback,dir,id:row.id,note:'Cashback'},false);
+// Free text is never evidence of eligibility. Test both directions, including
+// blank notes, categories, Khata-linked rows, and arbitrary payment descriptions.
+for(const dir of ['i','o'])for(const note of ['','Cashback','Rewards','Refund','Credit card repayment','Loan repayment','Self transfer','Other']){
+ const row=await recorded(note,2,dir);
+ assert.equal(row.expense,null);
+ if(note==='Other')prepare("UPDATE lentries SET cat='Other',eid=123 WHERE id=?").bind(row.id).run();
+ const snapshot=await financial(),body={dir,id:row.id,expense:'Others'};
+ await post('ledger/expense',body,false);
+ await post('ledger/expense',{...body,confirmed:'true'},false);
+ await post('ledger/expense',{...body,confirmed:true,dir:dir==='i'?'o':'i'},false);
+ await post('ledger/expense',{...body,confirmed:true});
+ await post('ledger/expense',{...body,confirmed:true},false);
+ await post('ledger/expense',{...body,previous:'Others',expense:'Custom'});
+ assert.equal(prepare('SELECT expense FROM lentries WHERE id=?').bind(row.id).first().expense,'Custom');
+ await post('ledger/expense',{...body,previous:'Custom',expense:null});
+ assert.deepEqual(await financial(),snapshot);
 }
-for(const [note,acc,dir] of [['Reward points',2,'i'],['Lunch',2,'o'],['Cashback',0,'i'],['Gift',1,'i'],['Food',0,'o'],['Taxi',1,'o']]){
+for(const [note,acc,dir] of [['Cashback',0,'i'],['Gift',1,'i'],['Food',0,'o'],['Taxi',1,'o']]){
  const row=await recorded(note,acc,dir),snapshot=await financial();
  await post('ledger/expense',{id:row.id,dir,expense:note});
  assert.deepEqual(await financial(),snapshot);
 }
-console.log('HDFC cashback, reward eligibility and unchanged financial rows passed');
+const pending=await recorded('Pending');
+prepare('UPDATE lentries SET pend=1 WHERE id=?').bind(pending.id).run();
+await post('ledger/expense',{...cashback,id:pending.id},false);
+await post('ledger/expense',{...cashback,id:2},false);
+await post('ledger/expense',{...cashback,id:(await recorded('Loan',loan)).id},false);
+db.exec("INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Second card','c',0)");
+const to=prepare('SELECT max(id) AS id FROM laccts').first().id;
+const date='2026-12-28',amt=101;
+const tag=e=>({id:e.id,dir:e.dir,expense:'Others',confirmed:true});
+const untag=e=>({...tag(e),confirmed:false,previous:'Others',expense:null});
+async function onlyOne(a,b){
+ const snapshot=await financial();
+ await post('ledger/expense',tag(a));
+ await post('ledger/expense',tag(b),false);
+ await post('ledger/expense',untag(a));
+ await post('ledger/expense',tag(b));
+ await post('ledger/expense',tag(a),false);
+ await post('ledger/expense',untag(b));
+ assert.deepEqual(await financial(),snapshot);
+}
+await post('ledger/transfer',{from:2,to,date,amt});
+await onlyOne(...(await sync()).ledger.rows.slice(-2));
+const a=await recorded('Old',2,'o'),b=await recorded('Old',to,'i');
+prepare("UPDATE lentries SET cat='Transfer' WHERE id IN (?,?)").bind(a.id,b.id).run();
+const pairing={id:a.id,other:b.id,from:2,to,date,amt};
+await post('ledger/expense',tag(a));await post('ledger/expense',tag(b));
+await post('ledger/link-transfer',pairing,false);
+await post('ledger/expense',untag(b));
+await post('ledger/link-transfer',pairing);
+await post('ledger/expense',tag(b),false);
+await post('ledger/expense',untag(a));
+await onlyOne(a,b);
+console.log('Manual card classification, confirmations, transfer pairing and removal passed');

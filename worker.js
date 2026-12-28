@@ -509,15 +509,6 @@ async function ledgerDueCheck(env,q,uid){
   rows=>saveReminders(env,q,rows.map(x=>x.id),false,today));
 }
 
-// Card credits have no separate reward flag. Check the recorded description,
-// never the category chosen in the copy form.
-function ledgerCreditType(note,dir){
- const text=String(note||'').toLowerCase().replace(/[^a-z0-9]+/g,' ');
- if(/\b(?:self transfer|internal transfer|balance transfer|loan repayment|loan payment|emi|repayment|pay off|card bill|cc bill|card payment|cc payment|credit card payoff)\b/.test(text))return 'excluded';
- if(dir==='i'&&/\b(?:refund|reversal|reversed|chargeback|loan|borrowed|payment received|bill payment)\b/.test(text))return 'excluded';
- if(/\bcash ?back\b/.test(text))return 'Cashback';
- return /\brewards?\b/.test(text)?'Rewards':'';
-}
 const paise=value=>Number.isSafeInteger(value)?value:NaN;
 const MIG=[
 "CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,ph TEXT NOT NULL UNIQUE,name TEXT NOT NULL,salt TEXT,pw TEXT,tok TEXT,rev INTEGER NOT NULL DEFAULT 1)",
@@ -1235,14 +1226,14 @@ if(p==='/ledger/link-transfer'){
  if(![id,other,amt,from,to].every(Number.isSafeInteger)||id===other||from===to||amt<=0||!calendarDate(date))return er('Choose two matching transfer records.');
  const transfer=crypto.randomUUID();
  const result=await q.prepare(`WITH pair AS MATERIALIZED (
-   SELECT id FROM lentries
+   SELECT id,expense FROM lentries
    WHERE uid=?1 AND cat='Transfer' AND transfer_id IS NULL AND eid IS NULL AND pend=0
     AND amt=?2 AND d=?3 AND ((id=?4 AND dir='o' AND acc=?5) OR (id=?6 AND dir='i' AND acc=?7))
   )
   UPDATE lentries SET transfer_id=?8,cat='Transfer'
-  WHERE id IN (SELECT id FROM pair) AND (SELECT COUNT(*) FROM pair)=2
+  WHERE id IN (SELECT id FROM pair) AND (SELECT COUNT(*) FROM pair)=2 AND (SELECT COUNT(expense) FROM pair)<2
   RETURNING id`).bind(u.id,amt,date,id,from,other,to,transfer).all();
- if(result.results.length!==2)return er('These records no longer match. Refresh and check both entries.',409);
+ if(result.results.length!==2)return er('Check both records. Remove one classification if both sides are in Expenses.',409);
  await bump(env,'id=?',u.id);
  return J({ok:1,transfer_id:transfer});
 }
@@ -1253,19 +1244,19 @@ if(p==='/ledger/expense'){
  if(!Number.isSafeInteger(b.id)||(!expense&&!b.previous))return er('Select a classified ledger entry.');
  // The existing category column is direction-neutral. Older clients only classify outflows.
  const dir=b.dir==='i'?'i':'o';
- // Match the same owner, account, note and account kind at write time too.
- const row=await q.prepare(`SELECT l.acc,l.note,a.kind FROM lentries l LEFT JOIN laccts a
-  ON a.id=l.acc AND a.uid=l.uid WHERE l.uid=? AND l.id=? AND l.dir=?`).bind(u.id,b.id,dir).first();
- if(!row)return er('Entry changed or ineligible. Refresh and try again.',409);
- const type=ledgerCreditType(row.note,dir);
- if(expense&&(type==='excluded'||row.kind==='l'||(dir==='i'&&row.kind==='c'&&!type)))
-  return er('This entry is not eligible for classification.',409);
- const changed=await q.prepare(`UPDATE lentries SET expense=? WHERE uid=? AND id=? AND expense IS ?
-   AND dir=? AND pend=0 AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
-   AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))
-   AND acc=? AND note IS ? AND (acc=0 OR EXISTS(
-    SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind=?)) RETURNING id`)
-   .bind(expense||null,u.id,b.id,b.previous||null,dir,row.acc,row.note,row.kind??null).first();
+ // Confirm new card links on the server regardless of note or category.
+ // Compare and set in one statement so competing devices cannot count both legs.
+ const changed=await q.prepare(`UPDATE lentries SET expense=?1 WHERE uid=?2 AND id=?3
+   AND expense IS ?4 AND dir=?5 AND pend=0
+   AND (expense IS NOT NULL OR
+    (?6=1 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
+    OR (transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
+      AND (dir='o' OR (eid IS NULL AND COALESCE(cat,'')=''))
+      AND (acc=0 OR EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='b'))))
+   AND (?1 IS NULL OR transfer_id IS NULL OR NOT EXISTS(
+    SELECT 1 FROM lentries peer WHERE peer.uid=lentries.uid AND peer.transfer_id=lentries.transfer_id
+    AND peer.id<>lentries.id AND peer.expense IS NOT NULL))
+   RETURNING id`).bind(expense||null,u.id,b.id,b.previous||null,dir,b.confirmed===true?1:0).first();
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }
@@ -1277,9 +1268,9 @@ if(p==='/ledger/add'||p==='/ledger/edit'){
  const account=acc?await q.prepare('SELECT kind FROM laccts WHERE id=? AND uid=?').bind(acc,u.id).first():null;
  if(acc&&!account)return er('This account was removed. Pick another.');
  // Existing linked card income can be edited in place. New direct income
- // is still restricted to cash/bank, and payments cannot become card income.
+ // is still restricted to cash/bank. Only explicit classification links cards.
  const cardEdit=p==='/ledger/edit'&&dir==='i'&&account?.kind==='c';
- const debt=dir==='i'&&acc&&account.kind!=='b'&&(!cardEdit||ledgerCreditType(note,dir)==='excluded');
+ const debt=dir==='i'&&acc&&account.kind!=='b'&&!cardEdit;
  if(expense&&debt)return er('Choose cash or a bank account for income.');
  if(p==='/ledger/add'){if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=20000)return er('Your ledger is full.');
   // Check ownership again inside the receipt batch if another device removed the account.
