@@ -17,12 +17,12 @@ const call=async(path,body,uid=1)=>{
 const ok=async(...args)=>{const r=await call(...args);assert.equal(r.status,200,JSON.stringify(r));return r};
 const conflict=async(...args)=>assert.equal((await call(...args)).status,409);
 const rows=sql=>db.prepare(sql).all(),one=sql=>db.prepare(sql).get();
-const date='2026-12-28',credit={dir:'i',amt:7512,acc:1,date};
+const date='2026-12-28',credit={note:'Payment',dir:'i',amt:7512,acc:1,date};
 const sync=()=>ok('sync',{rev:-1});
 const image=()=>['entries','lentries','laccts','ledgers'].map(t=>rows('SELECT * FROM '+t+' ORDER BY 1'));
 const race=async(p,x,y)=>assert.deepEqual((await Promise.all([call(p,x),call(p,y)])).map(z=>z.status).sort(),[200,409]);
 await ok('ledger/add',{...credit,operationId:'first-original-001'});
-const copy={sourceId:1,phone:b,dir:'r',amt:7512,date};
+const copy={note:credit.note,sourceId:1,phone:b,dir:'r',amt:7512,date};
 await race('entry/copy',copy,copy);
 const copied=image();
 await conflict('entry/copy',{...copy,phone:c});
@@ -44,10 +44,10 @@ await conflict('ledger/edit',{...credit,id:1,expense:'Salary',original:{}});
 await conflict('ledger/edit',{...credit,id:1,expectedLv:null});
 assert.deepEqual(image(),prior);
 await ok('ledger/edit',{...credit,id:1,expectedLv:(await sync()).lv});
-await ok('ledger/transfer',{from:0,to:1,date,amt:2500,operationId:'transfer-origin-001'});
+await ok('ledger/transfer',{out:'Transfer',in:'Transfer',from:0,to:1,date,amt:2500,operationId:'transfer-origin-001'});
 const pair=rows("SELECT * FROM lentries WHERE transfer_id IS NOT NULL");
 const lv=(await sync()).lv;
-const edit=(x,amt)=>({id:x.id,dir:x.dir,transfer_id:x.transfer_id,amt,acc:x.acc,date,expectedLv:lv});
+const edit=(x,amt)=>({note:x.note,id:x.id,dir:x.dir,transfer_id:x.transfer_id,amt,acc:x.acc,date,expectedLv:lv});
 await race('ledger/revise',edit(pair[0],6000),edit(pair[1],7000));
 assert.equal(one("SELECT count(DISTINCT amt) n FROM lentries WHERE transfer_id IS NOT NULL").n,1);
 await conflict('ledger/revise',edit(pair[1],7500));
@@ -175,7 +175,7 @@ console.log('Legacy copy, move, pair and ordinary edit gates, reads and intentio
 
 // Two devices each see the last two available slots for a paired transfer.
 db.exec("DELETE FROM lentries WHERE id IN (SELECT id FROM lentries WHERE uid=3 AND transfer_id IS NULL AND amt=1 ORDER BY id DESC LIMIT "+(capacity()-19998)+")");
-const endPair=i=>call('ledger/transfer',{from:0,to:3,date,amt:75,operationId:'last-transfer-slot-0'+i},3);
+const endPair=i=>call('ledger/transfer',{out:'Transfer',in:'Transfer',from:0,to:3,date,amt:75,operationId:'last-transfer-slot-0'+i},3);
 assert.equal(capacity(),19998);
 let arrivals=0,unlock;
 const gate=new Promise(resolve=>{unlock=resolve});

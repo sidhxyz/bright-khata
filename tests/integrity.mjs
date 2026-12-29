@@ -18,7 +18,7 @@ const call=async(p,b={},id=1,status=200)=>{
 };
 const rows=sql=>db.prepare(sql).all().map(r=>({...r}));
 const one=sql=>Object.values(rows(sql)[0])[0];
-const entry={phone,amt:10005,dir:'g',date:'2026-01-01',lacc:0,operationId:'fixture-entry-0001'};
+const entry={note:'Original',phone,amt:10005,dir:'g',date:'2026-01-01',lacc:0,operationId:'fixture-entry-0001'};
 await call('entry',{...entry,lacc:999},1,409);
 assert.equal(one('select count(*) from entries'),0);
 // Simulate another device removing an account between preflight and commit.
@@ -32,8 +32,8 @@ await call('entry',{...entry,lacc:1},1,409);
 assert.equal(one('SELECT count(*) FROM entries'),0);
 assert.equal(one('SELECT count(*) FROM receipts'),0);
 await call('entry',entry);
-const original={amt:10005,d:entry.date,note:'',due:'',kh:''};
-const edit={id:1,original,amt:10001,date:entry.date};
+const original={amt:10005,d:entry.date,note:entry.note,due:'',kh:''};
+const edit={note:entry.note,id:1,original,amt:10001,date:entry.date};
 await call('entry/edit',edit);
 await call('entry/edit',{...edit,amt:10005,note:'stale'},2,409);
 assert.deepEqual(rows('SELECT DISTINCT amt FROM lentries WHERE eid=1'),[{amt:10001}]);

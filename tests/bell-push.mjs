@@ -68,7 +68,7 @@ await api('','push/open',one,401);
 const before=payloads.length;
 await api('b','sync');await api('b','sync');
 assert.equal(payloads.length,before);
-await api('a','entry',{lacc:0,phone,amt:1000,dir:'g',kh:'Example',operationId:'bell-test-entry-0001'});
+await api('a','entry',{note:'Purchase',lacc:0,phone,amt:1000,dir:'g',kh:'Example',operationId:'bell-test-entry-0001'});
 // Concurrent sends can finish in either order. Only the second device opted into details.
 const incoming=payloads.slice(before).sort((a,b)=>a.sid-b.sid);
 assert.deepEqual(incoming.map(x=>[x.sid,x.uid,x.ref]),[[1,2,'t:1'],[2,2,'t:1']]);
@@ -150,7 +150,7 @@ for(status of [0,429,503]){
  assert.equal(queued.filter(x=>x.msg.ref==='n:'+id).length,2);
 }
 status=503;
-await api('a','entry',{lacc:0,phone,amt:525,dir:'g',operationId:'bell-test-entry-0002'});
+await api('a','entry',{note:'Purchase',lacc:0,phone,amt:525,dir:'g',operationId:'bell-test-entry-0002'});
 assert.equal(db.prepare('SELECT count(*) n FROM entries WHERE amt=525').get().n,1);
 status=404;
 await api('c','push/test',{},409);

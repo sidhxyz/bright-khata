@@ -72,34 +72,36 @@ try{
   await post('ledger/acc',{act:'edit',id:1,name:'Invalid',kind:'c',amt:0,bday:1,dmode:'days',dval:20,...invalid},false);
  }
  assert.deepEqual(db.prepare('SELECT * FROM laccts ORDER BY id').all(),beforeScheduleTests);
- for(const amt of [1.1,null,'123',0,-1,1e11])await post('ledger/add',{amt},false);
- await post('ledger/add',{amt:123,dir:'i'});
- await post('ledger/edit',{expectedLv:(await post('sync')).lv,id:1,amt:234,dir:'o'});
+ for(const amt of [1.1,null,'123',0,-1,1e11])await post('ledger/add',{note:'Posting',amt},false);
+ await post('ledger/add',{note:'Posting',amt:123,dir:'i'});
+ await post('ledger/edit',{note:'Posting',expectedLv:(await post('sync')).lv,id:1,amt:234,dir:'o'});
  assert.equal(prepare('SELECT amt FROM lentries').first().amt,234);
  await post('ledger/del',{id:1});
- await post('ledger/transfer',{from:0,to:1,amt:10000});
+ await post('ledger/transfer',{out:'Transfer',in:'Transfer',from:0,to:1,amt:10000});
  const rows=()=>db.prepare('SELECT * FROM lentries ORDER BY id').all();
  const [a,z]=(await post('sync')).ledger.rows;
  assert(a.transfer_id&&a.transfer_id===z.transfer_id);
- const edit={expectedLv:(await post('sync')).lv,id:a.id,amt:999,dir:'o',date:'2026-02-01',acc:0};
+ const edit={note:'Transfer',expectedLv:(await post('sync')).lv,id:a.id,amt:999,dir:'o',date:'2026-02-01',acc:0};
  await post('ledger/edit',edit,false);
  await post('ledger/del',{id:a.id},false);
  edit.transfer_id=a.transfer_id;
- await post('ledger/edit',{...edit,acc:1},false);
- await post('ledger/edit',{...edit,dir:'i'},false);
+ await post('ledger/edit',{note:'Posting',...edit,acc:1},false);
+ await post('ledger/edit',{note:'Posting',...edit,dir:'i'},false);
  await post('ledger/edit',edit);
  assert.deepEqual(rows().map(e=>[e.amt,e.d,e.dir]),[[999,edit.date,'o'],[999,edit.date,'i']]);
  const opposite={...edit,expectedLv:(await post('sync')).lv,id:z.id,acc:1,dir:'i',due:'2026-02-02'};
  await post('ledger/edit',opposite);
  edit.expectedLv=(await post('sync')).lv;
  const unchanged=rows();
- await post('ledger/edit',{...edit,date:'2026-02-03',amt:200},false);
+ await post('ledger/edit',{note:'Posting',...edit,date:'2026-02-03',amt:200},false);
  assert.deepEqual(rows(),unchanged);
- await post('ledger/edit',{...edit,date:opposite.due});
+ await post('ledger/edit',{note:'Posting',...edit,date:opposite.due});
  assert(rows().every(row=>row.d===opposite.due));
- await post('ledger/del',edit);
+ await post('ledger/del',edit,false); // stale paired delete
+ assert.equal(rows().length,2);
+ await post('ledger/del',{...edit,expectedLv:(await post('sync')).lv});
  assert.equal(rows().length,0);
- await post('ledger/add',{amt:123,dir:'i',date:'2024-01-01',due:'2024-01-02'});
+ await post('ledger/add',{note:'Posting',amt:123,dir:'i',date:'2024-01-01',due:'2024-01-02'});
  await worker.scheduled({},env,{});
  await worker.scheduled({},env,{});
  assert.deepEqual(db.prepare("SELECT amt FROM notes WHERE kind='ldue'").all().map(n=>n.amt),[123]);
@@ -109,7 +111,7 @@ try{
  const [out,first,second]=rows();
  const pair={id:out.id,other:second.id,amt:1000,date:out.d,from:0,to:1};
  await post('ledger/del',{id:out.id},false);
- await post('ledger/edit',{id:out.id,dir:'o',amt:999},false);
+ await post('ledger/edit',{note:'Posting',id:out.id,dir:'o',amt:999},false);
  await post('ledger/link-transfer',{...pair,amt:999},false);
  await post('ledger/link-transfer',{...pair,other:out.id},false);
  assert.deepEqual(rows(),[out,first,second]);
@@ -127,7 +129,7 @@ try{
  for(const [name,amt,change] of [['Paid',-100000,100000],['Partial',-100000,40000],['Credit',-100000,110000],['Limit',200000,-4500],['Unused',200000,0],['Zero',0,-700]]){
   await post('ledger/acc',{act:'add',name,kind:'c',amt,bday:day,dmode:'date',dval:day});
   const acc=prepare('SELECT id FROM laccts WHERE name=?').bind(name).first().id;
-  if(change)await post('ledger/add',{acc,amt:Math.abs(change),dir:change>0?'i':'o',date:today});
+  if(change)await post('ledger/add',{note:'Posting',acc,amt:Math.abs(change),dir:change>0?'i':'o',date:today});
   if(name==='Partial')db.prepare("INSERT INTO lentries(uid,dir,amt,d,acc,pend) VALUES(1,'i',60000,?,?,1)").run(today,acc);
  }
  await worker.scheduled({},env,{});
@@ -137,24 +139,24 @@ try{
  db.exec('DELETE FROM lentries');
  // Phase two: repeat the same submission and allow distinct intentional entries.
  for(const date of ['2026-02-29','2026-02-31','2025-13-01','2025-1-1','0000-01-01']){
-  await post('ledger/add',{amt:100,date},false);
-  await post('ledger/transfer',{amt:100,from:0,to:1,date},false);
+  await post('ledger/add',{note:'Posting',amt:100,date},false);
+  await post('ledger/transfer',{out:'Transfer',in:'Transfer',amt:100,from:0,to:1,date},false);
   await post('entry',{phone:'9000000001',amt:100,due:date},false);
  }
- const purchase={operationId:'test-transaction-01',amt:111,dir:'o',date:'2024-02-29'};
+ const purchase={note:'Posting',operationId:'test-transaction-01',amt:111,dir:'o',date:'2024-02-29'};
  await post('ledger/add',purchase);
  assert.equal((await post('ledger/add',purchase)).replayed,true);
- await post('ledger/add',{...purchase,amt:112},false);
- await post('ledger/add',{...purchase,operationId:'test-transaction-02'});
+ await post('ledger/add',{note:'Posting',...purchase,amt:112},false);
+ await post('ledger/add',{note:'Posting',...purchase,operationId:'test-transaction-02'});
  assert.equal(rows().length,2);
  await post('ledger/del',{id:rows()[0].id});
  await post('ledger/add',purchase);
  assert.equal(rows().length,1);
- const transfer={operationId:'test-transaction-03',amt:200,from:0,to:1};
+ const transfer={out:'Transfer',in:'Transfer',operationId:'test-transaction-03',amt:200,from:0,to:1};
  await post('ledger/transfer',transfer);
  await post('ledger/transfer',transfer);
  assert.equal(rows().length,3);
- const shared={operationId:'test-transaction-04',amt:300,phone:'9000000001',dir:'g',lacc:0};
+ const shared={note:'Shared',operationId:'test-transaction-04',amt:300,phone:'9000000001',dir:'g',lacc:0};
  await post('entry',shared);
  await post('entry',shared);
  assert.equal(prepare('SELECT count(*) n FROM entries').first().n,1);
@@ -180,7 +182,7 @@ try{
  }),env,{});
  assert.equal(prepare('SELECT COUNT(*) n FROM sess').first().n,0);
  const count=rows().length;
- await post('ledger/add',{amt:100,dir:'i'},false);
+ await post('ledger/add',{note:'Posting',amt:100,dir:'i'},false);
  assert.equal(rows().length,count);
  db.exec('DELETE FROM lentries');
  db.exec("DROP INDEX transfer_leg; ALTER TABLE lentries DROP COLUMN transfer_id; UPDATE meta SET v='28' WHERE k='mig'; INSERT INTO lentries(uid,amt,dir,d,cat) VALUES(1,200,'i','2026-01-01','Transfer')");

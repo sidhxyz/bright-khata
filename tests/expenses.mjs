@@ -52,7 +52,7 @@ await post('ledger/del',{id});
 await check(0,0);
 await post('ledger/add',request);
 await check(0,0);
-await post('ledger/transfer',{from:1,to:2,amt:500,date:chai.date});
+await post('ledger/transfer',{out:'Transfer',in:'Transfer',from:1,to:2,amt:500,date:chai.date});
 const pair=(await sync()).ledger.rows.filter(e=>e.transfer_id);
 assert.equal(pair.length,2);
 for(const row of pair){
@@ -62,7 +62,7 @@ for(const acc of [0,2]){
  await post('ledger/add',{...chai,acc,operationId:'expense-account-'+acc});
  const row=(await sync()).ledger.rows.at(-1);
  assert.deepEqual([row.acc,row.dir,row.amt,row.expense],[acc,'o',500,'Food']);
- await post('ledger/edit',{expectedLv:(await sync()).lv,id:row.id,acc,dir:'i',amt:500,date:chai.date});
+ await post('ledger/edit',{expectedLv:(await sync()).lv,id:row.id,note:row.note,acc,dir:'i',amt:500,date:chai.date});
  assert.equal((await sync()).ledger.rows.at(-1).expense,null);
  await post('ledger/expense',{id:row.id,expense:'Food'},false);
 }
@@ -131,7 +131,8 @@ Date.now=()=>realNow()+120000;
 // Existing card credit: classification is metadata, never another posting.
 db.exec("UPDATE laccts SET name='HDFC Credit Card' WHERE id=2");
 async function recorded(note,acc=2,dir='i'){
- await post('ledger/add',{dir,acc,note,amt:101,date:'2026-12-28'});
+ if(!note)prepare("INSERT INTO lentries(uid,dir,acc,note,amt,d) VALUES(1,?,?,'',101,'2026-12-28')").bind(dir,acc).run(); // Historical blank note
+ else await post('ledger/add',{dir,acc,note,amt:101,date:'2026-12-28'});
  return prepare('SELECT * FROM lentries WHERE uid=1 ORDER BY id DESC LIMIT 1').first();
 }
 const cardCredit=await recorded('Cashback');
@@ -200,7 +201,7 @@ async function onlyOne(a,b){
  await post('ledger/expense',untag(b));
  assert.deepEqual(await financial(),snapshot);
 }
-await post('ledger/transfer',{from:2,to,date,amt});
+await post('ledger/transfer',{out:'Transfer',in:'Transfer',from:2,to,date,amt});
 await onlyOne(...(await sync()).ledger.rows.slice(-2));
 const a=await recorded('Old',2,'o'),b=await recorded('Old',to,'i');
 prepare("UPDATE lentries SET cat='Transfer' WHERE id IN (?,?)").bind(a.id,b.id).run();
@@ -229,7 +230,7 @@ function economicSavings(postings,principal=new Map()){
  return net;
 }
 for(const [fromAccount,toAccount,manual] of [[1,2,12345],[2,1,-12345]]){
- await post('ledger/transfer',{from:fromAccount,to:toAccount,date,amt:12345});
+ await post('ledger/transfer',{out:'Transfer',in:'Transfer',from:fromAccount,to:toAccount,date,amt:12345});
  const both=(await sync()).ledger.rows.slice(-2);
  assert(both[0].transfer_id&&both[0].transfer_id===both[1].transfer_id);
  const leg=both.find(r=>r.acc===2);
