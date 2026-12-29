@@ -54,7 +54,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
      writes.push([p,b.operationId===undefined,b.reviewVersion.rev]);
      throw Error('interrupted');
     };
-    for(const path of ['/ledger/del','/entry/act','/ledger/revise']){
+    for(const path of ['/ledger/del','/entry/act','/ledger/revise','/ledger/acc','/party/delete']){
      await api(path,{id:7,expectedLv:7},true).catch(()=>{});
      if(!failedWrite||!await slot(D.pendingOwner))throw Error('Missing encrypted review');
      failedWrite=null;await recoverWrite();
@@ -64,7 +64,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
      if(await slot(D.pendingOwner))throw Error('Review not acknowledged');
     }
     return writes;
-   }),[['/ledger/del',true,9],['/entry/act',true,9],['/ledger/revise',true,9]]);
+   }),[['/ledger/del',true,9],['/entry/act',true,9],['/ledger/revise',true,9],['/ledger/acc',true,9],['/party/delete',true,9]]);
    await ctx.close();ctx=null;
   }
   console.log('Three browser starts, owner isolation and exact retry passed');
