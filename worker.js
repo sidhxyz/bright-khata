@@ -828,11 +828,12 @@ async function pairPurge(q,u,ph,party,last){
  const pair='SELECT id FROM entries WHERE '+KPR;
  const claim=q.prepare(`INSERT INTO meta(k,v) SELECT ?3,'1'
  WHERE EXISTS(SELECT 1 FROM parties WHERE uid=?4 AND id=?5 AND ph=?2)
+ AND EXISTS(SELECT 1 FROM users WHERE id=?4 AND rev=?7 AND lv=?8)
  AND COALESCE((SELECT MAX(id) FROM entries WHERE ${KPR}),0)=?6
  AND NOT EXISTS(SELECT 1 FROM users o WHERE o.ph=?2 AND
   (EXISTS(SELECT 1 FROM parties WHERE uid=o.id AND ph=?1) OR
    NOT EXISTS(SELECT 1 FROM cuts WHERE uid=o.id AND ph=?1 AND cut>=?6)))
- RETURNING k`).bind(u.ph,ph,key,u.id,party,last);
+ RETURNING k`).bind(u.ph,ph,key,u.id,party,last,u.rev,u.lv);
  const run=sql=>q.prepare(sql+' AND '+guard).bind(u.ph,ph,key);
  const batch=await q.batch([claim,
   ...['dues','dstage','cutx','lentries'].map(t=>run('DELETE FROM '+t+' WHERE '+(t==='lentries'?'own=0 AND ':'')+'eid IN ('+pair+')')),
@@ -1044,6 +1045,66 @@ function pageTotals(q,uid){
   MAX(CASE WHEN pend=0 THEN d||'|'||printf('%010d',id) END) last
   FROM lentries WHERE uid=? GROUP BY acc`).bind(uid);
 }
+// Scope identifiers come from the authenticated session. Only the fixed predicates
+// below are composed into SQL. Offset-free seeks preserve ties on the posting date.
+const monthNames=Array.from({length:12},(_,i)=>new Date(Date.UTC(2024,i,10)).toLocaleDateString('en-IN',{month:'short',timeZone:'UTC'}));
+function searchText(){
+ const n='CAST(amt/100 AS INTEGER)',frac="printf('.%02d',amt%100)";
+ const group=depth=>{
+  if(!depth)return n;
+  const units=10**(3+2*(depth-1));
+  return 'CASE WHEN '+n+'<'+units+' THEN '+group(depth-1)+' ELSE ('+n+'/'+units+')'+
+   Array.from({length:depth},(_,j)=>{const power=depth-j-1;return "||printf(',%0"+(power?2:3)+"d',"+n+"/"+(power?10**(2*power+1):1)+"%"+(power?100:1000)+")"}).join('')+' END';
+ };
+ const day="substr(d,9,2)||' '||CASE substr(d,6,2) "+monthNames.map((m,i)=>"WHEN '"+String(i+1).padStart(2,'0')+"' THEN '"+m+"'").join(' ')+" ELSE '' END||' '||substr(d,1,4)";
+ return "lower(COALESCE(note,'')||' '||COALESCE(cat,'')||' '||accountName||' '||"+day+"||' ₹'||("+group(4)+")||"+frac+"||' '||rtrim(rtrim("+n+"||"+frac+",'0'),'.')||' '||"+n+"||"+frac+")";
+}
+const ledgerSearchText=searchText();
+async function scopedLedger(q,u,b,exporting){
+ const f=b.filter||{},term=String(f.query||'').trim().toLowerCase(),after=b.after;
+ if(b.scope!==await readOwner(u)||b.lv!==u.lv||!Number.isSafeInteger(b.cursor))return er('Refresh ledger.',409);
+ if(!['i','o','n','all'].includes(f.type)||[f.from,f.to].some(d=>d&&!calendarDate(d))||
+    after&&(!Number.isSafeInteger(after.id)||typeof after.d!=='string'||f.due&&!exporting&&typeof after.due!=='string'))return er('Invalid selection.');
+ const args=[u.id],param=x=>{args.push(x);return '?'+args.length};
+ const dates=[];
+ if(f.from)dates.push('d>='+param(f.from));
+ const end=f.to?param(f.to):null;
+ if(end)dates.push('d<='+end);
+ if(f.due)dates.push("due IS NOT NULL AND due<>''");
+ const period=dates.join(' AND ')||'1';
+ const preds=[period];
+ if(exporting)preds.push('pend=0');
+ if(f.type==='n')preds.push('pend=1');
+ else if(f.type!=='all')preds.push('dir='+param(f.type));
+ if(term){
+  let target=ledgerSearchText;
+  // SQLite lower() folds ASCII only. Handle ordinary non-ASCII case pairs too.
+  const pairs=[...new Set([...term].filter(x=>x.charCodeAt(0)>127&&x.toUpperCase()!==x))];
+  if(pairs.length>32)return er('Please use a shorter search.');
+  for(const ch of pairs)target='replace('+target+','+param(ch.toUpperCase())+','+param(ch)+')';
+  preds.push('instr('+target+','+param(term)+')>0');
+ }
+ const matched=preds.join(' AND '),order=f.due&&!exporting?'due,d DESC,id DESC':exporting?'d,id':'d DESC,id DESC';
+ const base="WITH base AS (SELECT l.*,COALESCE(a.name,'Cash') accountName,CASE WHEN l.pend=0 AND COALESCE(a.kind,'b') NOT IN ('c','l') THEN CASE l.dir WHEN 'i' THEN l.amt ELSE -l.amt END ELSE 0 END movement FROM lentries l LEFT JOIN laccts a ON a.id=l.acc AND a.uid=l.uid WHERE l.uid=?1)";
+ const check=q.prepare('SELECT lv,(SELECT COALESCE(MAX(seq),0) FROM ledger_changes WHERE uid=?1) cursor FROM users WHERE id=?1').bind(u.id);
+ const stats=after?q.prepare('SELECT 1'):q.prepare(base+', flags AS (SELECT *,('+matched+') hit FROM base) SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
+  ['i','o'].map(k=>"COALESCE(SUM(CASE WHEN ("+period+") AND pend=0 AND dir='"+k+"' THEN amt ELSE 0 END),0) "+k).join(',')+
+  ',COALESCE(SUM(CASE WHEN '+(end?'d<='+end:'1')+' THEN movement ELSE 0 END),0) closing,'+
+  'COALESCE(SUM(CASE WHEN '+(f.from?'d<?2':'0')+' THEN movement ELSE 0 END),0) prior FROM flags').bind(...args);
+ let seek='';
+ if(after){
+  const bound='(d,id)'+(exporting?'>':'<')+'('+param(after.d)+','+param(after.id)+')';
+  if(f.due&&!exporting){const a=param(after.due);seek=' AND (due>'+a+' OR (due='+a+' AND '+bound+'))'}
+  else seek=' AND '+bound;
+ }
+ const sql=exporting?base+' SELECT '+pageFields+' FROM base WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 1000':
+  base+', running AS (SELECT *,SUM(movement) OVER (ORDER BY d,id ROWS UNBOUNDED PRECEDING) running FROM base) SELECT '+pageFields+',running FROM running WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 50';
+ const [state,totals,page]=await q.batch([check,stats,q.prepare(sql).bind(...args)]);
+ const meta=state.results[0];
+ if(!meta||meta.lv!==b.lv||meta.cursor!==b.cursor)return er('Ledger changed. Refresh before continuing.',409);
+ return J({...meta,stats:after?undefined:totals.results[0],rows:page.results});
+}
+
 const main=async(req,env,ctx)=>{
 const url=new URL(req.url),p=url.pathname,q=env.DB;
 if(req.method==='OPTIONS')return new Response(null,{headers:H});
@@ -1373,10 +1434,15 @@ if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id
   await pingRows(env,changed);return J({ok:1,purged:1})
  }
  // trip 2: hide the old entries from me (deleting again hides the old khata again), clear what was shared back to me, drop waiting shares, remove the party
- await q.batch([q.prepare('INSERT INTO cuts(uid,ph,cut) VALUES(?,?,?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut,old=0').bind(u.id,l.ph,m&&m.m||0),
-  q.prepare('DELETE FROM cutx WHERE uid=?3 AND eid IN (SELECT id FROM entries WHERE '+KPR+')').bind(u.ph,l.ph,u.id),
-  q.prepare('DELETE FROM oldreq WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)').bind(u.ph,l.ph),
-  q.prepare('DELETE FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id)]);
+ const key='hide:'+crypto.randomUUID();
+ const [claimed]=await q.batch([
+  q.prepare('INSERT INTO meta(k,v) SELECT ?1,1 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND rev=?3 AND lv=?4) AND EXISTS(SELECT 1 FROM parties WHERE uid=?2 AND id=?5 AND ph=?6) AND COALESCE((SELECT MAX(id) FROM entries WHERE (a=?8 AND b=?6) OR (a=?6 AND b=?8)),0)=?7 RETURNING k').bind(key,u.id,u.rev,u.lv,+b.id,l.ph,m.m||0,u.ph),
+  q.prepare('INSERT INTO cuts(uid,ph,cut) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM meta WHERE k=?) ON CONFLICT(uid,ph) DO UPDATE SET cut=excluded.cut,old=0').bind(u.id,l.ph,m.m||0,key),
+  q.prepare('DELETE FROM cutx WHERE uid=?3 AND eid IN (SELECT id FROM entries WHERE '+KPR+') AND EXISTS(SELECT 1 FROM meta WHERE k=?4)').bind(u.ph,l.ph,u.id,key),
+  q.prepare('DELETE FROM oldreq WHERE ((a=?1 AND b=?2) OR (a=?2 AND b=?1)) AND EXISTS(SELECT 1 FROM meta WHERE k=?3)').bind(u.ph,l.ph,key),
+  q.prepare('DELETE FROM parties WHERE id=? AND uid=? AND EXISTS(SELECT 1 FROM meta WHERE k=?)').bind(+b.id,u.id,key),
+  q.prepare('DELETE FROM meta WHERE k=?').bind(key)]);
+ if(!claimed.results.length)return er('Party changed. Refresh before deleting.',409);
  if(o)await note(env,o.id,'del',u.ph,u.name,0);   // tell the other person
  await lg(q,'user','party_delete',u.ph,l.ph);await bump(env,'id=?',u.id);return J({ok:1})}
 
@@ -1715,6 +1781,7 @@ if(p==='/party/read'){
  if(changed.results.length)await pingRows(env,changed.results);
  return J({ok:1});
 }
+if(p==='/ledger/query'||p==='/ledger/export')return scopedLedger(q,u,b,p==='/ledger/export');
 if(p==='/ledger/categories'){
  if(b.scope!==await readOwner(u)||!Number.isSafeInteger(b.before)||b.before<=0)return er('Invalid category cursor.',409);
  const [check,categories]=await q.batch([
@@ -1746,6 +1813,13 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
  // window and the affected rows in the same database snapshot.
  const cursors=b.ledgerChanges===1;
  const paging=b.pageSize===50&&cursors&&b.pendingRecovery===1;
+ // All lentries mutations advance this owner-specific cursor. Metadata-only
+ // revisions can reuse the prior snapshot, including previously downloaded pages.
+ let reuse=false;
+ if(paging&&!b.needOwner&&b.reuseRows&&Number.isSafeInteger(b.lv)&&b.lv<u.lv&&
+    Number.isSafeInteger(b.cursor)&&b.cursor>0&&b.reuseRows===await readOwner(u)){
+  reuse=b.cursor===(await q.prepare('SELECT MAX(seq) seq FROM ledger_changes WHERE uid=?').bind(u.id).first()).seq;
+ }
  let partial=!paging&&!b.needOwner&&cursors&&Number.isSafeInteger(b.cursor)&&b.cursor>=0&&Number.isSafeInteger(b.lv)&&b.lv<u.lv;
  // Avoid shipping a partial tail when a client fell outside the retained window.
  // Concurrent writes can still expire the cursor during the batch. Client rechecks sequence.
@@ -1760,7 +1834,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   P("SELECT e.*,CASE WHEN e.st='p' OR e.del IS NOT NULL OR e.ereq IS NOT NULL THEN CAST((SELECT v FROM meta WHERE k='pe:'||e.id) AS INTEGER) END requestAt FROM "+(dl?'chg g CROSS JOIN entries e ON e.id=g.eid AND (g.a=?1 OR g.b=?1) AND g.seq>'+(+cs):'entries e')+' LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND (e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?2)) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 100').bind(u.id),
   sk?S1():P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  sk?S1():paging?ledgerPage(q,u.id,null,false):P('SELECT id,dir,amt,cat,note,d,acc,due,eid,pend,transfer_id,expense'+(b.pendingRecovery===1?',own':'')+' FROM lentries WHERE uid=?'+(partial?' AND id IN (SELECT lid FROM ledger_changes WHERE uid=? AND seq>?)':'')+' ORDER BY id').bind(...(partial?[u.id,u.id,b.cursor]:[u.id])),
+  sk||reuse?S1():paging?ledgerPage(q,u.id,null,false):P('SELECT id,dir,amt,cat,note,d,acc,due,eid,pend,transfer_id,expense'+(b.pendingRecovery===1?',own':'')+' FROM lentries WHERE uid=?'+(partial?' AND id IN (SELECT lid FROM ledger_changes WHERE uid=? AND seq>?)':'')+' ORDER BY id').bind(...(partial?[u.id,u.id,b.cursor]:[u.id])),
   sk?S1():P('SELECT id,name,kind,ob,bday,dmode,dval,isdef,(SELECT od FROM opening_dates WHERE account=laccts.id) od FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t,at FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k,at FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
@@ -1771,16 +1845,18 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   cursors&&!sk?P('SELECT COALESCE(MAX(seq),0) cursor FROM ledger_changes WHERE uid=?').bind(u.id):S1(),
   partial?P('SELECT seq,lid FROM ledger_changes WHERE uid=? AND seq>? ORDER BY seq').bind(u.id,b.cursor):S1(),
   partial?P('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id):S1(),
-  paging&&!sk?pageTotals(q,u.id):S1(),
+  paging&&!sk&&!reuse?pageTotals(q,u.id):S1(),
   paging?P('SELECT lv,rev FROM users WHERE id=?').bind(u.id):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
  if(paging&&(RS[18].results[0]?.lv!==u.lv||RS[18].results[0]?.rev!==u.rev))return er('Ledger changed. Refresh and try again.',409);
- const totals=paging&&!sk?RS[17].results:undefined;
+ if(reuse&&RS[14].results[0]?.cursor!==b.cursor)return er('Ledger changed. Refresh and try again.',409);
+ const totals=paging&&!sk&&!reuse?RS[17].results:undefined;
  const pages=totals&&totals.reduce((n,a)=>n+a.size,0)>LR.length?totals:undefined;
+ const linksSame=typeof b.linkHash==='string'&&b.linkHash===await th(JSON.stringify(L));
  const notesSame=typeof b.notesHash==='string'&&b.notesHash===await th(JSON.stringify(N));
  const reads=owner?RS[0].results:[];
- return J({pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
-  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:notesSame?undefined:N,notesSame:notesSame||undefined,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC,pages},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ return J({ledgerQuery:1,pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
+  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:notesSame?undefined:N,notesSame:notesSame||undefined,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:reuse?undefined:LR,reuseRows:reuse||undefined,accts:AC,pages},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:linksSame?undefined:L,linksSame:linksSame||undefined,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
