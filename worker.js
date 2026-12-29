@@ -1055,7 +1055,8 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   if(!env.ADMIN_TOTP)return er('Configure admin two-step verification before using recovery.',503);
   if(b.confirmed!==true)return er('Independent ownership verification is required.');
   if(!await adminStep(q,env,b.code)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Enter a fresh admin authenticator code. Wait for the next code if already used.')}}
- if(b.act==='list')return J({tf:await tfPending(q),reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,CASE WHEN done=0 THEN tp END code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ // Legacy admin distinguishes Used from Reset by the presence of a code.
+ if(b.act==='list')return J({tf:await tfPending(q),reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,CASE WHEN done=0 THEN tp WHEN length(tp)>0 THEN char(8226) END code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
   if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
    if(r0.done)return er('This temporary password was already used.');if(Date.now()-r0.at>TMPMS)return er('This request expired. Ask the user to send a new one.');

@@ -99,7 +99,9 @@ db.prepare("INSERT INTO sess(uid,h,at,seen) VALUES(?,'sample',?,?)").run(userId,
 db.prepare("INSERT INTO resets(ph,at,tp,done) VALUES(?,?,'OLD',1)").run(user,now);
 const id0=db.prepare('INSERT INTO resets(ph,at) VALUES(?,?)').run(user,now).lastInsertRowid;
 const history=(await admin('list')).reqs.find(r=>r.phone===user&&r.done);
-assert.equal(history.code,null);
+assert.ok(history.code,'Retain Used label for the legacy admin');
+assert.equal(history.code,'•');
+assert.equal((await admin('list')).reqs.find(r=>r.id===id0).code,null);
 const resetArgs={id:id0,phone:user,pw:'fixture-only-1234'};
 const account=()=>db.prepare('SELECT salt,pw,tpw,tpx FROM users WHERE id=?').get(userId);
 const stale=account(),others=()=>db.prepare('SELECT uid,h FROM sess WHERE uid<>? ORDER BY h').all(userId),active=others();
