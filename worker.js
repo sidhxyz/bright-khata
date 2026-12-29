@@ -1055,18 +1055,31 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   if(!env.ADMIN_TOTP)return er('Configure admin two-step verification before using recovery.',503);
   if(b.confirmed!==true)return er('Independent ownership verification is required.');
   if(!await adminStep(q,env,b.code)){await rlFail(q,ak,WIN15);await lg(q,'admin','bad_code');return er('Enter a fresh admin authenticator code. Wait for the next code if already used.')}}
- if(b.act==='list')return J({tf:await tfPending(q),reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,tp code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
+ if(b.act==='list')return J({tf:await tfPending(q),reqs:(await q.prepare('SELECT id,ph phone,name,at,done,acc,auto,CASE WHEN done=0 THEN tp END code,at+864e5 exp FROM resets ORDER BY at DESC LIMIT 100').all()).results});
  if(b.act==='accept'||b.act==='reset'){const r0=await q.prepare('SELECT ph,at,tp,done FROM resets WHERE id=?').bind(+b.id).first();if(!r0)return er('Request not found.',404);
   if(r0.tp){   // new flow: the user sent an SMS from their registered number, the admin checked it and accepts
    if(r0.done)return er('This temporary password was already used.');if(Date.now()-r0.at>TMPMS)return er('This request expired. Ask the user to send a new one.');
    if(b.code&&!safeEq(String(b.code).trim().toUpperCase(),r0.tp))return er('The code does not match this request.');
    await q.prepare('UPDATE resets SET acc=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','accept',r0.ph);return J({ok:1,accepted:1})}}
- if(b.act==='reset'){const r=await q.prepare('SELECT ph FROM resets WHERE id=?').bind(+b.id).first(),pw=String(b.pw||'');if(!r)return er('Request not found.',404);if(pw.length<6)return er('Password must be at least 6 characters.');
-  const salt=crypto.randomUUID(),tok=crypto.randomUUID()+crypto.randomUUID(); // new token signs the user out of old devices
-  await q.prepare('UPDATE users SET salt=?,pw=?,gonly=0 WHERE ph=?').bind(salt,await hash(pw,salt),r.ph).run();await q.batch([
-   q.prepare('DELETE FROM sess WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph),
-   q.prepare('DELETE FROM push_subs WHERE uid IN (SELECT id FROM users WHERE ph=?)').bind(r.ph)]);
-  await q.prepare('UPDATE resets SET done=1 WHERE id=?').bind(+b.id).run();await lg(q,'admin','reset',r.ph);return J({ok:1})}
+ if(b.act==='reset'){
+  const pw=String(b.pw||''),id=+b.id;
+  if(pw.length<6)return er('Password must be at least 6 characters.');
+  const salt=crypto.randomUUID(),password=await hash(pw,salt);
+  // A new salt marks only the account that won the one-time request.
+  // Keep credential rotation, revocation and consumption in one D1 batch.
+  const target='SELECT id FROM users WHERE salt=? AND ph=(SELECT ph FROM resets WHERE id=?)';
+  let result;
+  try{result=await q.batch([
+   q.prepare(`UPDATE users SET salt=?,pw=?,gonly=0,tpw=NULL,tpx=0 WHERE ph=(
+    SELECT ph FROM resets WHERE id=? AND done=0 AND COALESCE(tp,'')=''
+   ) RETURNING ph`).bind(salt,password,id),
+   q.prepare('DELETE FROM sess WHERE uid IN ('+target+')').bind(salt,id),
+   q.prepare('DELETE FROM push_subs WHERE uid IN ('+target+')').bind(salt,id),
+   q.prepare('UPDATE resets SET done=1 WHERE id=? AND EXISTS('+target+')').bind(id,salt,id)
+  ])}catch{return er('Reset incomplete. Refresh and verify the request.',409)}
+  const updated=result[0].results[0];
+  if(!updated)return er('Request unavailable or already completed.',409);
+  await lg(q,'admin','reset',updated.ph);return J({ok:1})}
  if(b.act==='dismiss'){await q.prepare('DELETE FROM resets WHERE id=?').bind(+b.id).run();await lg(q,'admin','dismiss');return J({ok:1})}
  if(b.act==='tflist')return J({reqs:await tfPending(q)});
  if(b.act==='tfoff'){const ph=ph10(b.phone),x=await q.prepare('SELECT * FROM users WHERE ph=?').bind(ph).first();
@@ -1078,7 +1091,9 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   await bump(env,'id=?',x.id);await lg(q,'admin','tfa_off',ph,'verified request '+b.id);return J({ok:1})}
  if(b.act==='temppw'){const ph=ph10(b.phone),x=await q.prepare('SELECT id,salt,gsub,gonly,dis FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(x.gsub||x.gonly)return er('A temporary password is only for old accounts without Gmail.');if(x.dis)return er('Enable this account first.');
-  const pw=tcode(),exp=Date.now()+18e5;await q.prepare('UPDATE users SET tpw=?,tpx=? WHERE id=?').bind(await hash(pw,x.salt),exp,x.id).run();await lg(q,'admin','temp_pw',ph,'valid 30 min');return J({ok:1,pw,exp})}
+  const pw=tcode(),exp=Date.now()+18e5;const issued=await q.prepare('UPDATE users SET tpw=?,tpx=? WHERE id=? AND salt IS ? AND dis=0 AND gsub IS NULL AND gonly=0').bind(await hash(pw,x.salt),exp,x.id,x.salt).run();
+  if(!issued.meta.changes)return er('Account changed. Refresh before trying again.',409);
+  await lg(q,'admin','temp_pw',ph,'valid 30 min');return J({ok:1,pw,exp})}
  if(b.act==='gunlink'||b.act==='grenew'){const ph=ph10(b.phone),renew=b.act==='grenew',email=String(b.email||'').trim().toLowerCase();
   if(email.length>120||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return er('Enter the verified Google email.');
   const x=await q.prepare('SELECT id,gsub,gonly,gre,dis FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
@@ -1090,7 +1105,7 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   await bump(env,'id=?',x.id);await lg(q,'admin',renew?'google_renew':'google_unlink',ph,'30 min restricted relink window');return J({ok:1,relink:1,exp})}
  if(b.act==='tfdismiss'){await q.prepare('UPDATE tfreq SET done=1 WHERE id=? AND done=0').bind(+b.id).run();await lg(q,'admin','tfa_dismiss');return J({ok:1})}
  if(b.act==='users'){const s=String(b.q||'').trim().slice(0,40),pat=s?'%'+s+'%':'',off=Math.max(0,+b.off||0);
-  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.gre,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph OR e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
+  const r=await q.prepare("SELECT u.id,u.ph,u.name,u.dis,u.tfon,u.gem,u.gonly,u.gre,u.created,u.lastin,(SELECT COUNT(*) FROM parties p WHERE p.uid=u.id) pc,(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph)+(SELECT COUNT(*) FROM entries e WHERE e.b=u.ph)-(SELECT COUNT(*) FROM entries e WHERE e.a=u.ph AND e.b=u.ph) ec FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1 ORDER BY u.id DESC LIMIT 50 OFFSET ?2").bind(pat,off).all();
   const t=await q.prepare("SELECT COUNT(*) n FROM users u WHERE ?1='' OR u.ph LIKE ?1 OR u.name LIKE ?1").bind(pat).first();return J({users:r.results,total:t.n})}
  if(b.act==='disable'){const ph=ph10(b.phone),on=b.on?1:0,x=await q.prepare('SELECT id FROM users WHERE ph=?').bind(ph).first();if(!x)return er('User not found.',404);
   if(on){await q.prepare('UPDATE users SET dis=1 WHERE id=?').bind(x.id).run();await killSess(q,x.id)}   // new token signs them out everywhere
@@ -1237,7 +1252,7 @@ if(p==='/google/change'){const ck='gch:'+u.ph;if(!await rlOk(q,ck,8,WIN15))retur
  if(!r.meta.changes)return er('Account changed. Try again.',409);
  await killOthers(q,u.id,u._h);await bump(env,'id=?',u.id);await lg(q,'user',u.gsub?'google_change':'google_link',u.ph,g.email);return J({ok:1,email:g.email})}
 if(p==='/password/set'){const nw=String(b.new||'');if(!u.tmp)return er('Not allowed.',403);if(nw.length<6)return er('New password must be at least 6 characters.');
- const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
+ const salt=crypto.randomUUID();await q.prepare('UPDATE users SET salt=?,pw=?,tmp=0,tpw=NULL,tpx=0 WHERE id=?').bind(salt,await hash(nw,salt),u.id).run();await lg(q,'user','password_set',u.ph);return J({ok:1})}
 if(p==='/password')return er('Passwords are turned off. Sign in with Google.',410);
 
 if(p==='/party/delete'){const l=await q.prepare('SELECT ph FROM parties WHERE id=? AND uid=?').bind(+b.id,u.id).first();if(!l)return er('Party not found.',404);
@@ -1441,12 +1456,15 @@ if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return e
  const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date(Date.now()+19800000).toISOString().slice(0,10),fa=Math.max(0,Math.floor(+b.from||0)),ta=Math.max(0,Math.floor(+b.to||0)),n1=String(b.out||'').trim().slice(0,60),n2=String(b.in||'').trim().slice(0,60);
  if(fa===ta)return er('Pick two different accounts.');
  for(const a of[fa,ta])if(a&&!(await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(a,u.id).first()))return er('This account was removed. Pick another.');
- if((await q.prepare('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id).first()).n>=19999)return er('Your ledger is full.');
+ // Reserve two slots on the first leg inside the same serialized batch.
  // Recheck inside the batch. A concurrent removal must roll back both legs and the receipt.
  const transfer=crypto.randomUUID(),ins=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id)
-  VALUES(?1,?2,?3,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
+  VALUES(?1,?2,CASE WHEN ?2='i' THEN ?3 WHEN NOT EXISTS(
+   SELECT 1 FROM lentries WHERE uid=?1 LIMIT 1 OFFSET 19998
+  ) THEN ?3 END,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
  try{return await createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,n1,d,fa,transfer),ins.bind(u.id,'i',amt,n2,d,ta,transfer)])}
  catch(error){
+  if(/NOT NULL constraint failed: lentries.amt/.test(String(error)))return er('Your ledger is full.');
   if(/NOT NULL constraint failed: lentries.acc/.test(String(error)))return er('This account was removed. Refresh before transferring.',409);
   throw error
  }}

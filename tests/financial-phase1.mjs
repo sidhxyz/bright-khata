@@ -172,3 +172,26 @@ assert.equal(one('SELECT max(id) n FROM entries').n,src+1);
 assert((await ok('entry/party-copy',partyCopy)).replayed);
 assert((await sync()).ledger.rows.length);
 console.log('Legacy copy, move, pair and ordinary edit gates, reads and intentional party copy passed');
+
+// Two devices each see the last two available slots for a paired transfer.
+db.exec("DELETE FROM lentries WHERE id IN (SELECT id FROM lentries WHERE uid=3 AND transfer_id IS NULL AND amt=1 ORDER BY id DESC LIMIT "+(capacity()-19998)+")");
+const endPair=i=>call('ledger/transfer',{from:0,to:3,date,amt:75,operationId:'last-transfer-slot-0'+i},3);
+assert.equal(capacity(),19998);
+let arrivals=0,unlock;
+const gate=new Promise(resolve=>{unlock=resolve});
+env.DB.batch=async statements=>{
+ if(statements.length===4){
+  if(++arrivals===2)unlock();
+  await gate;
+ }
+ return batch(statements);
+};
+const results=await Promise.all([endPair(1),endPair(2)]);
+env.DB.batch=batch;
+assert.equal(arrivals,2);
+assert.equal(capacity(),20000);
+assert.deepEqual(results.map(r=>r.status).sort(),[200,400]);
+assert.equal(one("SELECT COUNT(*) n FROM receipts WHERE uid=3 AND op LIKE 'last-transfer-slot-%'").n,1);
+assert.equal(one("SELECT COUNT(*) n FROM lentries WHERE uid=3 AND transfer_id IS NOT NULL").n,2);
+assert((await endPair(results.findIndex(r=>r.status===200)+1)).replayed);
+console.log('Final two transfer slots, atomic rollback and replay passed');

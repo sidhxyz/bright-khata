@@ -90,4 +90,37 @@ v2.dues=[];v2.cutx=[];v2.dstage=[];
 await restore(archive(JSON.stringify(v2)));
 assert.equal(all('SELECT expense FROM lentries WHERE id=1001')[0].expense,null);
 console.log('Two-owner ₹43.21 recovery and unclassified v2 restore passed');
+
+// Completed requests are history, not a source of credentials.
+const user='9000000012';
+db.prepare("INSERT INTO users(ph,name,salt,pw,tpw,tpx) VALUES(?,'Reset case','old','before','old-link',?)").run(user,now+60000);
+const userId=db.prepare('SELECT id FROM users WHERE ph=?').get(user).id;
+db.prepare("INSERT INTO sess(uid,h,at,seen) VALUES(?,'sample',?,?)").run(userId,now,now);
+db.prepare("INSERT INTO resets(ph,at,tp,done) VALUES(?,?,'OLD',1)").run(user,now);
+const id0=db.prepare('INSERT INTO resets(ph,at) VALUES(?,?)').run(user,now).lastInsertRowid;
+const history=(await admin('list')).reqs.find(r=>r.phone===user&&r.done);
+assert.equal(history.code,null);
+const resetArgs={id:id0,phone:user,pw:'fixture-only-1234'};
+const account=()=>db.prepare('SELECT salt,pw,tpw,tpx FROM users WHERE id=?').get(userId);
+const stale=account(),others=()=>db.prepare('SELECT uid,h FROM sess WHERE uid<>? ORDER BY h').all(userId),active=others();
+db.exec("CREATE TRIGGER reject_reset BEFORE DELETE ON sess WHEN OLD.h='sample' BEGIN SELECT RAISE(ABORT,'simulated failure'); END");
+await admin('reset',resetArgs,false);
+assert.deepEqual(account(),stale);
+assert.equal(db.prepare('SELECT done FROM resets WHERE id=?').get(id0).done,0);
+db.exec('DROP TRIGGER reject_reset');
+await admin('reset',resetArgs);
+const changed=account();
+assert.notEqual(changed.salt,stale.salt);
+assert.equal(changed.tpw,null);
+assert.equal(changed.tpx,0);
+assert.equal(db.prepare("SELECT COUNT(*) n FROM sess WHERE h='sample'").get().n,0);
+await admin('reset',resetArgs,false);
+assert.deepEqual(account(),changed);
+assert.deepEqual(others(),active);
+const dashboard=(await admin('users')).users;
+for(const person of dashboard){
+ const expected=db.prepare('SELECT COUNT(*) n FROM entries WHERE a=? OR b=?').get(person.ph,person.ph).n;
+ assert.equal(person.ec,expected);
+}
+console.log('Reset rollback, replay, session isolation, history privacy and admin counts passed');
 db.close();
