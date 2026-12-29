@@ -261,7 +261,7 @@ function endSession(deleted=false,external=false,expired=false){
    if(!saved||saved.token===prior?.token){
     // A normal login expiry must not revoke an independent device grant.
     if(!expired||!['1','ongoing'].includes(localStorage.getItem('bk_long')))pForget();
-    for(const k of ['bk_d','bk_seen','bk_pt','bk_a'])localStorage.removeItem(k);
+    for(const k of ['bk_page','bk_d','bk_seen','bk_pt','bk_a'])localStorage.removeItem(k);
    }
   }catch{}
  }
@@ -288,6 +288,8 @@ addEventListener('pageshow',e=>{if(e.persisted)checkSession()});
 // Persist only authenticated, receipt-backed requests. Never store the decryption
 // key, bearer token or plaintext in the journal. One slot per owner across tabs.
 let writing=null;
+// Conditional mutations use a local review record, never a blind network retry.
+const reviewWrites=new Set(['/ledger/revise','/ledger/edit','/ledger/del','/entry/edit','/entry/act','/khata/delete/act','/old/act','/ledger/expense']);
 const replayable=new Set(['/ledger/add','/ledger/transfer','/entry/copy','/entry','/entry/move','/entry/party-copy','/entry/khata']);
 function slot(scope,put,remove){
  return new Promise((resolve,reject)=>{
@@ -332,7 +334,7 @@ async function recoverWrite(){
   const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv},key,row.cipher);
   const {path,body}=JSON.parse(new TextDecoder().decode(raw));
   if((await slot(scope))?.id!==row.id)return;
-  if(!replayable.has(path)||body.operationId!==row.id||body.pendingOwner!==scope)throw Error('Invalid pending save');
+  if(!replayable.has(path)&&!reviewWrites.has(path)||body.operationId!==row.id||body.pendingOwner!==scope)throw Error('Invalid pending save');
   if(session===A&&D.pendingOwner===scope&&!writing&&!failedWrite){failedWrite={session,path,body,scope};writeNotice()}
  }catch{
   if(session===A&&scope===D?.pendingOwner&&!writing&&!failedWrite){failedWrite={session,scope,locked:true};writeNotice()}
@@ -353,12 +355,14 @@ async function receiptWrite(path,body,retry=false){
  writeNotice();
  try{
   if(scope){
-   if(!replayable.has(path)||body.pendingOwner!==scope)throw Error('Refresh the signed-in account.');
+   if(!replayable.has(path)&&!reviewWrites.has(path)||body.pendingOwner!==scope)throw Error('Refresh the signed-in account.');
    if(!retry)await journal(current);
   }
   staged=true;
   if(session!==A)throw Error('Sign in again to check this pending entry.');
-  const answer=await api0(path,body);
+  const wire={...body};
+  if(reviewWrites.has(path))delete wire.operationId;
+  const answer=await api0(path,wire);
   committed=true;
   if(scope)await slot(scope,null,body.operationId);
   return answer;
@@ -374,6 +378,8 @@ async function receiptWrite(path,body,retry=false){
 }
 addEventListener('beforeunload',e=>{if(writing||failedWrite||OP){e.preventDefault();e.returnValue=''}});
 async function api(p,b,q){
+ if(D?.pendingOwner&&D.receipts&&reviewWrites.has(p)&&Number.isSafeInteger(D.lv)&&Number.isSafeInteger(D.rev))
+  b={...b,reviewVersion:{rev:D.rev,lv:D.lv},operationId:crypto.randomUUID()};
  if((['/entry','/ledger/add','/ledger/transfer'].includes(p)||p==='/entry/copy'&&D.pendingOwner)&&D.receipts){
   b={...b,operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')};
  }
@@ -456,13 +462,13 @@ function cacheSnapshot(){
    if(!A?.token||saved?.token!==A.token||saved.phone!==A.phone||D.me?.phone!==A.phone)return;
    // Compare under the origin's writer lock. A revision-first envelope
    // avoids parsing the entire previous Ledger on every successful sync.
-   const raw=localStorage.getItem('bk_d');
+   const key=state.ledger?.pages?'bk_page':'bk_d';const raw=localStorage.getItem(key);
    if(raw){
     const old=snapshotHeader(raw);
     if(old?.u===A.phone&&Number.isSafeInteger(old.r)&&old.r>revision)return;
    }
    const d=PT.length?{...D,entries:D.entries.filter(e=>e.id>0)}:D;
-   localStorage.setItem('bk_d',JSON.stringify({r:revision,u:A.phone,d,synced:LSY}));
+   localStorage.setItem(key,JSON.stringify({r:revision,u:A.phone,d,synced:LSY}));if(key==='bk_d')localStorage.removeItem('bk_page');
    storedGeneration=generation;cacheRetry=false;
   }catch{cacheRetry=true}
   connectionNotice();
@@ -470,13 +476,127 @@ function cacheSnapshot(){
  if(navigator.locks?.request)return navigator.locks.request('bk-snapshot',commit).catch(()=>{if(session===A)cacheRetry=true});
  commit();
 }
+// A page is never a full ledger. Snapshot totals exclude pending rows.
+function pageSum(key,g=D.ledger){
+ return g.pages.reduce((n,x)=>n+x[key],0);
+}
+function validPages(g){
+ if(g?.pages===undefined)return true;
+ return Array.isArray(g.pages)&&new Set(g.rows.map(x=>x?.id)).size===g.rows.length&&
+  (!g.tagRows||Array.isArray(g.tagRows)&&g.tagRows.every(x=>x?.expense&&!x.pend&&Number.isSafeInteger(x.amt)&&Number.isSafeInteger(x.id)))&&g.pages.every(x=>['size','n','i','o','tags','income','spent'].every(k=>Number.isSafeInteger(x[k])&&x[k]>=0)&&x.n<=x.size&&x.tags<=x.n)
+  &&pageSum('size',g)>=g.rows.length&&g.rows.length>=50;
+}
+function pageBalances(g,m){
+ for(const a of g.pages){
+  const id=a.acc in m?a.acc:0;
+  m[id]+=a.i-a.o;
+ }
+ return m;
+}
+const pageFlights=new WeakMap();
+async function nextLedgerPage(tags=false){
+ const g=D.ledger,session=A,scope=D.pendingOwner,lv=D.lv,cursor=D.cursor;
+ if(!g?.pages)return;
+ if(pageFlights.has(g)){await pageFlights.get(g);return}
+ const work=(async()=>{
+  const rows=tags?(g.tagRows||[]):g.rows,total=pageSum(tags?'tags':'size',g);
+  if(rows.length>=total)return;
+  const last=rows.at(-1),after=last?{d:last.d,id:last.id}:null;
+  const fetchPage=()=>api('/ledger/page',{scope,lv,cursor,after,classified:tags},true);
+  let reply;
+  try{reply=await fetchPage()}catch(e){
+   if(e.status!==429||!fullFlight)throw e;
+   // Preserve the original rate limit. Resume only the same authenticated read.
+   await new Promise(resolve=>setTimeout(resolve,61000));
+   if(A!==session||D.ledger!==g)throw Error('Session changed.');
+   reply=await fetchPage();
+  }
+  if(A!==session||g!==D.ledger||OP||D.lv!==lv||D.cursor!==cursor)throw Error('Ledger changed. Try again.');
+  const batch=reply.rows;
+  let prev=last;
+  const mismatch=()=>Object.assign(Error('History changed. Refresh and try again.'),{status:409});
+  if(reply.lv!==lv||reply.cursor!==cursor||!Array.isArray(batch)||batch.length!==Math.min(50,total-rows.length)||!validLedger({...g,rows:batch,pages:undefined}))throw mismatch();
+  for(const row of batch){
+   if(prev&&byDate(prev,row)>=0||tags&&(!row.expense||row.pend))throw mismatch();
+   prev=row;
+  }
+  rows.push(...batch);
+  if(tags)g.tagRows=rows;
+  if(!tags&&rows.length===total){
+   delete g.tagRows;delete g.pages;
+   rows.sort((a,b)=>a.id-b.id);
+  }
+ })();
+ pageFlights.set(g,work);
+ try{await work}finally{pageFlights.delete(g)}
+}
+let pageLoading=false,fullFlight=null;
+async function loadMore(tags){
+ if(pageLoading||fullFlight||!D.ledger?.pages)return;
+ pageLoading=true;
+ const session=A;
+ try{
+  await nextLedgerPage(tags);
+  if(A===session){cacheSnapshot();if(!busy())render();else V.d=1}
+ }catch(e){
+  if(A===session){
+   if(e.status===409){D.lv=undefined;await sync(1)}
+   else inf('History unavailable',e.message);
+  }
+ }finally{pageLoading=false}
+}
+function watchLedgerTail(){
+
+ const g=D.ledger,tags=V.tab==='x';
+ if(!g?.pages||V.pid||!tags&&V.tab!=='l')return;
+ if(tags&&!g.tagRows&&pageSum('tags')){void loadMore(true);return}
+ if(tags&&g.tagRows?.length>=pageSum('tags'))return;
+ const list=document.querySelector('.pv.tb .ledger-pages');
+ if(!list)return;
+ const check=()=>{
+  if(!list.isConnected||g!==D.ledger||list.scrollTop<=0)return;
+  if(list.scrollHeight-list.scrollTop-list.clientHeight<220)void loadMore(tags);
+ };
+ list.addEventListener('scroll',check,{passive:true});
+}
+async function ensureHistory(){
+ if(!D.ledger?.pages)return;
+ if(fullFlight)return fullFlight;
+ const g=D.ledger,session=A;
+ fullFlight=(async()=>{
+  spin(1);
+  try{
+   while(g.pages){
+    if(g!==D.ledger||A!==session)throw Error('Ledger changed. Review again.');
+    await nextLedgerPage();
+   }
+   cacheSnapshot();
+  }catch(e){
+   if(session===A&&e.status===409){D.lv=undefined;await sync(1)}
+   throw e;
+  }finally{spin(0)}
+ })();
+ try{await fullFlight}finally{fullFlight=null}
+}
+function historyFailure(e){if(A)inf('History incomplete',e.message)}
+// Never evaluate searches against a partial set.
+document.addEventListener('input',e=>{
+ const t=e.target;
+ if(!D.ledger?.pages||!['expSearch','lq'].includes(t.id))return;
+ e.stopImmediatePropagation();
+ const session=A,value=t.value;
+ ensureHistory().then(()=>{
+  if(A===session&&t.isConnected&&value===t.value)t.dispatchEvent(new Event('input',{bubbles:true}));
+ }).catch(historyFailure);
+},true);
+
 function validLedger(l){
- return Array.isArray(l?.rows)&&Array.isArray(l.accts)&&Number.isSafeInteger(l.open)
+ return Array.isArray(l?.rows)&&validPages(l)&&Array.isArray(l.accts)&&Number.isSafeInteger(l.open)
    &&l.rows.every(x=>Number.isSafeInteger(x?.amt)&&Number.isSafeInteger(x.id)&&['i','o'].includes(x.dir)&&typeof x.d==='string')
    &&l.accts.every(x=>Number.isSafeInteger(x?.id)&&Number.isSafeInteger(x.ob));
 }
 try{
- const c=JSON.parse(localStorage.getItem('bk_d')),d=c?.d;
+ const c=JSON.parse(localStorage.getItem('bk_d')||localStorage.getItem('bk_page')),d=c?.d;
  if(A?.phone&&c?.u===A.phone&&d?.me?.phone===A.phone&&Number.isSafeInteger(c.r)&&c.r>=0
    &&Array.isArray(d.links)&&Array.isArray(d.entries)&&validLedger(d.ledger)
    &&d.entries.every(e=>Number.isSafeInteger(e?.id)&&Number.isSafeInteger(e.amt)&&['g','r'].includes(e.dir))){
@@ -534,7 +654,18 @@ function validSync(j){
  if(j.ledger===undefined)return !!D.ledger&&D.lv!==undefined&&D.lv===j.lv;
  return validLedger(j.ledger);
 }
-function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const base=D,revision=R;let j=await api('/sync',{pendingRecovery:1,needOwner:!D.pendingOwner,ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
+async function notesHash(notes){
+ if(!Array.isArray(notes)||!globalThis.crypto?.subtle)return;
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(notes)));
+ return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{const sessionAtSync=A;try{const base=D,revision=R,hash=R&&D.pendingOwner?await notesHash(D.notes):undefined;
+ if(sessionAtSync!==A||base!==D)throw Object.assign(Error('State changed'),{status:409});
+ let j=await api('/sync',{notesHash:hash,pageSize:!D.ledger||D.ledger.pages?50:undefined,pendingRecovery:1,needOwner:!D.pendingOwner,ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
+ if(j?.notesSame){
+  if(!hash||hash!==await notesHash(D.notes)||A!==sessionAtSync||D!==base)throw Object.assign(Error('State changed'),{status:409});
+  j.notes=D.notes;
+ }
  if(j?.patch){
   if(OP)throw Object.assign(Error('Saving'),{status:409});
   if(base!==D||revision!==R){SP=1;throw Object.assign(Error('State changed'),{status:409})}
@@ -543,7 +674,7 @@ function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}
  if(j?.patch||!validSync(j))throw Object.assign(Error('Incomplete account data.'),{invalid:true});
  syncWarning=false;networkLost=false;if(!OP)LSY=Date.now();if(j.same&&!OP){if(cacheRetry)cacheSnapshot();void recoverWrite()}if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger){j.ledger=D.ledger;j.cursor=D.cursor}acceptReads(j);D=j;void recoverWrite();resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;cacheSnapshot();if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){
   if(A&&!e.status&&!e.invalid){networkLost=true;void recoverWrite()}
-  if(A&&e.invalid&&!syncWarning){syncWarning=true;inf('Sync incomplete','The latest data could not be verified. Refresh before making changes.')}
+  if(A&&e.status===409&&e.message==='Ledger changed. Refresh and try again.')setTimeout(()=>{if(A===sessionAtSync)sync(1)},1200);if(A&&e.invalid&&!syncWarning){syncWarning=true;inf('Sync incomplete','The latest data could not be verified. Refresh before making changes.')}
  }connectionNotice();SB=null;const missed=socketTarget>R;socketTarget=0;if(SP||missed){SP=0;await sync()}})();return SB}
 let wsRetry=0;
 function retrySocket(session){
@@ -881,7 +1012,7 @@ const listState=new WeakMap();
 function transactionList(list,items,row,tail){
  const count=items.length+(tail?1:0);
  const at=i=>i===items.length?tail:row(items[i]);
- if(count<=50||list===joinRows)return list(Array.from({length:count},(_,i)=>at(i)));
+ if(count<=50&&!D.ledger?.pages||list===joinRows)return list(Array.from({length:count},(_,i)=>at(i)));
  return list({count,at});
 }
 function windowTransactions(list,source,previous){
@@ -996,7 +1127,7 @@ function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');
  const capture=items=>{rows=items;return '<div class="list"></div>'};
  const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
  const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='x'?expenseView(capture):V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
- drawPage(a,html,rows,vk);
+ drawPage(a,html,rows,vk);watchLedgerTail();
  if(bookPage){
   const book=a.querySelector('.pv>.plist>.list');
   windowTransactions(book,bookPage);
@@ -1146,7 +1277,18 @@ function editRow(row){
 function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id,original:{amt:e.amt,note:e.note||'',d:e.d,due:e.due||'',kh:e.kh||''}};
  sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note</label><input id="en" required maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>'+historyButton(e.id,true)+'<button class="dngl w" data-k="del" data-id="'+e.id+'">'+(dirDel(e)?'Delete entry':'Ask to delete')+'</button>')}
 async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){
- if(!confirm(a==='accept'?'Restore shared entries? Previously hidden entries may change this party balance.':a==='cancel'?'Cancel sharing? No balances change.':'Decline shared entries? No balances change.'))return;
+ let question;
+ if(a==='accept'){
+  const request=ors().find(r=>r.id===+id);
+  if(!request)return;
+  try{
+   const review=await api('/old/preview',{id:+id});
+   if(review.rev!==D.rev||!review.n||!Number.isSafeInteger(review.change))return inf('Request changed','Refresh and review this request again.');
+   const before=request.link?bal(request.link):0;
+   question='Restore '+review.n+' shared entries? Party balance '+sfmt(before)+' → '+sfmt(before+review.change)+'. Ledger accounts stay unchanged.';
+  }catch(e){return inf('Unable to review',e.message)}
+ }
+ if(!confirm(a==='accept'?question:a==='cancel'?'Cancel sharing? No balances change.':'Decline shared entries? No balances change.'))return;
  try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
 async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
 // BEGIN shared bell renderer
@@ -1290,6 +1432,7 @@ async function mkPdf(l){
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
  return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+(kh?'-'+(kh.replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'khata'):'')+'-'+tod()+'.pdf'}}
 async function mkLPdf(){
+ if(D.ledger?.pages)await ensureHistory();
  const {dueOnly,r,on,period}=await statementScope(),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
  const query=(V.lq||'').trim().toLowerCase(),statementDate=dateLookup(dt),g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=chronologicalPosted(),opening=dateLookup(day=>liquidOpening(g,day));
  const unknown=!dueOnly&&beforeOpening(g,r?.[1]||tod());let run=0,open=dueOnly?0:liquidOpening(g,r?.[0]||'0000-01-01'),ti=0,to=0,debtIn=0,debtOut=0;
@@ -1341,14 +1484,15 @@ async function shareP(p){try{await navigator.share({files:[pfile(p)],title:'Khat
 function pdfSheet(p){V.sh={t:'pdf'};V.pdf=p;sheet(hd('Statement ready')+'<p style="margin:12px 0 0;word-break:break-all">'+esc(p.fn)+' · '+Math.max(1,Math.round(p.blob.size/1024))+' KB</p>'+(canShareF(pfile(p))?'<button class="pri w" data-k="pdfs">Share PDF</button>':'')+'<button class="'+(canShareF(pfile(p))?'':'pri ')+'w" data-k="pdfd">Download PDF</button><button class="ghost w" data-k="pdfo">Open PDF</button>')}
 /* ===== Personal ledger (private, one per user) ===== */
 const lpn=e=>{const n=e.note||'';if(!e.eid)return[n,''];const i=n.indexOf(' · ');return i<0?['',n]:[n.slice(i+3),n.slice(0,i)]},   // Khatabook-linked row: note is 'Party · note'; returns [note, party]
-LG=()=>{const l=D.ledger||{},ac=l.accts||[];return{set:(l.set||ac.length)?1:0,ob0:l.open||0,open:(l.open||0)+ac.reduce((a,x)=>a+(owes(x)?0:x.ob),0),od:l.od||'',rows:(l.rows||[]).filter(e=>!e.pend),pend:(l.rows||[]).filter(e=>e.pend),accts:ac}},
+LG=()=>{const l=D.ledger||{},ac=l.accts||[];return{pages:l.pages,set:(l.set||ac.length)?1:0,ob0:l.open||0,open:(l.open||0)+ac.reduce((a,x)=>a+(owes(x)?0:x.ob),0),od:l.od||'',rows:(l.rows||[]).filter(e=>!e.pend),pend:(l.rows||[]).filter(e=>e.pend),accts:ac}},
 debtAccounts=g=>new Set(g.accts.filter(a=>owes(a)).map(a=>a.id)),
 accMap=(g=LG())=>{const m={0:'Cash'};g.accts.forEach(a=>{m[a.id]=a.name});return m},
-accBals=(g=LG())=>{const m={0:g.ob0};g.accts.forEach(a=>{m[a.id]=a.ob});g.rows.forEach(e=>{const k=(e.acc||0) in m?(e.acc||0):0;m[k]+=e.dir==='i'?e.amt:-e.amt});return m},
+accBals=(g=LG())=>{const m={0:g.ob0};g.accts.forEach(a=>{m[a.id]=a.ob});if(g.pages)return pageBalances(g,m);g.rows.forEach(e=>{const k=(e.acc||0) in m?(e.acc||0):0;m[k]+=e.dir==='i'?e.amt:-e.amt});return m},
 accSv=k=>ICO[k==='c'?'card':k==='b'?'bank':k==='l'?'book':'cash'],accIc=k=>'<span class="ai">'+accSv(k)+'</span>',accTile=k=>'<span class="ait">'+accSv(k)+'</span>',
 /* Fast path: show the change at once, send it in the background, roll back only if the server refuses */
 opt=async(p,b,fn,again,onSaved)=>{
  // Only one rollback snapshot may own the ledger. Leave the next form intact.
+ if(D.ledger?.pages&&!['/ledger/transfer','/ledger/add'].includes(p))return ensureHistory().then(()=>inf('History updated','Review the balances and confirm again.')).catch(historyFailure);
  if(navigator.onLine===false)return inf('Offline','Reconnect before saving. Your form is still open.');
  if(writing||failedWrite)return inf('Pending','Finish or retry the pending transaction first.');
  if(ledgerBusy)return inf('Still saving','Wait for the previous save to finish, then try again.');
@@ -1363,6 +1507,16 @@ opt=async(p,b,fn,again,onSaved)=>{
   const old=b.id&&LG().rows.find(x=>x.id===b.id);
   const describe=e=>accMap()[e.acc||0]+' '+sfmt(e.dir==='i'?e.amt:-e.amt);
   if(!confirm((old?describe(old)+' → ':'')+describe(b)+(b.transfer_id?' · Updates both transfer legs':'')+' · '+dt(b.date)+' · Save?'))return;
+ }
+ if(D.ledger?.pages){
+  // No optimistic rows in a partial snapshot. Re-read totals at the new cursor.
+  const session=A;ledgerBusy=true;
+  try{
+   await api(p,b);
+   if(A===session){shut();D.lv=undefined;await sync(1)}
+  }catch(e){if(session===A)inf('Couldn’t save',e.message)}
+  finally{ledgerBusy=false}
+  return;
  }
  const session=A,state=D,snap=JSON.stringify(state.ledger||null);
  ledgerBusy=true;OP++;
@@ -1395,6 +1549,7 @@ function liquidOpening(g,end){
 }
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
 function khataImpact(link,k){
+ if(D.ledger?.pages)return '\nFull account impact unavailable until history loads.';
  const l=lk(link);if(!l)return '';
  const rows=ent(link).filter(e=>khN(e)===k),ids=new Set(rows.map(e=>e.id)),before=bal(link);
  const linked=(D.ledger?.rows||[]).filter(e=>ids.has(e.eid)&&!e.own);
@@ -1422,15 +1577,19 @@ function ledgerMatch(e,sq,AM,searchDate){
  searchMemo.set(e,{account,day,amt:e.amt,note:e.note,cat:e.cat,text});
  return text.includes(sq);
 }
-function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=0,closing=0;const opening=dateLookup(day=>liquidOpening(g,day));all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run+opening(e.d);if(!r?.[1]||e.d<=r[1])closing=run});closing+=liquidOpening(g,r?.[1]||tod());
+function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=0,closing=0;if(g.pages){
+  run=g.pages.reduce((v,a)=>v+(debt.has(a.acc)?0:a.i-a.o),0)-all.reduce((v,e)=>v+(debt.has(e.acc)?0:e.dir==='i'?e.amt:-e.amt),0);
+  closing=run;
+ }
+ const opening=dateLookup(day=>liquidOpening(g,day));all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run+opening(e.d);if(!r?.[1]||e.d<=r[1])closing=run});closing+=liquidOpening(g,r?.[1]||tod());
  const searchDate=dateLookup(dt);
- const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>ledgerMatch(e,sq,AM,searchDate),E=!g.pend.length&&V.f.k!=='due'?(nf?[]:all.slice().reverse().filter(e=>inR(e,r)&&(!tf||e.dir===V.lt)&&mq(e))):(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
+ const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>ledgerMatch(e,sq,AM,searchDate),E=!g.pend.length&&V.f.k!=='due'?(nf?[]:all.slice().reverse().filter(e=>inR(e,r)&&(!tf||e.dir===V.lt)&&mq(e))):(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=g.pages?pageSum("i"):E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=g.pages?pageSum("o"):E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
  return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(g,r?.[1]||tod())?'Unavailable':sfmt(closing))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
  (sq||tf||nf?filteredTotal(E):'')+(['week','w7'].includes(V.f.k)?'<div class="note">'+esc(fLabel())+'</div>':'')+
  (tf||nf?'<div class="note" style="margin:0 0 10px">'+(tf||nf?'Showing only <b class="'+(V.lt==='i'?'ok':'bad')+'">'+(V.lt==='i'?'Money in':V.lt==='n'?'Needs account':'Money out')+'</b> · ':'')+E.length+(E.length===1?' entry':' entries')+' <button class="lnk" data-k="fx" style="min-height:0;padding:0 4px">Clear</button></div>':'')+
  '<!--S-->'+((E.length||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+(beforeOpening(g,e.d)?'Unavailable':sfmt(RB[e.id]))+'</small></div></div>',
-  (!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
+  (!g.pages&&!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
   (on||tf||sq)?'<div class="empty"><b>No matching entries</b><p>Try another date range or entry type, or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Add money in or money out to start your ledger. Only you can see it.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lad">'+PLS+'Add entry</button>'}
 // Only the saved account kind affects balances. Custom labels are device-local.
 // Positive card openings are facilities. Only posted money above that
@@ -1452,16 +1611,16 @@ function sumView(){
  const key=e=>((e.acc||0) in ids?(e.acc||0):0);
  /* balances as of the end date */
  const B={0:unknown?0:g.ob0};g.accts.forEach(a=>{B[a.id]=accountOpening(a,f1)});
- g.rows.forEach(e=>{if(le(dOf(e))){const k=key(e);B[k]=(B[k]||0)+(e.dir==='i'?e.amt:-e.amt)}});
+ if(g.pages)pageBalances(g,B);else g.rows.forEach(e=>{if(le(dOf(e))){const k=key(e);B[k]=(B[k]||0)+(e.dir==='i'?e.amt:-e.amt)}});
  /* transactions inside the chosen date range */
- const tx={};g.rows.forEach(e=>{if(!inR(e,R))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
+ const tx={};if(g.pages)for(const a of g.pages){const k=a.acc in B?a.acc:0,t=tx[k]??={i:0,o:0,n:0};t.i+=a.i;t.o+=a.o;t.n+=a.n}else g.rows.forEach(e=>{if(!inR(e,R))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
  const T=k=>tx[k]||{i:0,o:0,n:0};
  let assets=0,owedC=0;const cards=[],banks=[];
  L.forEach(a=>{if(a.od&&f1&&a.od>f1)a={...a,ob:0};const b=B[a.id]||0;assets+=heldMoney(a,b);if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{owedC+=Math.max(0,-b);if(a.id!==0||b!==0||T(a.id).n)banks.push({a,b,t:T(a.id)})}});
  const KB={};D.entries.forEach(e=>{if(e.st==='a'&&le(e.d||tod()))KB[e.link]=(KB[e.link]||0)+(e.dir==='g'?e.amt:-e.amt)});
  let got=0,give=0,kt=0;Object.keys(KB).forEach(k=>{const b=KB[k];kt+=b;if(b>0)got+=b;else give-=b});
  const nw=(got+assets)-(give+owedC);
- let lin=0,lout=0,ln=0;g.rows.forEach(e=>{if(!inR(e,R))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
+ let lin=0,lout=0,ln=0;if(g.pages){lin=pageSum("i");lout=pageSum("o");ln=pageSum("n")}else g.rows.forEach(e=>{if(!inR(e,R))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
  const sr=(t,v,c,sub)=>'<div class="row"><div class="g"><b>'+t+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="r"><b class="'+(c||'')+'">'+v+'</b></div></div>';
  const nT=n=>n+(n===1?' transaction':' transactions');
  const bankRows=banks.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Balance',(unknown&&!x.a.id?'Unavailable':sfmt(x.b)),x.b<0?'bad':'ok')+sr('Money in',fmt(x.t.i),'ok')+sr('Money out',fmt(x.t.o),'bad')+sr('Total transactions',fmt(x.t.i+x.t.o),'',nT(x.t.n))+'</div>').join('');
@@ -1501,7 +1660,7 @@ const xDd=w=>{const S=V.sh,L=ddAll(),B=accBals(),id=w==='f'?S.from:S.to,cur=L.fi
  return '<div class="dd" id="xdd'+w+'"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false">'+accTile(cur.kind)+'<span class="dgt"><b>'+esc(cur.name)+'</b><small>'+esc(accSub(cur))+' · '+bl(cur)+'</small></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+L.map(a=>ddItem(a,B,a.id===cur.id).replace('data-k="lddo"','data-k="xdo" data-w="'+w+'"')).join('')+'</div></div>'};
 function xfSheet(){const L=ddAll();if(L.length<2)return inf('Add another account','Self transfer needs at least two accounts. Add a bank, card or wallet first.');const dv=(LG().accts.find(x=>x.isdef)||L[0]).id,to=(L.find(a=>a.id!==dv)||L[0]).id;V.sh={t:'xf',from:dv,to:to};
  sheet(hd('Self transfer')+'<div class="lf"><label>From</label>'+xDd('f')+'<div style="display:flex;justify-content:center;margin:8px 0 0"><button type="button" class="ib" data-k="xsw" aria-label="Swap accounts" style="width:36px;height:36px;border-radius:50%">'+ic('<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/>')+'</button></div><label>To</label>'+xDd('t')+'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="xa">Amount (₹)</label><input id="xa" inputmode="decimal" placeholder="0"></div><div style="min-width:0"><label for="xd">Date</label><input id="xd" type="date" value="'+tod()+'" style="min-width:0;padding-left:10px;padding-right:6px;font-size:15px"></div></div><label for="xn">Note</label><input id="xn" required maxlength="60" autocomplete="off"></div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="xfs">Transfer</button>')}
-function acctView(){const g=LG(),B=accBals(g),L=ddAll(),LT={};g.rows.forEach(e=>{const k=(e.acc||0) in B?(e.acc||0):0,v=e.d+'|'+String(e.id).padStart(10,'0');if(!LT[k]||v>LT[k])LT[k]=v});const aq=(V.aq||'').trim().toLowerCase(),at=V.at||'all',AL=L.filter(a=>!aq||[a.name,accSub(a),currentLabel(a.id,B),String((B[a.id]||0)/100)].concat(owes(a)?['owe',fmt(oweAmt(a.ob,B[a.id]||0))]:[]).join(' ').toLowerCase().includes(aq)).filter(a=>at==='all'||atOf(a)===at).sort((x,y)=>(LT[y.id]||'').localeCompare(LT[x.id]||'')),hold=L.reduce((x,a)=>x+(!a.id||a.kind==='b'?heldMoney(a,B[a.id]||0):0),0),owe=L.reduce((x,a)=>x+(owes(a)?oweAmt(a.ob,B[a.id]||0):Math.max(0,-(B[a.id]||0))),0);
+function acctView(){const g=LG(),B=accBals(g),L=ddAll(),LT={};if(g.pages)for(const a of g.pages){if(a.last)LT[a.acc]=a.last}else g.rows.forEach(e=>{const k=(e.acc||0) in B?(e.acc||0):0,v=e.d+'|'+String(e.id).padStart(10,'0');if(!LT[k]||v>LT[k])LT[k]=v});const aq=(V.aq||'').trim().toLowerCase(),at=V.at||'all',AL=L.filter(a=>!aq||[a.name,accSub(a),currentLabel(a.id,B),String((B[a.id]||0)/100)].concat(owes(a)?['owe',fmt(oweAmt(a.ob,B[a.id]||0))]:[]).join(' ').toLowerCase().includes(aq)).filter(a=>at==='all'||atOf(a)===at).sort((x,y)=>(LT[y.id]||'').localeCompare(LT[x.id]||'')),hold=L.reduce((x,a)=>x+(!a.id||a.kind==='b'?heldMoney(a,B[a.id]||0):0),0),owe=L.reduce((x,a)=>x+(owes(a)?oweAmt(a.ob,B[a.id]||0):Math.max(0,-(B[a.id]||0))),0);
  return '<div class="sum"><span class="sun"></span><small>Available Balance</small><b>'+(beforeOpening(g,tod())?'Unavailable':sfmt(lbal(B)))+'</b><div class="strip"><div class="box okb"><small>Cash &amp; Bank</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(hold))+'</b></div><div class="box badb"><small>Outstanding Dues</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(owe))+'</b></div></div></div><div class="sr"><input id="aq" type="search" aria-label="Search accounts" name="s_aq" autocomplete="off" data-lpignore="true" placeholder="Search accounts" value="'+esc(V.aq||'')+'"><button class="ib" data-k="xfr" aria-label="Self transfer" style="color:var(--pri)">'+ic('<path d="M7 7h13l-4-4M17 17H4l4 4"/>')+'</button><button class="ib'+(at!=='all'?' on':'')+'" data-k="asr" aria-label="Filter">'+ICO.flt+(at!=='all'?'<i class="dot"></i>':'')+'</button></div>'+(aq||at!=='all'?totalLine(AL.reduce((v,a)=>{
   const balance=B[a.id]||0;
   return v+(owes(a)?heldMoney(a,balance)-oweAmt(a.ob,balance):balance);
@@ -1571,19 +1730,22 @@ function filteredTotal(rows){
 }
 function totalLine(n){return '<div class="note">Filtered Total <b>'+sfmt(n)+'</b></div>'}
 function expenseView(list=joinRows){
- const ledger=D.ledger||{},source=ledger.rows||[],accounts=accMap({accts:ledger.accts||[]});
+ const ledger=D.ledger||{},source=ledger.pages?ledger.tagRows||[]:ledger.rows||[],accounts=accMap({accts:ledger.accts||[]});
  const f=V.expFilters||{},period=f.period||'all',q=(f.query||'').trim().toLowerCase();
  const [from,to]=expRange(f),displayDate=dateLookup(expenseDate),rows=[];
  let income=0,spent=0;
- for(const i of orderedLedger(source)){
+ const order=orderedLedger(source);
+ for(const i of order){
   const e=source[i];
-  if(!e.expense||!expenseEligible(e)||(from&&e.d<from)||(to&&e.d>to))continue;
+  if(from&&e.d<from)break;
+  if(!e.expense||e.pend||(to&&e.d>to))continue;
   if(e.dir==='i')income+=e.amt;else if(e.dir==='o')spent+=e.amt;
   if((f.type&&e.dir!==f.type)||(f.category&&e.expense!==f.category))continue;
   if(q&&!String(e.note||'').toLowerCase().includes(q)&&
     ![e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,displayDate(e.d)].join(' ').toLowerCase().includes(q))continue;
   rows.push(e);
  }
+ if(ledger.pages){income=pageSum('income');spent=pageSum('spent')}
  const dates=period!=='all',active=dates||f.category||f.type||q;
  const rangeLabel=['custom','week','w7'].includes(period)?expenseDate(from)+' – '+expenseDate(to):expPeriods[period][0];
  const control=(key,label,icon,on)=>`<button class="ib${on?' on':''}" data-k="${key}" aria-label="${label}">${icon}${on?'<i class="dot"></i>':''}</button>`;
@@ -1594,7 +1756,7 @@ function expenseView(list=joinRows){
  ${control('expDates','Filter by date',ICO.cal,dates)}${control('expFilter','Filter entries',ICO.flt,f.category||f.type)}</div>
  ${active?`<div class="note">${rangeLabel} <button class="lnk" data-k="expClear">Clear</button></div>`:''}
  ${q||f.category||f.type?filteredTotal(rows):''}
- ${expenseRows(rows,accounts,list,displayDate)}
+ ${ledger.pages&&!ledger.tagRows&&pageSum('tags')?'<div role="status">Loading…</div>':expenseRows(rows,accounts,list,displayDate)}
  <div style="height:70px"></div><button class="pri fab" data-k="expAdd">${PLS}Add entry</button>`;
 }
 const expenseDate=value=>value?value.split('-').reverse().join('/'):'DD/MM/YYYY';
@@ -1728,7 +1890,7 @@ const tyIn=cur=>{const L=TYS().slice();if(cur&&cur.indexOf('x:')===0&&L.indexOf(
  return '<button type="button" class="ddb tyb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false"><span class="dgt"><b>'+esc(lb)+'</b></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+O.map(o=>'<button type="button" role="option" class="ddo tyo'+(o[0]===cur?' on':'')+'" data-k="ltyo" data-v="'+esc(o[0])+'"><span class="dgt"><b>'+esc(o[1])+'</b></span></button>').join('')+'<button type="button" class="ddo tyo add" data-k="ltyo" data-v="+"><span class="dgt"><b>+ Add new type…</b></span></button></div>'},
 tyRefresh=cur=>{const e=$('#lkt');if(e){e.classList.remove('open');e.innerHTML=tyIn(cur)}},
 tySet=v=>{const S=V.sh,x=$('#lkx');if(v==='+'){const d=$('#lkdel');if(d)d.hidden=true;tyRefresh(S.tn?'x:'+S.tn:S.kind);x.hidden=false;$('#lkn2').focus();return}x.hidden=true;if(v.indexOf('x:')===0){S.tn=v.slice(2);S.kind='b'}else{S.tn='';S.kind=v}tyRefresh(v);tyUp()},
-cfm=(t,m,ok,fn,q)=>{if(q==='none'){fn();return}const o=document.createElement('div');o.className='cfo';o.innerHTML='<div class="cfc" role="alertdialog" aria-modal="true"><h3>'+esc(t)+'</h3><p>'+esc(m)+'</p><div class="cfb"><button type="button" data-c="0">Cancel</button><button type="button" class="dg" data-c="1">'+esc(ok)+'</button></div></div>';o.addEventListener('click',e=>{const b=e.target.closest('button');if(!b&&e.target!==o)return;if(b&&b.dataset.c==='1'){o.remove();fn();return}o.remove()});document.body.appendChild(o)};
+cfm=(t,m,ok,fn,q)=>{if(q==='none'){fn();return}const session=A,rev=D.rev,lv=D.lv;const o=document.createElement('div');o.className='cfo';o.innerHTML='<div class="cfc" role="alertdialog" aria-modal="true"><h3>'+esc(t)+'</h3><p>'+esc(m)+'</p><div class="cfb"><button type="button" data-c="0">Cancel</button><button type="button" class="dg" data-c="1">'+esc(ok)+'</button></div></div>';o.addEventListener('click',e=>{const b=e.target.closest('button');if(!b&&e.target!==o)return;if(b&&b.dataset.c==='1'){o.remove();if(A!==session)return;if(D.rev!==rev||D.lv!==lv)return inf('Details changed','Review the latest amounts and confirm again.');fn();return}o.remove()});document.body.appendChild(o)};
 const inf=(t,m)=>{const o=document.createElement('div');o.className='cfo';o.innerHTML='<div class="cfc" role="alertdialog" aria-modal="true"><h3>'+esc(t)+'</h3><p>'+esc(m||'Something went wrong. Please try again.')+'</p><div class="cfb" style="grid-template-columns:1fr"><button type="button" style="background:var(--pri);border-color:var(--pri);color:#fff">OK</button></div></div>';o.addEventListener('click',e=>{if(e.target===o||e.target.closest('button'))o.remove()});document.body.appendChild(o)};
 const lsg=()=>document.querySelectorAll('#lsg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(V.sh.neg?'lon':'lop')));
 // Keep custom account labels on this device, scoped to their owner.
@@ -1808,6 +1970,7 @@ async function openAlert(){
  openingAlert=true;
  try{
   const {ref,at,binding}=item;
+  if(D.ledger?.pages)await ensureHistory();
   const target=ref?await api('/push/open',{ref,at,binding},true):null;
   await sync(1);
   if(item!==pendingAlert||item.owner!==A||OP||V.sh&&V.sh.t!=='b')return;
@@ -1992,7 +2155,22 @@ const K={
   if(!failedWrite||writing||failedWrite.session!==A)return;
   if(failedWrite.locked){failedWrite=null;await recoverWrite();writeNotice();if(!failedWrite||failedWrite.locked)return}
   const {path,body}=failedWrite;
-  if(!confirm('Retry the same transaction'+(body.amt?' · '+fmt(body.amt):'')+(body.date?' · '+dt(body.date):'')+' · '+(body.note||body.out||body.kh||path)+'?'))return;
+  if(reviewWrites.has(path)){
+   const current=failedWrite;
+   try{
+    const fresh=await api('/sync',{rev:body.reviewVersion.rev,lv:body.reviewVersion.lv,ledgerChanges:1,pendingRecovery:1,pageSize:50},true);
+    if(failedWrite!==current||A!==current.session)return;
+    if(!fresh.same||D.lv!==body.reviewVersion.lv||D.rev!==body.reviewVersion.rev||D.pendingOwner!==body.pendingOwner){
+     await sync(1);
+     if(failedWrite!==current||A!==current.session)return;
+     if(!confirm('Account changed. This action may already be complete. Clear this pending request without resending it? Review the refreshed entry before making a new change.'))return;
+     await slot(current.scope,null,body.operationId);
+     if(failedWrite===current)failedWrite=null;
+     writeNotice();return;
+    }
+   }catch(e){return inf('Review pending',e.message)}
+  }
+  if(!confirm('Retry the same transaction'+(body.amt?' · '+fmt(body.amt):'')+(body.date?' · '+dt(body.date):'')+' · '+(body.note||body.out||body.kh||body.act||path)+(body.id?' #'+body.id:'')+'?'))return;
   failedWrite=null;
   try{await receiptWrite(path,body,true)}catch(e){inf('Failed',e.message)}
   finally{await sync(1)}
@@ -2100,6 +2278,7 @@ const K={
   eopt('/entry/edit',{id:e.id,original:V.sh.original,amt:a,note:nt,date:d,due:dd,lnote:(nm(lk(e.link))+(nt?' · '+nt:'')).slice(0,60)},e,x=>{x.amt=a;x.note=nt;x.d=d;x.due=dd},'Couldn’t save change')},acc:b=>act(b.dataset.id,'accept'),rej:b=>act(b.dataset.id,'reject'),del:b=>{
  const e=D.entries.find(x=>x.id===+b.dataset.id);if(!e)return;
  const before=bal(e.link),delta=e.st==='a'?(e.dir==='g'?-e.amt:e.amt):0;
+ if(D.ledger?.pages)return inf('Refresh required','Load linked accounts before deleting.');
  const linked=(D.ledger?.rows||[]).filter(t=>t.eid===e.id&&!t.own);
  const preview=(e.note||'Entry')+' · '+fmt(e.amt)+' · '+nm(lk(e.link))+'\n'+sfmt(before)+' → '+sfmt(before+delta)+(linked.length?'\n'+deletePreview(linked):'');
  const request=e.st==='a'&&!e.del&&!dirDel(e);
@@ -2297,7 +2476,12 @@ lfs:lfSheet,asr:asSheet,xfr:xfSheet,xdo(b){const S=V.sh,w=b.dataset.w,v=+b.datas
  async stm(b){
   const l=lk(V.pid),t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';
   try{const p=await mkPdf(l),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.')}b.disabled=false;b.innerHTML=t}, async pdfs(){if(V.pdf&&!(await shareP(V.pdf)))inf('Sharing not available','Sharing is not available on this device. Use Download instead.')},pdfd(){if(V.pdf)dl(V.pdf)},pdfo(){if(V.pdf){const u=URL.createObjectURL(V.pdf.blob);open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),6e4)}}};
-document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&K[b.dataset.k])K[b.dataset.k](b);else if(e.target.id==='ov')shut()});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&K[b.dataset.k]){
+ const k=b.dataset.k,session=A;
+ if(D.ledger?.pages&&['leo','lo','adv','lmo','expEdit','expFilter','expDates','fl','dfo','eo','lpa','del','acc','rej','edl','kda','kdd','kdq','eacc','erej','pa','am','lpdf'].includes(k)){
+  ensureHistory().then(()=>{if(A===session&&b.isConnected)K[k](b)}).catch(historyFailure);
+ }else K[k](b)
+}else if(e.target.id==='ov')shut()});
 const inp=e=>e.target.closest&&e.target.closest('input,textarea');document.addEventListener('contextmenu',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('copy',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('cut',e=>{if(!inp(e))e.preventDefault()});document.addEventListener('dragstart',e=>e.preventDefault());
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.closest&&e.target.closest('.au')&&e.target.tagName==='INPUT'){const g=$('[data-k=auth]');if(g&&!g.disabled)K.auth(g)}if(e.key==='Escape'&&!$('#ov').hidden)shut();if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.tap')){e.preventDefault();e.target.click()}});
 document.addEventListener('input',e=>{if(e.target.id==='pm'&&V.sh&&V.sh.t==='p'){const m=e.target.value.replace(/\D/g,'').slice(0,10);if(e.target.value!==m)e.target.value=m;if(m.length===10)plook(m);else{V.sh.found=null;$('#pr').innerHTML='';msg('se','');const b=$('#psb');b.disabled=true;b.textContent='Save party'}return}if(e.target.id==='q'||e.target.id==='lq'||e.target.id==='aq'){const id=e.target.id;V[id]=e.target.value;clearTimeout(window.__qt);window.__qt=setTimeout(()=>{const el=$('#'+id),p=el?el.selectionStart:0;render();const q=$('#'+id);if(q){q.focus();q.setSelectionRange(p,p)}},90)}});

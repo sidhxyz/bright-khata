@@ -45,6 +45,26 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
    },boot);
    if(!boot){first=result[0][0];assert.ok(first);assert.deepEqual(result.slice(1),[true,true])}
    else assert.deepEqual(result,[boot===1?[first]:[],false,false]);
+   if(boot===2)assert.deepEqual(await p.evaluate(async()=>{
+    D.rev=9;D.lv=7;
+    const writes=[];
+    api0=async(p,b)=>{
+     if(p==='/pending/key')return {secret:'af'.repeat(32)};
+     if(p==='/sync')return {rev:10,lv:8};
+     writes.push([p,b.operationId===undefined,b.reviewVersion.rev]);
+     throw Error('interrupted');
+    };
+    for(const path of ['/ledger/del','/entry/act','/ledger/revise']){
+     await api(path,{id:7,expectedLv:7},true).catch(()=>{});
+     if(!failedWrite||!await slot(D.pendingOwner))throw Error('Missing encrypted review');
+     failedWrite=null;await recoverWrite();
+     window.confirm=()=>false;await K.retryWrite();
+     if(!await slot(D.pendingOwner))throw Error('Request silently discarded');
+     window.confirm=()=>true;await K.retryWrite();
+     if(await slot(D.pendingOwner))throw Error('Review not acknowledged');
+    }
+    return writes;
+   }),[['/ledger/del',true,9],['/entry/act',true,9],['/ledger/revise',true,9]]);
    await ctx.close();ctx=null;
   }
   console.log('Three browser starts, owner isolation and exact retry passed');

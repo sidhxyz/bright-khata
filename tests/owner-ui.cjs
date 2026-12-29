@@ -72,6 +72,12 @@ const assert=require('node:assert/strict');
     },screen);
     await p.waitForTimeout(75);
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),screen+width);
+    const small=await p.evaluate(()=>Array.from(document.querySelectorAll('button,[role=button],input,select,summary,a[href]')).filter(el=>{
+     const r=el.getBoundingClientRect();
+     return r.width&&r.height&&r.bottom>0&&r.top<innerHeight&&(r.width<23.9||r.height<23.9)&&getComputedStyle(el).visibility==='visible';
+    }).map(el=>el.dataset.k||el.id||el.className));
+    assert.deepEqual(small,[],screen+' at '+width);
+
     if(process.env.BK_SHOTS)await p.screenshot({path:process.env.BK_SHOTS+'/'+screen+width+'.png',animations:'disabled',caret:'hide'});
    }
   }
@@ -126,6 +132,32 @@ const assert=require('node:assert/strict');
    hideSheet();return [hasDue,menu,old,...changed,pending,rejected];
   });
   assert.deepEqual(more,[false,true,true,false,true,true,true,true]);
+  const targets=await p.evaluate(async()=>{
+   hideSheet();V.pid=0;V.f={k:'all'};V.lq='';V.tab='l';V.lt='all';
+   seedRows(151);const source=D.ledger.rows.slice().reverse(),g=D.ledger;
+   const total=source.length*101,old=api;
+   D.cursor=77;D.pendingOwner='fixture';
+   g.pages=[{acc:1,n:151,size:151,i:0,o:total,tags:151,spent:total,income:0}];
+   g.rows=source.slice(0,50);
+   const calls=[];
+   api=async(p,b)=>{
+    if(p!=='/ledger/page')throw Error(p);
+    const i=source.findIndex(r=>r.id===b.after.id)+1;
+    calls.push(i);
+    return {lv:D.lv,cursor:D.cursor,rows:source.slice(i,i+50)};
+   };
+   try{
+    render();await new Promise(r=>setTimeout(r,130));
+    if(calls.length)throw Error('Unexpected startup fetch');
+    const before=accBals()[1],first=sumView(),list=document.querySelector('.ledger-pages');
+    list.scrollTop=list.scrollHeight;
+    for(let i=0;i<50&&g.rows.length<100;i++)await new Promise(r=>setTimeout(r,25));
+    const next=g.rows.length;
+    await ensureHistory();
+    return [calls,next,before,accBals()[1],first===sumView(),new Set(g.rows.map(r=>r.id)).size];
+   }finally{api=old;delete D.pendingOwner}
+  });
+  assert.deepEqual(targets,[[50,100,150],100,44749,44749,true,151]);
   const retry=await p.evaluate(async()=>{
    const ids=[],before=api0,read=sync,ask=window.confirm;
    try{
