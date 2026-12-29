@@ -11,7 +11,7 @@ const rows=()=>db.prepare('SELECT * FROM lentries ORDER BY id').all(),before=row
 const flag=k=>db.prepare('SELECT v FROM meta WHERE k=?').get(k)?.v;
 const objects=()=>db.prepare("SELECT name FROM sqlite_master").all().map(x=>x.name);
 assert.equal(flag('mig'),'31');
-for(const [needle,flagName,table] of [['capture_lentries','controls1','edit_log'],['clean_pending','pending1','pending_keys']]){
+for(const [needle,flagName,table] of [['capture_lentries','controls1','edit_log'],['clean_pending','pending1','pending_keys'],['ledger_seek','pages1','ledger_seek']]){
  const wrapped={...env,DB:{...env.DB,prepare(sql){
   if(sql.includes(needle))return {run(){throw Error('interrupt '+needle)}};
   return env.DB.prepare(sql)
@@ -22,7 +22,7 @@ for(const [needle,flagName,table] of [['capture_lentries','controls1','edit_log'
  assert.deepEqual(rows(),before);
 }
 await worker.scheduled({},env,{});
-for(const name of ['controls1','pending1'])assert.equal(flag(name),'1');
+for(const name of ['controls1','pending1','pages1'])assert.equal(flag(name),'1');
 for(const name of ['ledger_changes','opening_dates','upi_hidden','edit_actor','edit_log','edit_owner','capture_entries','capture_lentries','changes_INSERT','changes_UPDATE','changes_DELETE','clean_owner','clean_open','pending_keys','clean_pending'])assert.ok(objects().includes(name),name);
 await (await load(source,2)).scheduled({},env,{});
 assert.deepEqual(rows(),before);
