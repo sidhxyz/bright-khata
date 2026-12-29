@@ -669,6 +669,12 @@ try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced b
    "INSERT OR IGNORE INTO meta(k,v) VALUES('controls1','1')"
   ].map(sql=>q.prepare(sql)));
  }
+ // Encryption keys are never included in sync, exports or cached snapshots.
+ if(!mf('pending1'))await q.batch([
+  'CREATE TABLE IF NOT EXISTS pending_keys(uid INTEGER PRIMARY KEY,secret TEXT NOT NULL)',
+  'CREATE TRIGGER IF NOT EXISTS clean_pending AFTER DELETE ON users BEGIN DELETE FROM pending_keys WHERE uid=OLD.id; END',
+  "INSERT OR IGNORE INTO meta(k,v) VALUES('pending1','1')"
+ ].map(sql=>q.prepare(sql)));
  // Install separately from financial migrations. Retry on a later request on failure.
  if(!mf('bellPush1'))try{
   await q.batch([...bellTriggers.map(x=>q.prepare(x)),q.prepare("INSERT OR IGNORE INTO meta(k,v) VALUES('bellPush1','1')")]);
@@ -1215,10 +1221,25 @@ if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/revise','/ledger/transf
 if(p==='/entry'&&(b.lacc===undefined||b.sourceId!==undefined))
  return er('Update the app and reopen the source entry before copying or moving.',409);
 const copying=p==='/entry/khata'&&b.mode!=='move';
-const op=copying||['/entry','/entry/move','/entry/party-copy','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
+const op=copying||['/entry/copy','/entry','/entry/move','/entry/party-copy','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
 if(copying&&!op)return er('Refresh the app before copying this entry.',409);
 if(op!==undefined&&(typeof op!=='string'||!(/^[a-zA-Z0-9_-]{16,64}$/).test(op)))return er('Invalid save identifier.');
 const digest=op?await th(p+' '+raw):null;
+if(p==='/pending/key'){
+ const scope=await readOwner(u);
+ if(b.scope!==scope)return er('Refresh the signed-in account.',409);
+ let key=await q.prepare('SELECT secret FROM pending_keys WHERE uid=?').bind(u.id).first();
+ if(!key){
+  const created=await q.batch([
+   q.prepare('INSERT OR IGNORE INTO pending_keys SELECT id,? FROM users WHERE id=? AND ph=?').bind(await th(newTok()),u.id,u.ph),
+   q.prepare('SELECT secret FROM pending_keys WHERE uid=?').bind(u.id)
+  ]);
+  key=created[1].results[0];
+ }
+ if(!key)return er('Sign in again.',401);
+ return J(key);
+}
+if(op&&b.pendingOwner!==undefined&&b.pendingOwner!==await readOwner(u))return er('Pending transaction belongs to a different account.',409);
 if(op){
  const saved=await q.prepare('SELECT digest FROM receipts WHERE uid=? AND op=?').bind(u.id,op).first();
  if(saved)return saved.digest===digest?J({ok:1,replayed:true}):er('Save identifier already used for different data.',409);
@@ -1241,7 +1262,7 @@ if(p==='/profile/visibility'){
  await q.prepare(b.visible?'DELETE FROM upi_hidden WHERE uid=? AND peer=?':'INSERT OR IGNORE INTO upi_hidden(uid,peer) VALUES(?,?)').bind(u.id,peer.ph).run();
  await bump(env,'id=? OR ph=?',u.id,peer.ph);return J({ok:1});
 }
-const hasNote=v=>typeof v==='string'&&!!v.trim().slice(0,60).trim();
+const hasNote=v=>typeof v==='string'&&!!v.slice(0,60).replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu,'');
 if(['/ledger/add','/ledger/transfer','/entry','/entry/copy','/entry/party-copy','/ledger/open'].includes(p)&&b.date>todayIST)
  return er('Entry date cannot be in the future.');
 if(['/ledger/add','/entry','/entry/edit','/entry/copy','/entry/party-copy'].includes(p)&&!hasNote(b.note))return er('Enter a note.');
@@ -1664,19 +1685,25 @@ if(p==='/party/read'){
 if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked after the reply, so they never slow the sync down
  const owner=b.trackReads&&await hasPartyReads(q)?await readOwner(u):undefined;
  const hasCursor=owner&&owner===b.owner&&Number.isSafeInteger(b.readSeq)&&b.readSeq>=0;
- if(b.rev===u.rev&&(!owner||hasCursor))return J({same:1,rev:u.rev});
+ if(b.rev===u.rev&&(!owner||hasCursor)&&!b.needOwner)return J({same:1,rev:u.rev});
  // Full snapshots remain the default for cached clients. Read the change
  // window and the affected rows in the same database snapshot.
  const cursors=b.ledgerChanges===1;
- const partial=cursors&&Number.isSafeInteger(b.cursor)&&b.cursor>=0&&Number.isSafeInteger(b.lv)&&b.lv<u.lv;
- const dl=DOK&&Number.isInteger(b.cs)&&b.vv===u.vv,cs=dl?b.cs:0,sk=LVOK&&b.lv!==undefined&&b.lv===u.lv,P=x=>q.prepare(x),S1=()=>q.prepare('SELECT 1'),RS=await q.batch([   // one round trip to the database; the ledger queries are skipped when the app already has the newest ledger
+ let partial=!b.needOwner&&cursors&&Number.isSafeInteger(b.cursor)&&b.cursor>=0&&Number.isSafeInteger(b.lv)&&b.lv<u.lv;
+ // Avoid shipping a partial tail when a client fell outside the retained window.
+ // Concurrent writes can still expire the cursor during the batch. Client rechecks sequence.
+ if(partial){
+  const {seq}=await q.prepare('SELECT COALESCE(MAX(seq),0) seq FROM ledger_changes WHERE uid=?').bind(u.id).first();
+  if(b.cursor>seq||seq-b.cursor>512)partial=false;
+ }
+ const dl=DOK&&Number.isInteger(b.cs)&&b.vv===u.vv,cs=dl?b.cs:0,sk=!b.needOwner&&LVOK&&b.lv!==undefined&&b.lv===u.lv,P=x=>q.prepare(x),S1=()=>q.prepare('SELECT 1'),RS=await q.batch([   // one round trip to the database; the ledger queries are skipped when the app already has the newest ledger
   owner?P('SELECT seq,eid FROM party_reads WHERE uid=? AND seq>? ORDER BY seq').bind(u.id,dl&&hasCursor?b.readSeq:0):S1(),
   P('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?1,e.o FROM (SELECT CASE WHEN a=?2 THEN b ELSE a END o,id FROM entries WHERE '+(dl?'id IN (SELECT eid FROM chg WHERE (a=?2 OR b=?2) AND seq>'+(+cs)+') AND ':'')+'(a=?2 OR b=?2)) e LEFT JOIN cuts c ON c.uid=?1 AND c.ph=e.o WHERE e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?1) GROUP BY e.o').bind(u.id,u.ph),
   P('SELECT p.id,p.ph,p.n,x.name rn,CASE WHEN EXISTS(SELECT 1 FROM parties WHERE uid=x.id AND ph=?2) AND NOT EXISTS(SELECT 1 FROM upi_hidden WHERE uid=x.id AND peer=?2) THEN x.upi END u,EXISTS(SELECT 1 FROM upi_hidden WHERE uid=?1 AND peer=p.ph) hideUpi,(SELECT COUNT(*) FROM blocks k WHERE k.uid=p.uid AND k.ph=p.ph) bl,(SELECT COUNT(*) FROM blocks k JOIN users y ON y.id=k.uid WHERE y.ph=p.ph AND k.ph=?2) bb,(SELECT MAX(c.cut) FROM cuts c JOIN users y ON y.id=c.uid WHERE y.ph=p.ph AND c.ph=?2) pc FROM parties p LEFT JOIN users x ON x.ph=p.ph WHERE p.uid=?1').bind(u.id,u.ph),
   P("SELECT e.*,CASE WHEN e.st='p' OR e.del IS NOT NULL OR e.ereq IS NOT NULL THEN CAST((SELECT v FROM meta WHERE k='pe:'||e.id) AS INTEGER) END requestAt FROM "+(dl?'chg g CROSS JOIN entries e ON e.id=g.eid AND (g.a=?1 OR g.b=?1) AND g.seq>'+(+cs):'entries e')+' LEFT JOIN cuts c ON c.uid=?2 AND c.ph=(CASE WHEN e.a=?1 THEN e.b ELSE e.a END) WHERE (e.a=?1 OR e.b=?1) AND (e.id>COALESCE(c.cut,0) OR e.id IN (SELECT eid FROM cutx WHERE uid=?2)) ORDER BY e.id').bind(u.ph,u.id),
   P('SELECT id,kind,ph,name,amt,at,seen,info FROM notes WHERE uid=? ORDER BY id DESC LIMIT 100').bind(u.id),
   sk?S1():P('SELECT ob,od FROM ledgers WHERE uid=?').bind(u.id),
-  sk?S1():P('SELECT id,dir,amt,cat,note,d,acc,due,eid,pend,transfer_id,expense FROM lentries WHERE uid=?'+(partial?' AND id IN (SELECT lid FROM ledger_changes WHERE uid=? AND seq>?)':'')+' ORDER BY id').bind(...(partial?[u.id,u.id,b.cursor]:[u.id])),
+  sk?S1():P('SELECT id,dir,amt,cat,note,d,acc,due,eid,pend,transfer_id,expense'+(b.pendingRecovery===1?',own':'')+' FROM lentries WHERE uid=?'+(partial?' AND id IN (SELECT lid FROM ledger_changes WHERE uid=? AND seq>?)':'')+' ORDER BY id').bind(...(partial?[u.id,u.id,b.cursor]:[u.id])),
   sk?S1():P('SELECT id,name,kind,ob,bday,dmode,dval,isdef,(SELECT od FROM opening_dates WHERE account=laccts.id) od FROM laccts WHERE uid=? ORDER BY id').bind(u.id),
   P('SELECT id,a,b,f,t,at FROM khren WHERE a=?1 OR b=?1').bind(u.ph),
   P('SELECT id,a,b,k,at FROM khdel WHERE a=?1 OR b=?1').bind(u.ph),
@@ -1689,7 +1716,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   partial?P('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
  const reads=owner?RS[0].results:[];
- return J({controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
+ return J({pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
   readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:N,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:LR,accts:AC},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:L,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
@@ -1749,7 +1776,9 @@ if(p==='/entry'||ledgerCopy||partyCopy){const ph=ph10(b.phone),amt=paise(b.amt),
     VALUES(?1,?2,CASE WHEN EXISTS(SELECT 1 FROM lentries
      WHERE id=?3 AND uid=?1 AND pend=0) THEN ?4 END)`)
     .bind(u.id,'copy:'+b.sourceId,b.sourceId,await th(raw));
-   R2=(await q.batch([receipt,...st])).slice(1);
+   const copied=await createOnce(q,u.id,op,digest,[receipt,...st]);
+   if(copied instanceof Response)return copied;
+   R2=copied.slice(1);
   }else R2=await createOnce(q,u.id,op,digest,st)
  }
  catch(error){
