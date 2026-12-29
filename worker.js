@@ -1715,6 +1715,16 @@ if(p==='/party/read'){
  if(changed.results.length)await pingRows(env,changed.results);
  return J({ok:1});
 }
+if(p==='/ledger/categories'){
+ if(b.scope!==await readOwner(u)||!Number.isSafeInteger(b.before)||b.before<=0)return er('Invalid category cursor.',409);
+ const [check,categories]=await q.batch([
+  q.prepare('SELECT lv,(SELECT COALESCE(MAX(seq),0) FROM ledger_changes WHERE uid=?1) cursor FROM users WHERE id=?1').bind(u.id),
+  q.prepare("SELECT MAX(id) id,dir,expense FROM lentries WHERE uid=? AND pend=0 AND expense<>'' GROUP BY dir,expense HAVING MAX(id)<? ORDER BY MAX(id) DESC LIMIT 50").bind(u.id,b.before)
+ ]);
+ const v=check.results[0];
+ if(!v||b.lv!==v.lv||b.cursor!==v.cursor)return er('Ledger changed. Refresh before continuing.',409);
+ return J({categories:categories.results});
+}
 if(p==='/ledger/page'){
  const after=b.after;
  if(!Number.isSafeInteger(b.lv)||!Number.isSafeInteger(b.cursor)||

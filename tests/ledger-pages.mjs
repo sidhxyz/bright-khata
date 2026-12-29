@@ -31,6 +31,9 @@ for(const size of [20000,25000,50000,100000]){
  const all=full.ledger.rows.sort((a,b)=>b.d.localeCompare(a.d)||b.id-a.id);
  assert.deepEqual(g.rows,all.slice(0,50));
  const b={scope:s.pendingOwner,lv:s.lv,cursor:s.cursor,after:g.rows.at(-1)};
+ const [choice]=await post(worker,'ledger/categories',{...b,before:Number.MAX_SAFE_INTEGER});
+ assert.deepEqual(choice.categories.map(x=>x.dir).sort(),['i','o']);
+ assert.ok(choice.categories.every(x=>x.expense==='Test'));
  const page=async body=>(await post(worker,'ledger/page',body))[0].rows;
  assert.deepEqual(await page(b),all.slice(50,100));
  assert.deepEqual(await page({...b,classified:true,after:null}),all.filter(r=>r.expense).slice(0,50));
