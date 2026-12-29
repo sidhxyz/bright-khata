@@ -141,6 +141,7 @@ const assert=require('node:assert/strict');
    g.rows=source.slice(0,50);
    const calls=[];
    api=async(p,b)=>{
+    if(p==='/ledger/categories')return {categories:[{id:1,dir:'o',expense:'Old category'}]};
     if(p!=='/ledger/page')throw Error(p);
     const i=source.findIndex(r=>r.id===b.after.id)+1;
     calls.push(i);
@@ -153,6 +154,9 @@ const assert=require('node:assert/strict');
     list.scrollTop=list.scrollHeight;
     for(let i=0;i<50&&g.rows.length<100;i++)await new Promise(r=>setTimeout(r,25));
     const next=g.rows.length;
+    V.tab='x';await K.expAdd();
+    if(!document.querySelector('#expCat')?.textContent.includes('Old category'))throw Error('Category outside first page');
+    V.tab='l';hideSheet();
     await ensureHistory();
     return [calls,next,before,accBals()[1],first===sumView(),new Set(g.rows.map(r=>r.id)).size];
    }finally{api=old;delete D.pendingOwner}

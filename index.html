@@ -523,7 +523,7 @@ async function nextLedgerPage(tags=false){
   rows.push(...batch);
   if(tags)g.tagRows=rows;
   if(!tags&&rows.length===total){
-   delete g.tagRows;delete g.pages;
+   delete g.categoryList;delete g.tagRows;delete g.pages;
    rows.sort((a,b)=>a.id-b.id);
   }
  })();
@@ -1698,7 +1698,7 @@ function expenseOptions(value,dir){
  const categories=new Set();
  if(dir!=='i')for(const c of ['Food','Travel','Shopping','Bills','Medical','Education','Fuel','Entertainment','Others'])categories.add(c);
  if(dir!=='o')for(const c of ['Salary','Business','Commission','Cashback','Rewards','Interest','Gift','Others'])categories.add(c);
- for(const row of LG().rows)if(row.expense&&(!dir||dir===row.dir))categories.add(row.expense);
+ for(const row of D.ledger?.categoryList||LG().rows)if(row.expense&&(!dir||dir===row.dir))categories.add(row.expense);
  return [...categories].map(c=>'<option'+(value===c?' selected':'')+'>'+esc(c)+'</option>').join('');
 }
 const expPeriods={all:['All Time','Total Savings'],today:['Today','Today’s Savings'],week:['This Week','Weekly Savings'],w7:['Last 7 Days','7-Day Savings'],
@@ -2352,7 +2352,26 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
    if(!account||account.ob||l.rows.some(e=>e.acc===id))
     throw Error('Keep this account to preserve its opening balance and financial history.');
   },accDone))},
- expAdd(){expenseSheet()},
+ async expAdd(){
+  const g=D.ledger,session=A;
+  if(g?.pages&&!g.categoryList){
+   const list=[];let before=Number.MAX_SAFE_INTEGER;
+   try{
+    for(;;){
+     const {categories}=await api('/ledger/categories',{before,scope:D.pendingOwner,lv:D.lv,cursor:D.cursor});
+     if(A!==session||g!==D.ledger||V.tab!=='x'||V.sh)return;
+     if(!Array.isArray(categories)||categories.length>50)throw Error('Incomplete categories.');
+     for(const row of categories){
+      if(!Number.isSafeInteger(row.id)||row.id<=0||row.id>=before||typeof row.expense!=='string')throw Error('Invalid category cursor.');
+      before=row.id;list.push(row);
+     }
+     if(categories.length<50)break;
+    }
+    if(g.pages)g.categoryList=list.reverse();
+   }catch(e){if(session===A)historyFailure(e);return}
+  }
+  expenseSheet();
+ },
  expKind(b){
   const S=V.sh,dir=b.dataset.v;
   if(S.original||S.entryDir===dir)return;
