@@ -177,7 +177,8 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 .pq{display:flex;gap:8px;margin:10px 0 0}.pq button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;margin:0;padding:6px 2px;font-size:12px;font-weight:700;white-space:nowrap}.pq button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}.pq svg{width:20px;height:20px;flex:none}.pq .dl{background:var(--badbg);color:var(--bad)}#pactbox:empty{display:none}#pactbox .pact{margin-top:0}
 .cons{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;font-size:13.5px;line-height:1.5}.cons input{width:auto;min-height:0;margin-top:4px;flex:none}.cons .lnk{min-height:0;padding:0;font-size:13.5px}.legal{font-size:14px;line-height:1.6}.legal h3{font-size:15px;margin:18px 0 6px;color:var(--ink)}.legal p{margin:0 0 10px;color:var(--ink)}
 [aria-invalid="true"]{border-color:var(--bad)!important;outline:1px solid var(--bad)}
-.lnk,.dngl,.chipb,.qf{min-height:24px}
+.lnk,.dngl,.chipb,.qf,#writeState button,:where(.sh button:not([hidden]),.sh [role=button],.dfbar button){min-height:24px;min-width:24px}
+#writeState button:focus-visible,.sh [role=button]:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .cfc p{white-space:pre-line;overflow-wrap:anywhere}
 #connection{font-size:12px;text-align:center;padding:4px 8px;background:var(--pri);color:white}
 #writeState{background:white;color:var(--pri);text-align:center;font-size:13px}
@@ -284,29 +285,96 @@ function checkSession(){
 addEventListener('storage',e=>{if(e.key==='bk_a'||e.key===null)checkSession()});
 addEventListener('pageshow',e=>{if(e.persisted)checkSession()});
 
-// Keep the original operation ID across every ambiguous retry. Only a
-// receipt-backed request can be replayed. No passwords or session tokens
-// are persisted in a queue. Failed writes stay with the signed-in tab.
+// Persist only authenticated, receipt-backed requests. Never store the decryption
+// key, bearer token or plaintext in the journal. One slot per owner across tabs.
 let writing=null;
+const replayable=new Set(['/ledger/add','/ledger/transfer','/entry/copy','/entry','/entry/move','/entry/party-copy','/entry/khata']);
+function slot(scope,put,remove){
+ return new Promise((resolve,reject)=>{
+  const o=indexedDB.open('bk-unconfirmed',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('pending');
+  o.onerror=()=>reject(o.error);
+  o.onblocked=()=>reject(Error('Pending storage unavailable'));
+  o.onsuccess=()=>{
+   const db=o.result,t=db.transaction('pending',put||remove?'readwrite':'readonly'),s=t.objectStore('pending'),get=s.get(scope);
+   let result;
+   get.onsuccess=()=>{
+    result=get.result;
+    if(put&&!result){s.add(put,scope);result=put}
+    if(remove&&result?.id===remove)s.delete(scope);
+   };
+   t.oncomplete=()=>{db.close();resolve(result)};
+   t.onabort=()=>{db.close();reject(t.error)};
+  };
+ });
+}
+async function pendingCipher(scope,session){
+ const j=await api0('/pending/key',{scope});
+ if(A!==session||!/^([a-f0-9]{64})$/.test(j.secret))throw Error('Refresh this account.');
+ return crypto.subtle.importKey('raw',Uint8Array.from(j.secret.match(/../g),x=>parseInt(x,16)),'AES-GCM',false,['encrypt','decrypt']);
+}
+async function journal(w){
+ const {scope,session,path,body}=w;
+ const key=await pendingCipher(scope,session),iv=crypto.getRandomValues(new Uint8Array(12));
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify({path,body})));
+ const record={iv,cipher,id:body.operationId};
+ const row=await slot(scope,record);
+ if(row!==record)throw Error('Another save needs review. Refresh and retry it first.');
+}
+async function recoverWrite(){
+ const scope=D?.pendingOwner,session=A;
+ if(!scope||!session||writing||failedWrite)return;
+ try{
+  const row=await slot(scope);
+  if(!row||session!==A||writing||failedWrite)return;
+  if(navigator.onLine===false)throw Error('Reconnect to recover');
+  const key=await pendingCipher(scope,session);
+  const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv},key,row.cipher);
+  const {path,body}=JSON.parse(new TextDecoder().decode(raw));
+  if((await slot(scope))?.id!==row.id)return;
+  if(!replayable.has(path)||body.operationId!==row.id||body.pendingOwner!==scope)throw Error('Invalid pending save');
+  if(session===A&&D.pendingOwner===scope&&!writing&&!failedWrite){failedWrite={session,path,body,scope};writeNotice()}
+ }catch{
+  if(session===A&&scope===D?.pendingOwner&&!writing&&!failedWrite){failedWrite={session,scope,locked:true};writeNotice()}
+ }
+}
 function writeNotice(){
  let el=$('#writeState');
  if(!A||!writing&&!failedWrite){el?.remove();return}
  if(!el){el=document.createElement('div');el.id='writeState';el.setAttribute('role','status');$('#app').prepend(el)}
- el.innerHTML=writing?'Pending':'Failed · <button class="lnk" data-k="retryWrite">Retry</button>';
+ el.innerHTML=writing?'Pending':(failedWrite?.locked?'Failed · Check connection and device storage · ':'Failed · ')+'<button class="lnk" data-k="retryWrite">Retry</button>';
 }
-async function receiptWrite(path,body){
+async function receiptWrite(path,body,retry=false){
  if(writing||failedWrite)throw Error('Finish the pending transaction first.');
- const current=writing={session:A,path,body};
+ const scope=D?.pendingOwner,session=A;
+ if(scope&&!retry)body={...body,pendingOwner:scope};
+ const current=writing={session,path,body,scope};
+ let staged=false,committed=false;
  writeNotice();
- try{return await api0(path,body)}
- catch(e){
-  if(current.session===A&&(!e.status||e.status>=500))failedWrite=current;
+ try{
+  if(scope){
+   if(!replayable.has(path)||body.pendingOwner!==scope)throw Error('Refresh the signed-in account.');
+   if(!retry)await journal(current);
+  }
+  staged=true;
+  if(session!==A)throw Error('Sign in again to check this pending entry.');
+  const answer=await api0(path,body);
+  committed=true;
+  if(scope)await slot(scope,null,body.operationId);
+  return answer;
+ }catch(e){
+  if(staged&&(!e.status||e.status>=500||[401,408,429].includes(e.status))){
+   if(session===A)failedWrite=current;
+  }else if(staged&&scope){
+   try{await slot(scope,null,body.operationId)}catch{if(session===A)failedWrite=current}
+  }
+  if(committed)return {ok:1};
   throw e;
- }finally{if(writing===current)writing=null;writeNotice()}
+ }finally{if(writing===current)writing=null;writeNotice();if(!staged&&scope&&session===A)void recoverWrite()}
 }
 addEventListener('beforeunload',e=>{if(writing||failedWrite||OP){e.preventDefault();e.returnValue=''}});
 async function api(p,b,q){
- if(['/entry','/ledger/add','/ledger/transfer'].includes(p)&&D.receipts){
+ if((['/entry','/ledger/add','/ledger/transfer'].includes(p)||p==='/entry/copy'&&D.pendingOwner)&&D.receipts){
   b={...b,operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')};
  }
  if(!q)spin(1);try{return await (b?.operationId&&D?.receipts?receiptWrite(p,b):api0(p,b))}finally{if(!q)spin(0)}}   // q=true: background call, no spinner
@@ -360,7 +428,7 @@ function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  const ck=ic('<path d="M5 12l5 5 9-10"/>'),bk=ic('<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>'),pl=ic('<path d="M12 5v14M5 12h14"/>'),
  R=(k,t,n,v,sel,ed)=>'<div class="amr tap'+(sel?' on':'')+'"><div class="account-link tap" data-k="khs" data-v="'+esc(k)+'" role="button" tabindex="0" aria-pressed="'+!!sel+'"><span class="ai">'+bk+'</span><span class="at">'+esc(t)+'<small style="display:block;font-weight:500;color:var(--mute);font-size:12.5px">'+n+(n===1?' entry':' entries')+'</small></span><b class="'+(v>0?'ok':v<0?'bad':'')+'">'+fmt(Math.abs(v))+'</b><span class="ac" style="width:18px;justify-content:center">'+(sel?ck:'')+'</span></div>'+(ed?'<button class="khe" data-k="khm" data-v="'+esc(k)+'" aria-label="Khata options for '+esc(k)+'">'+ICO.more+'</button>':'<span style="width:34px;flex:none"></span>')+'</div>',
  rows=R('','All khata',ent(l.id).length,khBal(l,''),!V.kh)+khList(l).map(k=>R(k,k,ent(l.id).filter(e=>khN(e)===k).length,khBal(l,k),V.kh===k,1)).join('');
- sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
+ sheet(hd('Choose khata')+dueChoice()+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')||(e.st==='a'&&e.er&&!e.er.me)),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine);
 let ledgerBusy=false,OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,socketTarget=0,LSY=0,WK=0;
 // A cache may predate optional sync metadata. Require the same owner and
@@ -466,15 +534,15 @@ function validSync(j){
  if(j.ledger===undefined)return !!D.ledger&&D.lv!==undefined&&D.lv===j.lv;
  return validLedger(j.ledger);
 }
-function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const base=D,revision=R;let j=await api('/sync',{ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
+function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const base=D,revision=R;let j=await api('/sync',{pendingRecovery:1,needOwner:!D.pendingOwner,ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
  if(j?.patch){
   if(OP)throw Object.assign(Error('Saving'),{status:409});
   if(base!==D||revision!==R){SP=1;throw Object.assign(Error('State changed'),{status:409})}
-  if(!applyLedgerPatch(j))j=await api('/sync',{trackReads:true,rev:-1,ledgerChanges:1},true);
+  if(!applyLedgerPatch(j))j=await api('/sync',{trackReads:true,rev:-1,ledgerChanges:1,pendingRecovery:1},true);
  }
  if(j?.patch||!validSync(j))throw Object.assign(Error('Incomplete account data.'),{invalid:true});
- syncWarning=false;networkLost=false;if(!OP)LSY=Date.now();if(j.same&&cacheRetry&&!OP)cacheSnapshot();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger){j.ledger=D.ledger;j.cursor=D.cursor}acceptReads(j);D=j;resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;cacheSnapshot();if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){
-  if(A&&!e.status&&!e.invalid)networkLost=true;
+ syncWarning=false;networkLost=false;if(!OP)LSY=Date.now();if(j.same&&!OP){if(cacheRetry)cacheSnapshot();void recoverWrite()}if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger){j.ledger=D.ledger;j.cursor=D.cursor}acceptReads(j);D=j;void recoverWrite();resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;cacheSnapshot();if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){
+  if(A&&!e.status&&!e.invalid){networkLost=true;void recoverWrite()}
   if(A&&e.invalid&&!syncWarning){syncWarning=true;inf('Sync incomplete','The latest data could not be verified. Refresh before making changes.')}
  }connectionNotice();SB=null;const missed=socketTarget>R;socketTarget=0;if(SP||missed){SP=0;await sync()}})();return SB}
 let wsRetry=0;
@@ -1061,7 +1129,7 @@ function errorAt(input,message){
 function validatePosting(old){
  const amt=$('#ea')||$('#xa'),note=$('#en')||$('#xn'),date=$('#ed')||$('#xd');
  if(amt&&!amt.disabled&&!(readAmount(amt.value)>0&&readAmount(amt.value)<1e11))return errorAt(amt,'Enter a positive amount with up to two decimal places.');
- if(note&&!note.disabled&&!note.value.trim())return errorAt(note,'Enter a note.');
+ if(note&&!note.disabled&&!note.value.slice(0,60).replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu,''))return errorAt(note,'Enter a note.');
  if(date&&!date.disabled&&(!date.value||date.value>tod()&&date.value!==old?.d))return errorAt(date,'Choose an entry date through today.');
  if($('#edd')?.value&&$('#edd').value<date?.value)return errorAt($('#edd'),'Due date cannot be before the entry date.');
  return true;
@@ -1077,7 +1145,9 @@ function editRow(row){
 }
 function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id,original:{amt:e.amt,note:e.note||'',d:e.d,due:e.due||'',kh:e.kh||''}};
  sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note</label><input id="en" required maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>'+historyButton(e.id,true)+'<button class="dngl w" data-k="del" data-id="'+e.id+'">'+(dirDel(e)?'Delete entry':'Ask to delete')+'</button>')}
-async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
+async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){
+ if(!confirm(a==='accept'?'Restore shared entries? Previously hidden entries may change this party balance.':a==='cancel'?'Cancel sharing? No balances change.':'Decline shared entries? No balances change.'))return;
+ try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
 async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
 // BEGIN shared bell renderer
 function bellContent(type,n,w){
@@ -1145,18 +1215,19 @@ function lfSheet(b){const part=b&&b.dataset?b.dataset.p:'',ck=ic('<path d="M5 12
  title=part==='f'?'Filter':part==='s'?'Sort':'Filter and sort';
  V.sh={t:'lf'};sheet(hd(title)+(part==='s'?'':(part?'':'<label>Filter by</label>')+fsec)+(part==='f'?'':(part?'':'<label>Sort by</label>')+ssec))}
 /* ===== Date filter pop-up (same bottom-sheet style as the Ledger 3-dot menu) ===== */
+function dueChoice(){return '<button class="chipb" data-k="dfo" data-v="'+(V.f.k==='due'?'all':'due')+'" aria-pressed="'+(V.f.k==='due')+'">Has due date</button>'}
 function dateMenu(cus){const f=V.f,isC=f.k==='cus',openC=!!(cus||isC),
  ck=ic('<path d="M5 12l5 5 9-10"/>'),dn=ic('<path d="M6 9l6 6 6-6"/>'),
  li=ic('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),rg=ic('<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>'),
  R=(k,i,t,v,on,ch)=>'<div class="amr tap'+(on?' on':'')+'" data-k="'+k+'"'+(v?' data-v="'+v+'"':'')+' role="button" tabindex="0"><span class="ai">'+i+'</span><span class="at">'+t+'</span><span class="ac">'+(on?ck:(ch||''))+'</span></div>',
- rows=DF.filter(x=>x[0]!=='cus').map(x=>R('dfo',x[0]==='all'?li:ICO.cal,x[1],x[0],x[0]===f.k)).join(''),
+ rows=DF.filter(x=>!['due','cus'].includes(x[0])).map(x=>R('dfo',x[0]==='all'?li:ICO.cal,x[1],x[0],x[0]===f.k)).join(''),
  cust=R('dfc',rg,'Custom range','',isC,dn),
  panel=openC?'<div class="dfp"><label for="fd1">From</label><input id="fd1" type="date" value="'+esc(f.a||'')+'"><label for="fd2">To</label><input id="fd2" type="date" value="'+esc(f.b||'')+'"><div class="dfe" id="dfe" role="alert"></div><button class="pri w" data-k="dfa" style="margin-top:8px">Apply range</button></div>':'';
  V.sh={t:'df'};sheet(hd('Filter by date')+'<div class="am" style="margin-top:6px">'+rows+cust+panel+'</div>');
  if(cus){setTimeout(()=>{const p=document.querySelector('.dfp');if(p&&p.scrollIntoView)p.scrollIntoView({block:'nearest'})},40)}}
 /* Filter sheet */
-function fDd(f){const cur=DF.find(x=>x[0]===f.k)||DF[0];return '<div class="dd" id="fdd"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false"><span class="dci">'+ICO.cal+'</span><span class="dgt"><b>'+cur[1]+'</b></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+DF.map(x=>'<button type="button" role="option" aria-selected="'+(x[0]===f.k)+'" class="ddo'+(x[0]===f.k?' on':'')+'" data-k="fdo" data-v="'+x[0]+'"><span class="dgt"><b>'+x[1]+'</b></span>'+(x[0]===f.k?'<span class="ck">✓</span>':'')+'</button>').join('')+'</div></div>'}
-function filterSheet(){V.sh={t:'f',f:Object.assign({},V.f)};const f=V.sh.f;sheet(hd('Filter by date')+'<div class="dfg">'+DF.map(x=>'<button type="button" class="chipb'+(x[0]===f.k?' on':'')+'" data-k="fq" data-v="'+x[0]+'" aria-pressed="'+(x[0]===f.k)+'">'+x[1]+'</button>').join('')+'</div><div id="cu"'+(f.k==='cus'?'':' hidden')+'><label for="fd1">From</label><input id="fd1" type="date" value="'+esc(f.a)+'"><label for="fd2">To</label><input id="fd2" type="date" value="'+esc(f.b)+'"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="fo">Apply custom range</button></div>')}
+function fDd(f){const cur=DF.find(x=>x[0]===f.k)||DF[0];return '<div class="dd" id="fdd"><button type="button" class="ddb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false"><span class="dci">'+ICO.cal+'</span><span class="dgt"><b>'+cur[1]+'</b></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+DF.filter(x=>x[0]!=='due').map(x=>'<button type="button" role="option" aria-selected="'+(x[0]===f.k)+'" class="ddo'+(x[0]===f.k?' on':'')+'" data-k="fdo" data-v="'+x[0]+'"><span class="dgt"><b>'+x[1]+'</b></span>'+(x[0]===f.k?'<span class="ck">✓</span>':'')+'</button>').join('')+'</div></div>'}
+function filterSheet(){V.sh={t:'f',f:Object.assign({},V.f)};const f=V.sh.f;sheet(hd('Filter by date')+'<div class="dfg">'+DF.filter(x=>x[0]!=='due').map(x=>'<button type="button" class="chipb'+(x[0]===f.k?' on':'')+'" data-k="fq" data-v="'+x[0]+'" aria-pressed="'+(x[0]===f.k)+'">'+x[1]+'</button>').join('')+'</div><div id="cu"'+(f.k==='cus'?'':' hidden')+'><label for="fd1">From</label><input id="fd1" type="date" value="'+esc(f.a)+'"><label for="fd2">To</label><input id="fd2" type="date" value="'+esc(f.b)+'"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="fo">Apply custom range</button></div>')}
 /* ===== PDF statement ===== */
 const pf=p=>(p<0?'-':'')+'Rs. '+amountFormat.format(Math.abs(p)/100);
 const PDF_SRI='sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA==';
@@ -1286,6 +1357,7 @@ opt=async(p,b,fn,again,onSaved)=>{
   if(field&&(field.value>tod()||!field.value&&(V.sh.nw||V.sh.cash)))return errorAt(field,'Choose an opening date through today.');
   if(!confirm((b.name||'Cash')+' · opening '+sfmt(b.amt)+(b.od||b.date?' · '+dt(b.od||b.date):'')+' · Save?'))return;
  }
+ if(p==='/ledger/acc'&&['default','undefault'].includes(b.act)&&!confirm((b.act==='default'?'Use '+accMap()[b.id]+' for future entries?':'Clear the default account?')+' Existing balances stay unchanged.'))return;
  if(p==='/ledger/transfer'&&!confirm('Transfer '+fmt(b.amt)+' · '+accMap()[b.from]+' → '+accMap()[b.to]+'?'))return;
  if(['/ledger/add','/ledger/edit','/ledger/revise'].includes(p)){
   const old=b.id&&LG().rows.find(x=>x.id===b.id);
@@ -1322,21 +1394,37 @@ function liquidOpening(g,end){
  return (beforeOpening(g,end)?0:g.ob0)+g.accts.reduce((v,a)=>v+(owes(a)?0:accountOpening(a,end)),0);
 }
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
+function khataImpact(link,k){
+ const l=lk(link);if(!l)return '';
+ const rows=ent(link).filter(e=>khN(e)===k),ids=new Set(rows.map(e=>e.id)),before=bal(link);
+ const linked=(D.ledger?.rows||[]).filter(e=>ids.has(e.eid)&&!e.own);
+ const amounts=new Map();
+ for(const e of linked)if(!e.pend)amounts.set(e.acc,(amounts.get(e.acc)||0)+(e.dir==='i'?e.amt:-e.amt));
+ const B=accBals(),names=accMap();
+ return '\n'+nm(l)+' · '+rows.length+' entries · '+sfmt(before)+' → '+sfmt(before-khBal(l,k))+
+  Array.from(amounts,([id,x])=>'\n'+names[id]+' · '+sfmt(B[id])+' → '+sfmt(B[id]-x)).join('');
+}
 function deletePreview(rows){
  const B=accBals(),accounts=ddAll();
  return rows.map(e=>{
   const a=accounts.find(x=>x.id===(e.acc||0));if(!a)return 'Refresh account details before continuing.';
-  const current=B[a.id],after=current+(e.dir==='i'?-e.amt:e.amt);
+  const current=B[a.id],after=current+(e.pend?0:e.dir==='i'?-e.amt:e.amt);
   const amount=v=>owes(a)?'due '+fmt(oweAmt(a.ob,v))+' · balance '+sfmt(v):sfmt(v);
-  return (e.note||e.cat||'Entry')+' · '+fmt(e.amt)+' · '+a.name+'\n'+amount(current)+' → '+amount(after);
+  return (e.note||e.cat||'Entry')+' · '+fmt(e.amt)+' · '+a.name+(e.pend?' (pending, no balance change)':'')+'\n'+amount(current)+' → '+amount(after);
  }).join('\n');
 }
+const searchMemo=new WeakMap();
 function ledgerMatch(e,sq,AM,searchDate){
- return !sq||[e.note,e.cat,AM[e.acc||0]||AM[0],searchDate(e.d),fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase().includes(sq);
+ if(!sq)return true;
+ const account=AM[e.acc||0]||AM[0],day=searchDate(e.d),old=searchMemo.get(e);
+ if(old&&old.account===account&&old.day===day&&old.note===e.note&&old.cat===e.cat&&old.amt===e.amt)return old.text.includes(sq);
+ const text=[e.note,e.cat,account,day,fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase();
+ searchMemo.set(e,{account,day,amt:e.amt,note:e.note,cat:e.cat,text});
+ return text.includes(sq);
 }
 function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=0,closing=0;const opening=dateLookup(day=>liquidOpening(g,day));all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run+opening(e.d);if(!r?.[1]||e.d<=r[1])closing=run});closing+=liquidOpening(g,r?.[1]||tod());
  const searchDate=dateLookup(dt);
- const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>ledgerMatch(e,sq,AM,searchDate),E=(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
+ const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>ledgerMatch(e,sq,AM,searchDate),E=!g.pend.length&&V.f.k!=='due'?(nf?[]:all.slice().reverse().filter(e=>inR(e,r)&&(!tf||e.dir===V.lt)&&mq(e))):(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
  return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(g,r?.[1]||tod())?'Unavailable':sfmt(closing))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
  (sq||tf||nf?filteredTotal(E):'')+(['week','w7'].includes(V.f.k)?'<div class="note">'+esc(fLabel())+'</div>':'')+
@@ -1381,7 +1469,7 @@ function sumView(){
  /* khatabook: entries inside the date range, accepted only */
  let kg=0,kr=0,kn=0;D.entries.forEach(e=>{if(e.st==='a'&&inR(e,R)){kn++;if(e.dir==='g')kg+=e.amt;else kr+=e.amt}});
  return '<div class="sum"><span class="sun"></span><small>Net Worth'+(f1?' as on '+esc(dt(f1)):'')+'</small><b>'+(unknown?'Unavailable':sfmt(nw))+'</b><div class="strip"><div class="box okb"><small>Total Assets</small><b>'+(unknown?'Unavailable':sfmt(got+assets))+'</b></div><div class="box badb"><small>Total Liabilities</small><b>'+fmt(give+owedC)+'</b></div></div></div><!--S-->'
- +'<div class="dfbar"><button class="dfb'+(fOn()?' on':'')+'" data-k="fl" aria-label="Filter by date: '+esc(fLabel())+'"><span class="dfi">'+ICO.cal+'</span><span class="dft"><small>Date filter</small><b>'+esc(fLabel())+'</b></span><svg class="dfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>'+(fOn()?'<button class="dfx" data-k="fx" aria-label="Clear date filter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>':'')+'</div>'
+ +'<div class="dfbar"><button class="dfb'+(fOn()?' on':'')+'" data-k="fl" aria-label="Filter by date: '+esc(fLabel())+'"><span class="dfi">'+ICO.cal+'</span><span class="dft"><small>Date filter</small><b>'+esc(fLabel())+'</b></span><svg class="dfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>'+dueChoice()+(fOn()?'<button class="dfx" data-k="fx" aria-label="Clear date filter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>':'')+'</div>'
  +'<div class="sumb" role="region" aria-label="Account and khata summary" tabindex="0">'
  +(unknown?'<div class="note">History unavailable before '+dt(g.od)+'. Cash opening balance has not taken effect.</div>':'')+(V.f.k==='due'?'<div class="note">Transaction totals include entries with a due date. Balances and net worth still include all posted entries.</div>':'')
  +'<h2 class="section-title">Bank accounts</h2>'+(bankRows?'<div class="list acl">'+bankRows+'</div>':'<div class="empty"><b>No bank accounts to show</b></div>')
@@ -1670,7 +1758,7 @@ function billSheet(id){const a=LG().accts.find(x=>x.id===id);if(!a)return;V.sh={
  sheet(hd('Billing and due date')+'<p style="margin:12px 0 0;color:var(--mute)"><b>'+esc(a.name)+'</b> · '+esc(tyl(a))+'</p>'+billSec(a)+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="abls">Save</button><button class="ghost w" data-k="x">Close</button>')}
 function accSheet(id,om){const g=LG(),cash=id===0,a=cash||id==null?null:g.accts.find(x=>x.id===id),nw=!cash&&!a,kind=a?a.kind:'b',ob=cash?g.ob0:a?a.ob:0;V.sh={t:'la',cash,aid:a?a.id:0,nw,kind,tn:a?(ATM()[a.name.toLowerCase()]||''):'',neg:ob<0?1:0,om:om?1:0};
  sheet(hd(cash?'Cash':om?(nw?'Add option':'Edit option'):nw?'Add bank or card':'Edit account')+(om?'<p style="margin:12px 0 0;color:var(--mute)">Add a place money can leave from or arrive in, like a bank, card, wallet or UPI. It shows in the Withdraw from / Credit to menu.</p>':'')+(cash?'':'<label for="an2">Name</label><input id="an2" maxlength="30" placeholder="e.g. HDFC Savings, SBI Card" value="'+esc(a?a.name:'')+'" autocomplete="off"><label for="lkt">Type</label><div class="dd" id="lkt">'+tyIn(V.sh.tn?'x:'+V.sh.tn:kind)+'</div><button class="dngl" id="lkdel" data-k="lkdel"'+(V.sh.tn?'':' hidden')+'>Delete this type</button><div class="sr" id="lkx" hidden><input id="lkn2" maxlength="24" placeholder="New type, e.g. Wallet" autocomplete="off"><button class="pri" data-k="lkadd">Add</button></div>')+(om?'':'<label>Balance</label><div class="seg" id="lsg"><button class="r '+(ob<0?'':'on')+'" data-k="lop">I have money</button><button class="g '+(ob<0?'on':'')+'" data-k="lon">I owe (negative)</button></div><label for="oa">Amount (₹)</label><input id="oa" inputmode="decimal" placeholder="0" value="'+(a||cash&&g.set?esc(String(Math.abs(ob)/100)):'')+'">'+(!cash?'<label for="aod">Opening date</label><input id="aod" type="date" max="'+tod()+'" value="'+esc(nw?tod():a?.od||'')+'">':'')+(cash?'<label for="od">As on date</label><input id="od" type="date" value="'+esc(g.od||tod())+'">':'<div class="note" id="lkn"'+(kind==='c'||kind==='l'?'':' hidden')+'>'+(kind==='l'?'Loan: choose “I owe” and enter the amount still outstanding.':'Credit card: choose “I owe” and enter the outstanding bill.')+'</div>'))+(!cash&&nw&&(kind==='c'||kind==='l')?billSec(a):'')+'<div class="err" id="se" role="alert"></div><button class="pri w" data-k="las">Save</button>'+(a?'<button class="dngl w" data-k="lax">Delete account</button>':'')+'<button class="ghost w" data-k="lbk">Back</button>')}
-function lMenu(){V.sh={t:'lm'};const ch=ic('<path d="M9 6l6 6-6 6"/>'),ck=ic('<path d="M5 12l5 5 9-10"/>'),R=(k,i,t,v,on)=>'<div class="amr tap'+(on?' on':'')+'" data-k="'+k+'"'+(v?' data-v="'+v+'"':'')+' role="button" tabindex="0"><span class="ai">'+i+'</span><span class="at">'+t+'</span><span class="ac">'+(on?ck:(v?'':ch))+'</span></div>';sheet(hd('Ledger')+'<label>Show entries</label><div class="am" style="margin-top:6px">'+R('ltf',ic('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),'All entries','all',V.lt==='all')+R('ltf',ICO.dn,'Money in','i',V.lt==='i')+R('ltf',ICO.up,'Money out','o',V.lt==='o')+R('ltf',ic('<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>'),'Needs account'+(LG().pend.length?' ('+LG().pend.length+')':''),'n',V.lt==='n')+'</div><div class="am">'+R('lpdf',ICO.pdf,'Download PDF')+'</div>')}
+function lMenu(){V.sh={t:'lm'};const ch=ic('<path d="M9 6l6 6-6 6"/>'),ck=ic('<path d="M5 12l5 5 9-10"/>'),R=(k,i,t,v,on)=>'<div class="amr tap'+(on?' on':'')+'" data-k="'+k+'"'+(v?' data-v="'+v+'"':'')+' role="button" tabindex="0"><span class="ai">'+i+'</span><span class="at">'+t+'</span><span class="ac">'+(on?ck:(v?'':ch))+'</span></div>';sheet(hd('Ledger')+'<label>Show entries</label><div class="am" style="margin-top:6px">'+R('ltf',ic('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),'All entries','all',V.lt==='all')+R('dfo',ICO.cal,'Has due date','due',V.f.k==='due')+R('ltf',ICO.dn,'Money in','i',V.lt==='i')+R('ltf',ICO.up,'Money out','o',V.lt==='o')+R('ltf',ic('<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>'),'Needs account'+(LG().pend.length?' ('+LG().pend.length+')':''),'n',V.lt==='n')+'</div><div class="am">'+R('lpdf',ICO.pdf,'Download PDF')+'</div>')}
 function cpPick(){V.sh={t:'cp'};const L=cpSorted(),c=V.cp;
  sheet(hd('Copy to Khatabook')+'<p style="margin:12px 0 0;color:var(--mute)">Choose the party for this '+(c.dir==='g'?'“You gave”':'“You got”')+' entry of <b>'+fmt(c.amt)+'</b>. Your ledger entry stays as it is.</p>'+(L.length?'<input id="cps" type="search" aria-label="Search name or mobile number" placeholder="Search name or mobile number" autocomplete="off" style="margin-top:12px"><label id="cpt">Recent parties</label><div class="list" id="cpl" style="margin-top:6px">'+cpRows(cpList(''))+'</div>':'<div class="note">No parties yet. Add a party in Khatabook first.</div>')+'<button class="ghost w" data-k="x">Close</button>')}
 function cpForm(id){const l=lk(id),c=V.cp;if(!l)return cpPick();V.sh={t:'cp2',dir:c.dir,cpl:id};
@@ -1683,7 +1771,10 @@ async function eopt(p,b,e,fn,title){const owner=A;if(EB.has(e.id))return;EB.add(
  try{await api(p,b,true)}catch(x){if(owner!==A){OP--;return}D.cs=null;D.entries=D.entries.filter(y=>y.id!==old.id).concat(old).sort((m,n)=>Math.abs(m.id)-Math.abs(n.id));draw();inf(title,isNA(x)?NA:x.message)}
  OP--;EB.delete(old.id);await sync(1);if(bellOn&&V.sh&&V.sh.t==='b'){render();bell()}}
 async function act(id,a){const e=D.entries.find(x=>x.id===+id);
- if(!e||a!=='delete'&&!confirm('Confirm '+({eacc:'edit approval',erej:'edit rejection',keep:'keep entry'}[a]||a)+' · '+fmt(e.amt)+(e.er?.amt?' → '+fmt(e.er.amt):'')+'?'))return;
+ if(!e)return;
+ const delta=a==='accept'&&e.st==='p'?e.amt:a==='eacc'&&e.er?.amt?e.er.amt-e.amt:0;
+ const impact=delta?' · '+sfmt(bal(e.link))+' → '+sfmt(bal(e.link)+(e.dir==='g'?delta:-delta)):'';
+ if(a!=='delete'&&!confirm('Confirm '+({eacc:'edit approval',erej:'edit rejection',keep:'keep entry'}[a]||a)+' · '+fmt(e.amt)+(e.er?.amt?' → '+fmt(e.er.amt):'')+impact+'?'))return;
  if(e&&e.st==='a'&&['delete','keep','eacc','erej'].includes(a))return eopt('/entry/act',a==='delete'&&e.del==='them'?{id:+id,act:a,ok:1}:{id:+id,act:a},e,x=>{
   if(a==='delete'){if(x.del==='them'||(!x.del&&dirDel(x)))return false;x.del=x.del||'me'}
   else if(a==='keep')x.del=null;
@@ -1791,7 +1882,7 @@ async function pReady(reg,sub){
  return cfg?.binding===binding&&cfg.details===(privacyMode()==='full')&&(cfg.privacy||'full')===privacyMode()&&cfg.ep===sub.endpoint&&cfg.auth===sub.toJSON().keys.auth;
 }
 // remembered for push-sw.js, so it can report a replaced subscription while the app is closed
-function privacyMode(){try{return localStorage.getItem('bk_visibility')||'full'}catch{return 'hidden'}}
+function privacyMode(){try{const v=localStorage.getItem('bk_visibility');return v==null?'full':['full','name'].includes(v)?v:'hidden'}catch{return 'hidden'}}
 function pSave(v){
  return new Promise((resolve,reject)=>{
   const o=indexedDB.open('bk-push',1);
@@ -1899,10 +1990,11 @@ function pAct(){
 const K={
  async retryWrite(){
   if(!failedWrite||writing||failedWrite.session!==A)return;
+  if(failedWrite.locked){failedWrite=null;await recoverWrite();writeNotice();if(!failedWrite||failedWrite.locked)return}
   const {path,body}=failedWrite;
-  if(!confirm('Retry the same transaction'+(body.amt?' · '+fmt(body.amt):'')+'?'))return;
+  if(!confirm('Retry the same transaction'+(body.amt?' · '+fmt(body.amt):'')+(body.date?' · '+dt(body.date):'')+' · '+(body.note||body.out||body.kh||path)+'?'))return;
   failedWrite=null;
-  try{await receiptWrite(path,body)}catch(e){inf('Failed',e.message)}
+  try{await receiptWrite(path,body,true)}catch(e){inf('Failed',e.message)}
   finally{await sync(1)}
  },
  async edits(b){
@@ -1948,12 +2040,12 @@ const K={
  eks(b){const v=b.dataset.v;$('#ek').value=v;$('#ekl').textContent=v;$('#ekp').hidden=true;$('#eka').textContent='▾';$('#ekb').setAttribute('aria-expanded','false');document.querySelectorAll('#ekp .row').forEach(r=>{const on=r.dataset.v===v;r.style.background=on?'var(--tint)':'';r.querySelector('b').style.color=on?'var(--pri)':''})},
  kh(){khSheet()},khs(b){V.kh=b.dataset.v||'';V.khx=0;if(V.sh&&V.sh.t==='kc')shut();else render()},
  khm(b){const k=b.dataset.v,l=lk(V.pid),r=krs().find(x=>x.link===l.id&&x.f===k);V.khx=0;V.sh={t:'km',k};sheet(hd(esc(k))+(r?(r.mine?'<div class="note">Rename to “'+esc(r.t)+'” is waiting for '+esc(nm(l))+' to agree.</div><div class="am">'+amRow('krc',AMI.keep,'Cancel rename request',r.id)+'</div>':'<div class="note">'+esc(nm(l))+' wants to rename this khata to “'+esc(r.t)+'”.</div><div class="am">'+amRow('kra',AMI.acc,'Agree to rename',r.id)+'</div><div class="am">'+amRow('krr',AMI.rej,'Keep current name',r.id,1)+'</div>'):'<div class="amr tap" data-k="khe" data-v="'+esc(k)+'" role="button" tabindex="0"><span class="ai">'+ic('<path d="M4 20h4L19 9l-4-4L4 16z"/>')+'</span><span class="at">Ask to rename khata</span></div>')+kdPanel(l,k))},
- kra:b=>krAct(b.dataset.id,'accept'),krr:b=>{if(tap3(b))krAct(b.dataset.id,'reject')},krc:b=>krAct(b.dataset.id,'cancel'),
+ kra:b=>{if(confirm('Approve this rename? Balances stay unchanged.'))krAct(b.dataset.id,'accept')},krr:b=>{if(tap3(b))krAct(b.dataset.id,'reject')},krc:b=>{if(confirm('Cancel rename request?'))krAct(b.dataset.id,'cancel')},
  kdq(b){const k=b.dataset.id,l=lk(V.pid);if(!l)return;
   if(!ent(l.id).some(e=>khN(e)===k)){V.nk=(V.nk||[]).filter(n=>n!==k);if(V.kh===k)V.kh='';shut();return render()}
-  cfm('Ask to delete khata?','“'+k+'” and all its entries are deleted for both of you, for good, only after '+nm(l)+' agrees.','Send request',async()=>{try{const r=await api('/khata/delete',{phone:l.ph,khata:k});await sync(1);if(r&&r.direct){if(V.kh===k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==k);shut();render()}else{V.sh={t:'kd'};sheet(hd('Request sent')+'<div class="note">'+esc(nm(l))+' will see it in their bell. Khata “'+esc(k)+'” stays until they agree.</div><button class="pri w" data-k="x">Done</button>')}}catch(e){inf('Couldn’t send request',isNA(e)?NA:e.message)}},'quick')}, kdd:b=>cfm('Delete this khata?','“'+b.dataset.id+'” and its old entries are deleted for good.','Delete khata',async()=>{try{await api('/khata/delete',{phone:lk(V.pid).ph,khata:b.dataset.id});if(V.kh===b.dataset.id)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==b.dataset.id);shut();await sync(1)}catch(e){inf('Couldn’t delete khata',isNA(e)?NA:e.message)}}), ora:b=>orAct(b.dataset.id,'accept'),orr:b=>orAct(b.dataset.id,'reject'), osh(){const l=lk(V.pid);if(!l)return;cfm('Share khata?','Only the entries '+nm(l)+' does not have are shared. They are added to their khata only after they accept.','Share',async()=>{try{await api('/old/share',{id:l.id});await sync(1);V.sh={t:'osh'};sheet(hd('Sent')+'<div class="note">'+esc(nm(l))+' will see it in their bell. If they accept, they get the entries you have and they do not.</div><button class="pri w" data-k="x">Done</button>')}catch(e){const m=isNA(e)?NA:(e.message||''),n=/^Nothing to share/.test(m);inf(n?'Nothing to share':'Couldn’t share',n?nm(l)+' already has all the entries you have, so there is nothing new to share.':m)}},'quick')},
+  cfm('Ask to delete khata?','“'+k+'” and all its entries are deleted for both of you, for good, only after '+nm(l)+' agrees.'+khataImpact(l.id,k),'Send request',async()=>{try{const r=await api('/khata/delete',{phone:l.ph,khata:k});await sync(1);if(r&&r.direct){if(V.kh===k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==k);shut();render()}else{V.sh={t:'kd'};sheet(hd('Request sent')+'<div class="note">'+esc(nm(l))+' will see it in their bell. Khata “'+esc(k)+'” stays until they agree.</div><button class="pri w" data-k="x">Done</button>')}}catch(e){inf('Couldn’t send request',isNA(e)?NA:e.message)}},'quick')}, kdd:b=>cfm('Delete this khata?','“'+b.dataset.id+'” and its old entries are deleted for good.'+khataImpact(V.pid,b.dataset.id),'Delete khata',async()=>{try{await api('/khata/delete',{phone:lk(V.pid).ph,khata:b.dataset.id});if(V.kh===b.dataset.id)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==b.dataset.id);shut();await sync(1)}catch(e){inf('Couldn’t delete khata',isNA(e)?NA:e.message)}}), ora:b=>orAct(b.dataset.id,'accept'),orr:b=>orAct(b.dataset.id,'reject'), osh(){const l=lk(V.pid);if(!l)return;cfm('Share khata?','Only the entries '+nm(l)+' does not have are shared. They are added to their khata only after they accept.','Share',async()=>{try{await api('/old/share',{id:l.id});await sync(1);V.sh={t:'osh'};sheet(hd('Sent')+'<div class="note">'+esc(nm(l))+' will see it in their bell. If they accept, they get the entries you have and they do not.</div><button class="pri w" data-k="x">Done</button>')}catch(e){const m=isNA(e)?NA:(e.message||''),n=/^Nothing to share/.test(m);inf(n?'Nothing to share':'Couldn’t share',n?nm(l)+' already has all the entries you have, so there is nothing new to share.':m)}},'quick')},
  orc(){const l=lk(V.pid),r=l&&ors().find(x=>x.link===l.id&&x.mine);if(!r)return shut();orAct(r.id,'cancel')},
- kda(b){const id=b.dataset.id,r=kds().find(x=>x.id===+id);cfm('Delete this khata?','“'+(r?r.k:'')+'” and all its entries will be deleted for both of you, for good.','Delete khata',()=>kdAct(id,'accept'))},kdr:b=>{if(tap3(b))kdAct(b.dataset.id,'reject')},kdc:b=>kdAct(b.dataset.id,'cancel'),
+ kda(b){const id=b.dataset.id,r=kds().find(x=>x.id===+id);cfm('Delete this khata?','“'+(r?r.k:'')+'” and all its entries will be deleted for both of you, for good.'+(r?khataImpact(r.link,r.k):''),'Delete khata',()=>kdAct(id,'accept'))},kdr:b=>{if(tap3(b))kdAct(b.dataset.id,'reject')},kdc:b=>{if(confirm('Cancel deletion request? Entries stay unchanged.'))kdAct(b.dataset.id,'cancel')},
  khe(b){const k=b.dataset.v;V.khx=0;V.sh={t:'ke',k};sheet(hd('Ask to rename khata')+'<label for="ken">Name</label><input id="ken" maxlength="30" autocomplete="off" value="'+esc(k)+'"><div class="note">This goes to them as a request. The name changes for both of you only after they agree.</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="kes">Send request</button><button class="ghost w" data-k="x">Cancel</button>')},
  kes(b){const l=lk(V.pid),old=V.sh.k,v=$('#ken').value.trim().replace(/\s+/g,' ').slice(0,30);if(!v)return msg('se','Enter a khata name.');if(v===old)return shut();
   if(khList(l).some(k=>k.toLowerCase()===v.toLowerCase()&&k.toLowerCase()!==old.toLowerCase()))return msg('se','That khata already exists.');
@@ -2008,7 +2100,7 @@ const K={
   eopt('/entry/edit',{id:e.id,original:V.sh.original,amt:a,note:nt,date:d,due:dd,lnote:(nm(lk(e.link))+(nt?' · '+nt:'')).slice(0,60)},e,x=>{x.amt=a;x.note=nt;x.d=d;x.due=dd},'Couldn’t save change')},acc:b=>act(b.dataset.id,'accept'),rej:b=>act(b.dataset.id,'reject'),del:b=>{
  const e=D.entries.find(x=>x.id===+b.dataset.id);if(!e)return;
  const before=bal(e.link),delta=e.st==='a'?(e.dir==='g'?-e.amt:e.amt):0;
- const linked=LG().rows.filter(t=>t.eid===e.id);
+ const linked=(D.ledger?.rows||[]).filter(t=>t.eid===e.id&&!t.own);
  const preview=(e.note||'Entry')+' · '+fmt(e.amt)+' · '+nm(lk(e.link))+'\n'+sfmt(before)+' → '+sfmt(before+delta)+(linked.length?'\n'+deletePreview(linked):'');
  const request=e.st==='a'&&!e.del&&!dirDel(e);
  cfm(request?'Request deletion?':'Delete entry?',(request?'Only after approval · ':'')+preview,request?'Request':'Delete',()=>act(e.id,'delete'),'quick');
@@ -2139,6 +2231,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
    }if(i>=0)l.rows[i]={...row,expense:row.dir===l.rows[i].dir&&(row.dir==='o'||incomeAccount(row.acc,l.rows[i]))?l.rows[i].expense:null}}else l.rows.push(row)})},
  ldl(){const id=V.sh.id,e=LG().rows.find(x=>x.id===id);
   if(!e||D.lv!==V.sh.expectedLv)return inf('Entry changed','Refresh and reopen the entry.');
+  if(e?.transfer_id&&LG().rows.filter(x=>x.transfer_id===e.transfer_id).length!==2)return inf('Transfer incomplete','Refresh both accounts before deleting.');
   if(e&&e.transfer_id)return cfm('Delete this transfer?',deletePreview(LG().rows.filter(x=>x.transfer_id===e.transfer_id)),'Delete',()=>opt('/ledger/del',{expectedLv:V.sh.expectedLv,id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
   cfm('Delete this entry?',deletePreview([e])+(e.expense?' · Also removed from Expenses.':''),'Delete',()=>opt('/ledger/del',{expectedLv:V.sh.expectedLv,id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}))},
@@ -2191,7 +2284,7 @@ async cp(b){const o=$('#po').value,n=$('#pnw').value;if(!o)return msg('pe','Ente
    if(sent)sync(1);
   }
  },
-lfs:lfSheet,asr:asSheet,xfr:xfSheet,xdo(b){const S=V.sh,w=b.dataset.w,v=+b.dataset.v;if(w==='f'){if(v===S.to)S.to=S.from;S.from=v}else{if(v===S.from)S.from=S.to;S.to=v}$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xsw(){const S=V.sh,t=S.from;S.from=S.to;S.to=t;$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xfs(b){if(!validatePosting())return;const S=V.sh,a=readAmount($('#xa').value);if(!(a>0&&a<1e11))return msg('se','Enter a valid positive amount with up to two decimal places.');if(S.from===S.to)return msg('se','Pick two different accounts.');const m=accMap(),d=$('#xd').value||tod(),n=$('#xn').value.trim(),no=(n||'Transfer to '+m[S.to]).slice(0,60),ni=(n||'Transfer from '+m[S.from]).slice(0,60),f=S.from,t=S.to;opt('/ledger/transfer',{from:f,to:t,amt:a,date:d,out:no,in:ni},l=>{const k=Date.now();l.rows.push({id:k,dir:'o',amt:a,cat:'Transfer',acc:f,note:no,d:d,due:''},{id:k+1,dir:'i',amt:a,cat:'Transfer',acc:t,note:ni,d:d,due:''})})},atf(b){V.at=b.dataset.v;shut()},lff(b){V.lf=b.dataset.v;shut()},lfq(b){V.lf=b.dataset.v;render()},lfso(b){V.ls=b.dataset.v;shut()},lfo(){V.lf=V.sh.f;V.ls=V.sh.s;shut()},lfr(){V.lf='all';V.ls='recent';shut()},fx(){V.f={k:'all',a:'',b:''};V.lt='all';render()},ltf(b){V.lt=b.dataset.v;shut()},
+lfs:lfSheet,asr:asSheet,xfr:xfSheet,xdo(b){const S=V.sh,w=b.dataset.w,v=+b.dataset.v;if(w==='f'){if(v===S.to)S.to=S.from;S.from=v}else{if(v===S.from)S.from=S.to;S.to=v}$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xsw(){const S=V.sh,t=S.from;S.from=S.to;S.to=t;$('#xddf').outerHTML=xDd('f');$('#xddt').outerHTML=xDd('t')},xfs(b){if(!validatePosting())return;const S=V.sh,a=readAmount($('#xa').value);if(!(a>0&&a<1e11))return msg('se','Enter a valid positive amount with up to two decimal places.');if(S.from===S.to)return msg('se','Pick two different accounts.');const m=accMap(),d=$('#xd').value||tod(),n=$('#xn').value.trim(),no=n.slice(0,60),ni=no,f=S.from,t=S.to;opt('/ledger/transfer',{from:f,to:t,amt:a,date:d,out:no,in:ni},l=>{const k=Date.now();l.rows.push({id:k,dir:'o',amt:a,cat:'Transfer',acc:f,note:no,d:d,due:''},{id:k+1,dir:'i',amt:a,cat:'Transfer',acc:t,note:ni,d:d,due:''})})},atf(b){V.at=b.dataset.v;shut()},lff(b){V.lf=b.dataset.v;shut()},lfq(b){V.lf=b.dataset.v;render()},lfso(b){V.ls=b.dataset.v;shut()},lfo(){V.lf=V.sh.f;V.ls=V.sh.s;shut()},lfr(){V.lf='all';V.ls='recent';shut()},fx(){V.f={k:'all',a:'',b:''};V.lt='all';render()},ltf(b){V.lt=b.dataset.v;shut()},
  lcp(){const a=readAmount(($('#ea').value||''));if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');const cd=$('#ed').value||tod(),cu=$('#edd').value||'';if(cu&&cu<cd)return msg('se','Due date cannot be before the entry date.');V.cp={sourceId:V.sh.id,dir:V.sh.dir,amt:a,note:$('#en').value.trim(),d:cd,due:cu};cpPick()},
  lcpp(b){cpForm(+b.dataset.id)},lcpb(){cpPick()},
  async lcps(b){if(!validatePosting())return;const l=lk(V.sh.cpl),a=readAmount(($('#ea').value||''));if(!l)return cpPick();if(!(a>0))return msg('se','Enter a valid positive amount with up to two decimal places.');if($('#edd').value&&$('#edd').value<($('#ed').value||tod()))return msg('se','Due date cannot be before the entry date.');b.disabled=true;

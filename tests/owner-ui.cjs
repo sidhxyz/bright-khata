@@ -113,6 +113,19 @@ const assert=require('node:assert/strict');
    return out;
   });
   assert.deepEqual(proof,[251,3,0,50,251,false,3]);
+  const more=await p.evaluate(()=>{
+   V.f={k:'all'};V.tab='l';seedRows(101);dateMenu();
+   const hasDue=!!document.querySelector('[data-k=dfo][data-v=due]');
+   hideSheet();lMenu();const menu=!!document.querySelector('[data-k=dfo][data-v=due]');hideSheet();
+   const row=D.ledger.rows[0],accounts={1:'Bank'},match=q=>ledgerMatch(row,q,accounts,dt);
+   const old=match('tea');row.note='Fuel';row.amt=202;accounts[1]='Wallet';
+   const changed=[match('tea'),match('wallet'),match('2.02')];
+   const pending=deletePreview([{...row,pend:1}]).includes('no balance change');
+   lSheet('o');$('#ea').value='1';$('#en').value='\u200b';
+   const rejected=!validatePosting()&&document.activeElement.id==='en';
+   hideSheet();return [hasDue,menu,old,...changed,pending,rejected];
+  });
+  assert.deepEqual(more,[false,true,true,false,true,true,true,true]);
   const retry=await p.evaluate(async()=>{
    const ids=[],before=api0,read=sync,ask=window.confirm;
    try{

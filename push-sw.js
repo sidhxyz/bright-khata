@@ -34,16 +34,24 @@ async function reserveDelivery(id){
 self.addEventListener('push',e=>{
  e.waitUntil((async()=>{
   let d={};try{d=e.data?.json()||{}}catch{}
-  const cfg=await store('readonly',s=>s.get('cfg')).catch(()=>null);
-  if(!cfg||cfg.binding&&cfg.binding!==d.binding)return;
-  const id=typeof d.id==='string'?d.id.slice(0,160):'';
+  const config=()=>store('readonly',s=>s.get('cfg')).catch(()=>null);
+  const start=await config();
+  if(!start||start.binding&&start.binding!==d.binding)return;
+  const id=typeof d.id==='string'&&d.id?d.id.slice(0,160):'';
   if(id&&!await reserveDelivery(id))return;
+  // A queued notification must obey logout and privacy changes during the claim.
+  const cfg=await config();
+  if(!cfg||cfg.binding!==start.binding){
+   if(id){await claim(id,true).catch(()=>{});localClaims.delete(id)}
+   return;
+  }
   const root=self.registration.scope.replace(/__push\/$/,'');
   const icon=new URL('icon-192.png',root).href;
   const at=Number.isSafeInteger(d.at)?d.at:Date.now();
   const ref=/^[nrkoet]:[1-9]\d{0,15}$/.test(d.ref)?d.ref:'';
   const detail=(cfg.details||cfg.privacy==='name')&&d.binding&&cfg.binding===d.binding&&typeof d.detail==='string'&&d.detail;
-  const visible=cfg.privacy==='hidden'?null:cfg.privacy==='name'?(detail&&typeof d.sender==='string'?d.sender:null):detail;
+  const visible=cfg.privacy==='name'?(detail&&typeof d.sender==='string'?d.sender:null)
+   :cfg.privacy===undefined||cfg.privacy==='full'?detail:null;
   const body=visible||(d.body==='Push alerts are working on this device.'?d.body:'Open Bright Khata to view an update.');
   try{
    await self.registration.showNotification('Bright Khata',{
