@@ -243,6 +243,7 @@ let A=null,D={links:[],entries:[]},V={tab:(()=>{try{const t=localStorage.getItem
 const oid=e=>Math.abs(e.id);   // an entry still being saved has a temporary negative id: it is the NEWEST
 let BZ=0,BT=0;const spin=on=>{BZ=Math.max(0,BZ+(on?1:-1));const e=document.getElementById('sp');if(!e)return;if(BZ>0){if(!BT&&e.hidden)BT=setTimeout(()=>{BT=0;if(BZ>0)e.hidden=false},700)}else{clearTimeout(BT);BT=0;e.hidden=true}};
 function endSession(deleted=false,external=false,expired=false){
+ socketTarget=0;
  pendingAlert=null;
  const prior=A;
  resetReads(deleted);priorReads=[];
@@ -261,7 +262,7 @@ function endSession(deleted=false,external=false,expired=false){
   try{localStorage.removeItem(k+':'+prior.phone)}catch{}
  }
  try{WS?.close()}catch{}
- WS=null;R=PC=0;PT=[];EB.clear();
+ WS=null;WP=0;clearTimeout(wsRetry);wsRetry=0;WB=1000;cacheGeneration++;cacheRetry=false;R=PC=0;PT=[];EB.clear();
  D={links:[],entries:[]};
  V={tab:V.tab,lf:'all',lt:'all',ls:'recent',pid:0,q:'',mode:'in',sh:null,err:'',f:{k:'all',a:'',b:''}};
  document.querySelectorAll('.cfo').forEach(e=>e.remove());
@@ -293,7 +294,11 @@ async function api0(p,b,n){const session=A,ac=new AbortController(),tm=setTimeou
   if(b?.operationId&&r.ok&&!j?.ok)throw new Error('Incomplete save response')}
  catch(e){clearTimeout(tm);if((RD[p]||b?.operationId)&&!n){await new Promise(z=>setTimeout(z,600+Math.random()*900));if(A!==session)throw new Error('Session changed.');return api0(p,b,1)}if(b?.operationId)throw new Error('Save unconfirmed. Refresh and check your entries before submitting again.');if(e.invalid)throw e;throw new Error(ac.signal.aborted?'Server is slow. Please try again.':'No internet connection.')}
  clearTimeout(tm);if(session!==A)throw new Error('Session changed.');if(r.status===401&&A&&p!=='/login'&&p!=='/password'){endSession(false,false,true)}if(!r.ok){const er=new Error(j.error||'Something went wrong.');er.status=r.status;throw er}return j}
-const NA='Not available yet. The server needs the latest update.',isNA=e=>e&&(e.status===404||e.status===405),saveA=()=>{try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}setTimeout(()=>{try{pKeep()}catch(e){}},1500)};
+function storeSession({phone,name,token,tmp,upi}){
+ // Only retain the fields the signed-in shell reads, never login proofs.
+ localStorage.setItem('bk_a',JSON.stringify({phone,name,token,tmp,upi}));
+}
+const NA='Not available yet. The server needs the latest update.',isNA=e=>e&&(e.status===404||e.status===405),saveA=()=>{try{if(JSON.parse(localStorage.getItem('bk_a')||'null')?.token!==A?.token)return;storeSession(A)}catch(e){}setTimeout(()=>{try{pKeep()}catch(e){}},1500)};
 const lk=id=>D.links.find(l=>l.id===id),nm=l=>l.n||l.rn||('+91 '+l.ph),ent=id=>D.entries.filter(e=>e.link===id),myU=()=>(D.me&&D.me.upi)||(A&&A.upi)||'';
 const dirDel=e=>{const l=lk(e.link);return !!l&&(!l.rn||(l.pc||0)>=e.id&&!(D.sx||[]).includes(e.id))},   // other side not on Bright Khata, or already deleted the party: no approval needed
 OLDI=ic('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>');
@@ -330,18 +335,44 @@ function khSheet(){const l=lk(V.pid);if(!l)return;V.khx=0;V.sh={t:'kc'};
  rows=R('','All khata',ent(l.id).length,khBal(l,''),!V.kh)+khList(l).map(k=>R(k,k,ent(l.id).filter(e=>khN(e)===k).length,khBal(l,k),V.kh===k,1)).join('');
  sheet(hd('Choose khata')+'<div class="am" style="margin-top:6px">'+rows+'</div><div class="am"><div class="amr tap" data-k="khn" role="button" tabindex="0"><span class="ai">'+pl+'</span><span class="at">New khata</span></div></div>')}
 const reqs=()=>D.entries.filter(e=>(e.st==='p'&&!e.mine)||(e.st==='a'&&e.del==='them')||(e.st==='a'&&e.er&&!e.er.me)),nts=()=>D.notes||[],nu=()=>nts().filter(x=>!x.seen).length,krs=()=>D.krs||[],krIn=()=>krs().filter(r=>!r.mine&&lk(r.link)),kds=()=>D.kds||[],kdIn=()=>kds().filter(r=>!r.mine&&lk(r.link)),ors=()=>D.ors||[],orIn=()=>ors().filter(r=>!r.mine);
-let ledgerBusy=false,OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,LSY=0,WK=0;
+let ledgerBusy=false,OP=0,R=0,WP=0,WS=null,WB=1e3,WA=0,SB=null,SP=0,socketTarget=0,LSY=0,WK=0;
 // A cache may predate optional sync metadata. Require the same owner and
 // monetary types as a full response before trusting its revision offline.
-function cacheSnapshot(){
+let cacheGeneration=0,cacheRetry=false,storedGeneration=-1;
+function snapshotHeader(raw){
  try{
-  const session=JSON.parse(localStorage.getItem('bk_a')||'null');
-  if(!A?.token||session?.token!==A.token||session.phone!==A.phone||D.me?.phone!==A.phone)return;
-  // LocalStorage replacement is atomic. Preserve the last good snapshot
-  // if storage is unavailable, and exclude unacknowledged local entries.
-  const d=PT.length?{...D,entries:D.entries.filter(e=>e.id>0)}:D;
-  localStorage.setItem('bk_d',JSON.stringify({u:A.phone,d,r:R}));
+  const h=/^\{"r":(\d+),"u":"(\d+)","d":/.exec(raw.slice(0,80));
+  return h?{r:Number(h[1]),u:h[2]}:JSON.parse(raw);
  }catch{}
+}
+// Storage events can arrive after another renderer releases its lock.
+// Only reassert our own complete snapshot, never a partial live update.
+addEventListener('storage',e=>{
+ if(e.key!=='bk_d'||!e.newValue||storedGeneration!==cacheGeneration||OP||!A||D?.rev!==R)return;
+ const incoming=snapshotHeader(e.newValue);
+ if(incoming?.u===A.phone&&Number.isSafeInteger(incoming.r)&&incoming.r<R)cacheSnapshot();
+});
+function cacheSnapshot(){
+ const generation=++cacheGeneration,session=A,revision=R,state=D;
+ const commit=()=>{
+  if(generation!==cacheGeneration||session!==A||state!==D||revision!==R||OP)return;
+  try{
+   const saved=JSON.parse(localStorage.getItem('bk_a')||'null');
+   if(!A?.token||saved?.token!==A.token||saved.phone!==A.phone||D.me?.phone!==A.phone)return;
+   // Compare under the origin's writer lock. A revision-first envelope
+   // avoids parsing the entire previous Ledger on every successful sync.
+   const raw=localStorage.getItem('bk_d');
+   if(raw){
+    const old=snapshotHeader(raw);
+    if(old?.u===A.phone&&Number.isSafeInteger(old.r)&&old.r>revision)return;
+   }
+   const d=PT.length?{...D,entries:D.entries.filter(e=>e.id>0)}:D;
+   localStorage.setItem('bk_d',JSON.stringify({r:revision,u:A.phone,d}));
+   storedGeneration=generation;cacheRetry=false;
+  }catch{cacheRetry=true}
+ };
+ if(navigator.locks?.request)return navigator.locks.request('bk-snapshot',commit).catch(()=>{if(session===A)cacheRetry=true});
+ commit();
 }
 function validLedger(l){
  return Array.isArray(l?.rows)&&Array.isArray(l.accts)&&Number.isSafeInteger(l.open)
@@ -362,7 +393,7 @@ const sameE=(a,b)=>a.link===b.link&&a.dir===b.dir&&a.amt===b.amt&&a.d===b.d&&!!a
 mergeE=(old,j)=>{const x=new Set(j.gone.concat(j.entries.map(e=>e.id)));return old.filter(e=>e.id>0&&!x.has(e.id)).concat(j.entries).sort((a,b)=>a.id-b.id)};
 let syncWarning=false;
 function validSync(j){
- if(!Number.isSafeInteger(j?.rev)||j.rev<0)return false;
+ if(!Number.isSafeInteger(j?.rev)||j.rev<0||j.rev<R)return false;
  if(j.same)return j.same===1&&j.rev===R;
  if(j.me?.phone!==A.phone||!['entries','links','notes','krs','kds','ors'].every(k=>
    Array.isArray(j[k])&&j[k].every(x=>Number.isSafeInteger(x?.id))))return false;
@@ -375,14 +406,43 @@ function validSync(j){
 }
 function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{try{const j=await api('/sync',{trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
  if(!validSync(j))throw Object.assign(Error('Incomplete account data.'),{invalid:true});
- syncWarning=false;LSY=Date.now();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;acceptReads(j);D=j;resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;cacheSnapshot();if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){
+ syncWarning=false;LSY=Date.now();if(j.same&&cacheRetry&&!OP)cacheSnapshot();if(j.delta&&(!D||j.cs<D.cs)){if(D)D.cs=null;SP=1}else if(!j.same&&!OP){const nw=j.entries;if(j.delta)j.entries=mergeE(D.entries,j);if(j.ledger===undefined&&D&&D.ledger)j.ledger=D.ledger;acceptReads(j);D=j;resumeReads();if(PT.length){const us=new Set();D.entries=D.entries.concat(PT.filter(t=>{if(t.ok)return false;const m=nw.find(e=>e.id>t.b&&!us.has(e.id)&&sameE(e,t));if(m){us.add(m.id);return false}return true}))}R=j.rev;cacheSnapshot();if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render()}}catch(e){
   if(A&&e.invalid&&!syncWarning){syncWarning=true;inf('Sync incomplete','The latest data could not be verified. Refresh before making changes.')}
- }SB=null;if(SP){SP=0;await sync()}})();return SB}
-function ws(){if(!A||WP||(WS&&WS.readyState<2))return;const session=A;WP=1;
- api('/ws/ticket',{},true).then(j=>{WP=0;if(session!==A||!A||(WS&&WS.readyState<2))return;let w;try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}catch(e){return}WS=w;   // one-time 60-second ticket, never the real session token
- w.onopen=()=>{WO=WA=Date.now();sync()};
- w.onmessage=e=>{if(session!==A||w!==WS)return;WA=Date.now();if(e.data==='pong')return;try{const j=JSON.parse(e.data);if(j.r>R&&!(j.e&&ltLive(j)))sync(0,1)}catch(x){}};
- w.onclose=()=>{if(WS===w)WS=null;if(Date.now()-WO>3e4)WB=3e2;if(A)setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)};w.onerror=()=>{try{w.close()}catch(x){}}}).catch(()=>{WP=0;if(A){setTimeout(ws,WB*(.5+Math.random()));WB=Math.min(WB*2,15e3)}})}
+ }SB=null;const missed=socketTarget>R;socketTarget=0;if(SP||missed){SP=0;await sync()}})();return SB}
+let wsRetry=0;
+function retrySocket(session){
+ if(!session||session!==A||wsRetry||WP||WS)return;
+ wsRetry=setTimeout(()=>{wsRetry=0;if(session===A)ws()},WB*(.5+Math.random()));
+ WB=Math.min(WB*2,15000);
+}
+function ws(){
+ if(!A||WP||(WS&&WS.readyState<2))return;
+ clearTimeout(wsRetry);wsRetry=0;
+ const session=A,attempt=WP={};
+ api('/ws/ticket',{},true).then(j=>{
+  if(WP!==attempt||session!==A)return;
+  WP=0;
+  let w;
+  try{w=new WebSocket(API.replace(/^http/,'ws')+'/ws?t='+encodeURIComponent(j.t))}
+  catch{retrySocket(session);return}
+  WS=w;
+  const current=()=>session===A&&w===WS;
+  w.onopen=()=>{if(current()){WO=WA=Date.now();sync(0,1)}};
+  w.onmessage=e=>{
+   if(!current())return;
+   WA=Date.now();if(e.data==='pong')return;
+   try{const j=JSON.parse(e.data);if(j.r>R&&!(j.e&&ltLive(j))){
+    // One trailing read only if the in-flight snapshot missed an announced revision.
+    if(SB&&Number.isSafeInteger(j.r))socketTarget=Math.max(socketTarget,j.r);else sync(0,1);
+   }}catch{}
+  };
+  w.onclose=()=>{
+   if(!current())return;
+   WS=null;if(Date.now()-WO>30000)WB=300;retrySocket(session);
+  };
+  w.onerror=()=>{try{w.close()}catch{}};
+ }).catch(()=>{if(WP===attempt){WP=0;retrySocket(session)}});
+}
 /* ===== Live: changes from the other side arrive inside the live message ===== */
 const LIN=1;   // 0 = everything comes through /sync instead of straight over the live connection
 // a new entry from the other side arrives inside the live message itself. Used only when nothing was missed (revision is exactly +1) and I already know that party; otherwise the normal /sync runs.
@@ -401,7 +461,7 @@ function ltLive(j){try{const x=j.e;if(!LIN||!A||SB||OP||j.r!==R+1||!x||!Number.i
   D.entries=D.entries.filter(e=>e.id>0).concat([ne]).sort((a,b)=>a.id-b.id).concat(D.entries.filter(e=>e.id<=0))}
  // New/edited shared rows also affect Ledger. Keep the last complete
  // offline snapshot until both sides arrive via sync.
- if(x.t==='x'){R=j.r;cacheSnapshot()}
+ if(x.t==='x'){R=j.r;cacheSnapshot()}else{cacheGeneration++;cacheRetry=false}
  if(V.sh&&V.sh.t==='b'){render();bell()}else if(busy())V.d=1;else render();if(x.t!=='x')setTimeout(()=>sync(0,1),0);return true}catch(e){return false}}
 function bt(b){return b>0?'<b class="ok">'+fmt(b)+'</b><small class="ok">You\'ll get</small>':b<0?'<b class="bad">'+fmt(b)+'</b><small class="bad">You\'ll give</small>':'<b>'+fmt(0)+'</b><small>Settled</small>'}
 /* ===== Date filter ===== */
@@ -603,9 +663,44 @@ function home(list=joinRows){
  '<div class="sr"><input id="q" type="search" aria-label="Search name or mobile" name="s_q" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile" value="'+esc(V.q)+'"><button class="ib'+(V.lf!=='all'?' on':'')+'" data-k="lfs" data-p="f" aria-label="Filter">'+ICO.flt+(V.lf!=='all'?'<i class="dot"></i>':'')+'</button><button class="ib'+(V.ls!=='recent'?' on':'')+'" data-k="lfs" data-p="s" aria-label="Sort">'+ICO.srt+(V.ls!=='recent'?'<i class="dot"></i>':'')+'</button></div>'+
  '<div class="qfr">'+[['all','All'],['get','You\'ll get'],['give','You\'ll give'],['due','Has due date']].map(x=>'<button class="qf'+(V.lf===x[0]?' on':'')+'" data-k="lfq" data-v="'+x[0]+'">'+x[1]+'</button>').join('')+'</div>'+'<!--S-->'+(L.length?list(L.map(l=>{const {pending,chip,balance}=summary(l);return '<div class="row tap'+(pending?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pending?' <span class="chip rd">New</span>':'')+(chip?'<span style="display:block;white-space:normal;margin-top:3px">'+chip.trim()+'</span>':'')+'</small></div><div class="r">'+bt(balance)+'</div></div>'})):'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">'+PLS+'Add party</button>'}
 const byDate=(x,y)=>x.d<y.d?1:x.d>y.d?-1:oid(y)-oid(x);
+const oldestFirst=(x,y)=>byDate(y,x);
+// Cache only a permutation, never a balance, amount, tag or filtered result.
+// A save or rollback may change the same array in place. Validate adjacent
+// keys (including stable ties) on each access before reusing the order.
+const rowOrders=new WeakMap();
+function orderedLedger(rows){
+ let order=rowOrders.get(rows);
+ if(order?.length===rows.length){
+  for(let i=1;i<order.length;i++){
+   const a=order[i-1],b=order[i];
+   if((byDate(rows[a],rows[b])||a-b)>0){order=null;break}
+  }
+  if(order)return order;
+ }
+ order=rows.map((_,i)=>i).sort((a,b)=>byDate(rows[a],rows[b]));
+ rowOrders.set(rows,order);
+ return order;
+}
+function chronologicalPosted(){
+ const rows=D.ledger?.rows||[],order=orderedLedger(rows),out=[];
+ for(let i=order.length-1;i>=0;i--){
+  const row=rows[order[i]];
+  if(!row.pend)out.push(row);
+ }
+ return out;
+}
+function dateLookup(format){
+ const cache=new Map();
+ return d=>{
+  if(cache.has(d))return cache.get(d);
+  const value=format(d);
+  if(cache.size<512)cache.set(d,value);
+  return value;
+ };
+}
 const pm=e=>{const q=(V.pq||'').trim().toLowerCase().replace(/,/g,'');if(!q)return true;const a=String(e.amt/100),w=e.dir==='g'?'you gave gave given out':'you got got received in';return (e.note||'').toLowerCase().includes(q)||a.includes(q)||a.replace(/\.0+$/,'').includes(q)||dt(e.d).toLowerCase().includes(q)||String(e.d).includes(q)||w.includes(q)};
 function party(l){if(V.khp!==l.id){V.khp=l.id;V.kh='';V.nk=[];V.khx=0}if(V.kh&&!(V.nk||[]).includes(V.kh)&&!ent(l.id).some(e=>khN(e)===V.kh))V.kh='';   // a renamed khata no longer exists under its old name
- const b=V.kh?khBal(l,V.kh):bal(l.id),r=rng(V.f),on=fOn(),KM=!V.kh&&khList(l).length>1,E=ent(l.id).filter(e=>inR(e,r)&&pm(e)&&khM(e)).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate),RB=(()=>{let s=0,m={};ent(l.id).filter(e=>e.st==='a'&&khM(e)).sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)).forEach(e=>{s+=e.dir==='g'?e.amt:-e.amt;m[e.id]=s});return m})(),tg=E.reduce((a,e)=>e.st==='a'&&e.dir==='g'?a+e.amt:a,0),tr=E.reduce((a,e)=>e.st==='a'&&e.dir==='r'?a+e.amt:a,0),DM=dueMap(l.id);
+ const b=V.kh?khBal(l,V.kh):bal(l.id),r=rng(V.f),on=fOn(),KM=!V.kh&&khList(l).length>1,E=ent(l.id).filter(e=>inR(e,r)&&pm(e)&&khM(e)).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate),RB=(()=>{let s=0,m={};ent(l.id).filter(e=>e.st==='a'&&khM(e)).sort(oldestFirst).forEach(e=>{s+=e.dir==='g'?e.amt:-e.amt;m[e.id]=s});return m})(),tg=E.reduce((a,e)=>e.st==='a'&&e.dir==='g'?a+e.amt:a,0),tr=E.reduce((a,e)=>e.st==='a'&&e.dir==='r'?a+e.amt:a,0),DM=dueMap(l.id);
  return '<div class="pv"><div class="ptop"><div class="hd pvh"><span class="av big">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b class="fit">'+esc(nm(l))+'</b><small>+91 '+esc(l.ph)+'<span class="chip">'+(l.rn?'On Bright Khata':'Not joined yet')+'</span></small></div>'+'<button class="ib" data-k="mo" aria-label="More options">'+ICO.more+'</button></div>'+
  '<div class="sum '+(b>0?'gv':b<0?'gr':'')+'"><span class="sun"></span><small>'+(b>0?'You\'ll get':b<0?'You\'ll give':'Settled')+(V.kh?' · '+esc(V.kh):'')+'</small><b style="margin:0">'+fmt(b)+'</b></div>'+
  (l.u?'<div class="upi"><div><small>'+esc(nm(l))+'\'s UPI ID</small><b>'+esc(l.u)+'</b></div><button data-k="cpy">Copy</button></div>':'')+
@@ -983,7 +1078,7 @@ async function statementScope(party){
 }
 async function mkPdf(l){
  const {dueOnly,r,on,kh,period}=await statementScope(l),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
- const ents=ent(l.id).filter(e=>e.st==='a'&&(!kh||khN(e)===kh)&&(!dueOnly||e.due)).sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));let run=0,open=0,tg=0,tr=0;const rows=[];
+ const statementDate=dateLookup(dt),ents=ent(l.id).filter(e=>e.st==='a'&&(!kh||khN(e)===kh)&&(!dueOnly||e.due)).sort(oldestFirst);let run=0,open=0,tg=0,tr=0;const rows=[];
  ents.forEach(e=>{if(r&&r[1]&&e.d>r[1])return;run+=e.dir==='g'?e.amt:-e.amt;if(r&&r[0]&&e.d<r[0]){open=run;return}rows.push({e,run});if(e.dir==='g')tg+=e.amt;else tr+=e.amt});
  const showOpen=on&&r[0];
  const first=n=>{const w=String(n).trim().split(/\s+/),x=w.length>1&&/^kumar$/i.test(w[0])?w[1]:w[0];return fit(x.charAt(0).toUpperCase()+x.slice(1).toLowerCase(),18,{s:8,b:1})},me=first(A.name),pt=first(nm(l)),
@@ -1004,7 +1099,7 @@ async function mkPdf(l){
  if(showOpen){need(8);T('Opening balance',X.n,y+4.4,{s:9,b:1});balT(open,y+4.4,{b:1});y+=7;ln()}
  if(!rows.length){need(10);T('No entries in this period.',X.n,y+5,{s:9,c:C.mute});y+=10;ln()}
  rows.forEach(o=>{const e=o.e,Ls=wrap(e.note||(e.dir==='g'?gL:rL),66,{s:9},2),h=Ls.length>1||e.due?11:7;need(h);
-  T(dt(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+dt(e.due),X.d,y+8.4,{s:7,c:C.mute});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
+  T(statementDate(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+statementDate(e.due),X.d,y+8.4,{s:7,c:C.mute});Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
   if(e.dir==='g')T(pf(e.amt),X.g,y+4.4,{s:9,a:'r',c:C.bad});else T(pf(e.amt),X.t,y+4.4,{s:9,a:'r',c:C.ok});balT(o.run,y+4.4);y+=h;ln()});
  need(18);fill(C.tint);doc.rect(M,y,W-2*M,8,'F');T('Total',X.n,y+5.3,{s:9,b:1});T(pf(tg),X.g,y+5.3,{s:9,b:1,a:'r',c:C.bad});T(pf(tr),X.t,y+5.3,{s:9,b:1,a:'r',c:C.ok});y+=8;
  need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T(dueOnly?'Net of selected entries':'Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(due,X.t,y+6,{s:8.5,b:1,c:C.wh,a:'r'});T(pf(dueOnly?run:Math.abs(run)),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
@@ -1014,7 +1109,7 @@ async function mkPdf(l){
  return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+(kh?'-'+(kh.replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'khata'):'')+'-'+tod()+'.pdf'}}
 async function mkLPdf(){
  const {dueOnly,r,on,period}=await statementScope(),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
- const g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y));
+ const statementDate=dateLookup(dt),g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=chronologicalPosted();
  const unknown=!dueOnly&&beforeOpening(g,r?.[1]||tod());let run=dueOnly?0:g.open,open=run,ti=0,to=0,debtIn=0,debtOut=0;
  const rows=[];
  for(const e of ents){
@@ -1043,7 +1138,7 @@ async function mkLPdf(){
   const Ls=wrap(parts.join(' · ')||(e.dir==='i'?'Money in':'Money out'),66,{s:9},2);
   if(o.credit)Ls.push('Card / loan '+(e.dir==='i'?'in ':'out ')+pf(e.amt));
   const h=Math.max(Ls.length,e.due?2:1)*4+3;
-  need(h);T(dt(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+dt(e.due),X.d,y+8.4,{s:7,c:C.mute});
+  need(h);T(statementDate(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+statementDate(e.due),X.d,y+8.4,{s:7,c:C.mute});
   Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
   if(!o.credit)T(pf(e.amt),e.dir==='o'?X.g:X.t,y+4.4,{s:9,a:'r',c:e.dir==='o'?C.bad:C.ok});
   if(!dueOnly&&beforeOpening(g,e.d))T('Unavailable',X.b,y+4.4,{s:8,a:'r'});else balT(o.run,y+4.4);y+=h;ln();
@@ -1097,8 +1192,8 @@ function paSheet(){const S=V.sh,g=LG(),e=g.pend.find(x=>x.id===S.pid);if(!e){shu
  sheet(hd('Which account is this for?')+'<div class="lf"><div class="note" style="margin:0 0 10px"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'\u2212')+fmt(e.amt)+'</b> \u00b7 '+esc(lpn(e)[1]||'Khatabook')+(lpn(e)[0]?' \u00b7 '+esc(lpn(e)[0]):'')+'</div><label id="lal">'+(e.dir==='i'?'Credit to':'Withdraw from')+'</label>'+lDd()+(g.pend.length>1?'<label style="display:flex;align-items:center;gap:8px;margin:10px 0 12px"><input type="checkbox" data-k="lpall"'+(S.all?' checked':'')+'> Use this for all '+g.pend.length+' waiting entries</label>':'')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="lps">Save</button>')}
 function currentLabel(id,B){return !id&&beforeOpening(D.ledger||{},tod())?'Unavailable':sfmt(B[id]||0)}
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
-function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=g.rows.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)),RB={};let run=g.open,closing=g.open;all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run;if(!r?.[1]||e.d<=r[1])closing=run});
- const dates=new Map(),searchDate=d=>{if(dates.has(d))return dates.get(d);const value=dt(d);if(dates.size<512)dates.set(d,value);return value};
+function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=g.open,closing=g.open;all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run;if(!r?.[1]||e.d<=r[1])closing=run});
+ const searchDate=dateLookup(dt);
  const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>!sq||[e.note,e.cat,AM[e.acc||0]||AM[0],searchDate(e.d),fmt(e.amt),String(e.amt/100),(e.amt/100).toFixed(2)].join(' ').toLowerCase().includes(sq),E=(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
  return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(g,r?.[1]||tod())?'Unavailable':sfmt(closing))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="box badb"><small>Money out</small><b>'+fmt(to)+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
@@ -1152,7 +1247,7 @@ function sumView(){
  +'<h2 class="section-title">Ledger'+(fOn()?' · '+esc(fLabel()):'')+'</h2><div class="list">'+sr('Total money in',fmt(lin),'ok')+sr('Total money out',fmt(lout),'bad')+sr('Total transactions',fmt(lin+lout),'',nT(ln))+'</div>'
  +'<div style="height:70px"></div></div>'}
 function acctDetail(id,capture=joinRows){const g=LG(),B=accBals(g),a=id===0?{id:0,kind:'o',name:'Cash'}:g.accts.find(x=>x.id===id);if(!a)return '';const ob=id===0?g.ob0:a.ob,bal=B[id]||0,known={};g.accts.forEach(x=>{known[x.id]=1});
- const E=g.rows.filter(e=>{const k=(e.acc||0) in known||(e.acc||0)===0?(e.acc||0):0;return k===id}),asc=E.slice().sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:oid(x)-oid(y)),RB={};let run=ob,ti=0,to=0;asc.forEach(e=>{if(e.dir==='i'){run+=e.amt;ti+=e.amt}else{run-=e.amt;to+=e.amt}RB[e.id]=run});
+ const E=g.rows.filter(e=>{const k=(e.acc||0) in known||(e.acc||0)===0?(e.acc||0):0;return k===id}),asc=E.slice().sort(oldestFirst),RB={};let run=ob,ti=0,to=0;asc.forEach(e=>{if(e.dir==='i'){run+=e.amt;ti+=e.amt}else{run-=e.amt;to+=e.amt}RB[e.id]=run});
  const card=owes(a),lim=ob>0,used=card?oweAmt(ob,bal):to,pc=card&&lim?Math.min(100,Math.round(used/ob*100)):0;
  const list=E.slice().sort(byDate);
  return '<div class="adtop"><div class="hd adh"><button class="ib" data-k="adb" aria-label="Back">‹</button>'+accTile(a.kind)+'<div class="g"><b>'+esc(a.name)+'</b><small>'+esc(id===0?'Cash and other':accSub(a))+'</small></div><button class="ib" data-k="acm" data-id="'+id+'" aria-label="Account options">'+ICO.more+'</button></div>'+
@@ -1237,21 +1332,19 @@ function expRange(f,today=expToday()){
  }
 }
 function expenseView(list=joinRows){
- const ledger=LG(),f=V.expFilters||{},period=f.period||'all',accounts=accMap(ledger),q=(f.query||'').trim().toLowerCase();
- const [from,to]=expRange(f);
- // Avoid formatting every amount and date for a matching note. Preserve
- // combined-field searches and bound temporary memory for varied dates.
- const dateCache=new Map(),displayDate=d=>{
-  if(dateCache.has(d))return dateCache.get(d);
-  const value=expenseDate(d);
-  if(dateCache.size<512)dateCache.set(d,value);
-  return value;
- };
- const rows=ledger.rows.filter(e=>e.expense&&expenseEligible(e)&&(!from||e.d>=from)&&(!to||e.d<=to)&&
-  (!f.type||e.dir===f.type)&&(!f.category||e.expense===f.category)&&(!q||String(e.note||'').toLowerCase().includes(q)||
-   [e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,displayDate(e.d)].join(' ').toLowerCase().includes(q))).sort(byDate);
+ const ledger=D.ledger||{},source=ledger.rows||[],accounts=accMap({accts:ledger.accts||[]});
+ const f=V.expFilters||{},period=f.period||'all',q=(f.query||'').trim().toLowerCase();
+ const [from,to]=expRange(f),displayDate=dateLookup(expenseDate),rows=[];
  let income=0,spent=0;
- for(const e of rows){if(e.dir==='i')income+=e.amt;else if(e.dir==='o')spent+=e.amt}
+ for(const i of orderedLedger(source)){
+  const e=source[i];
+  if(!e.expense||!expenseEligible(e)||(from&&e.d<from)||(to&&e.d>to)||
+     (f.type&&e.dir!==f.type)||(f.category&&e.expense!==f.category))continue;
+  if(q&&!String(e.note||'').toLowerCase().includes(q)&&
+    ![e.dir==='i'?'income':'expense',e.note,e.expense,accounts[e.acc||0],e.amt/100,e.d,displayDate(e.d)].join(' ').toLowerCase().includes(q))continue;
+  rows.push(e);
+  if(e.dir==='i')income+=e.amt;else if(e.dir==='o')spent+=e.amt;
+ }
  const dates=period!=='all',active=dates||f.category||f.type||q;
  const rangeLabel=period==='custom'?expenseDate(from)+' – '+expenseDate(to):expPeriods[period][0];
  const control=(key,label,icon,on)=>`<button class="ib${on?' on':''}" data-k="${key}" aria-label="${label}">${icon}${on?'<i class="dot"></i>':''}</button>`;
@@ -1261,7 +1354,7 @@ function expenseView(list=joinRows){
  <div class="sr"><input id="expSearch" data-exp="query" type="search" aria-label="Search entries" autocomplete="off" placeholder="Search entries" value="${esc(f.query||'')}">
  ${control('expDates','Filter by date',ICO.cal,dates)}${control('expFilter','Filter entries',ICO.flt,f.category||f.type)}</div>
  ${active?`<div class="note">${rangeLabel} <button class="lnk" data-k="expClear">Clear</button></div>`:''}
- ${expenseRows(rows,accounts,list)}
+ ${expenseRows(rows,accounts,list,displayDate)}
  <div style="height:70px"></div><button class="pri fab" data-k="expAdd">${PLS}Add entry</button>`;
 }
 const expenseDate=value=>value?value.split('-').reverse().join('/'):'DD/MM/YYYY';
@@ -1292,10 +1385,10 @@ function expenseFilters(calendar){
  formatSheetDates();
  if(calendar)$('#ov [aria-pressed=true]').focus();
 }
-function expenseRows(matches,accounts,list){
+function expenseRows(matches,accounts,list,displayDate=expenseDate){
  return '<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
  <span class="av dr ${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?ICO.dn:ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
- <small>${esc(expenseDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
+ <small>${esc(displayDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
  <div class="r"><b class="${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?'+':'−'}${fmt(e.amt)}</b></div></div>`):'<div class="empty" id="expenseRows"><b>No entries found</b></div>');
 }
 const expenseWallet=ic('<path d="M20 8V6H5a2 2 0 0 1 0-4h12v4M3 4v15a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2M20 12h-5v5h5"/>');
@@ -1663,7 +1756,7 @@ const K={async tfs(b){b.disabled=true;try{const r=await api('/tfa/setup',{});V.t
  if(tk0)fetch(API+'/logout',{method:'POST',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+tk0},body:'{}'}).catch(()=>0);endSession();},
  async auth(b){const up=V.mode==='up',p=$('#ap').value,w=$('#aw').value;if(up&&(!$('#c18').checked||!$('#cte').checked)){V.err='Please confirm you are 18 or older and agree to the Terms and Privacy Policy.';$('#er').textContent=V.err;return}b.disabled=true;try{const r=await api(up?'/signup':'/login',{phone:p,password:w,name:up?$('#an').value:'',consent:up?{age:1,terms:1,v:'2026-12-05'}:undefined,code:up?undefined:(($('#tfc')||{}).value||'').trim()});
   if(r.tfa){V.tf=1;const t=$('#tfw');if(t)t.hidden=false;V.err='Enter the 6-digit code from Google Authenticator.';$('#er').textContent=V.err;const c=$('#tfc');if(c)c.focus();b.disabled=false;return}
-  pForget();A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
+  pForget();A=r;V.tf=0;storeSession(A);V.err='';R=0;PC=0;render();ws();sync(1);if(A.tmp)setTimeout(newPwSheet,300)}catch(e){V.err=e.message;$('#er').textContent=e.message;b.disabled=false}},
  open(b){history.pushState({pid:1},'');V.pq='';V.ps=0;V.pid=+b.dataset.id;viewStart=new Set(viewed);V.f={k:'all',a:'',b:''};render();scrollTo(0,0)},back(){goBack()},eko(){const p=$('#ekp');p.hidden=!p.hidden;$('#eka').textContent=p.hidden?'▾':'▴';$('#ekb').setAttribute('aria-expanded',p.hidden?'false':'true')},
  eks(b){const v=b.dataset.v;$('#ek').value=v;$('#ekl').textContent=v;$('#ekp').hidden=true;$('#eka').textContent='▾';$('#ekb').setAttribute('aria-expanded','false');document.querySelectorAll('#ekp .row').forEach(r=>{const on=r.dataset.v===v;r.style.background=on?'var(--tint)':'';r.querySelector('b').style.color=on?'var(--pri)':''})},
  kh(){khSheet()},khs(b){V.kh=b.dataset.v||'';V.khx=0;if(V.sh&&V.sh.t==='kc')shut();else render()},
@@ -1845,10 +1938,10 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
  fp:forgot,
  async fps(b){const m=$('#fm').value.replace(/\D/g,'');if(m.length!==10)return msg('se','Enter your 10-digit mobile number.');b.disabled=true;try{const r=await api('/forgot',{phone:m});V.fph=m;if(r.tfa)fpTfa(m);else fpDone(m,r)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  async fpt(b){const c=($('#fc').value||'').replace(/\D/g,''),a=$('#fn1').value,d=$('#fn2').value;if(c.length!==6)return msg('se','Enter the 6-digit code from Google Authenticator.');if(a.length<6)return msg('se','Password must be at least 6 characters.');if(a!==d)return msg('se','The two passwords do not match.');b.disabled=true;
-  try{const r=await api('/tfa/reset',{phone:V.fph,code:c,password:a});pForget();A=r;V.tf=0;localStorage.setItem('bk_a',JSON.stringify(A));V.err='';R=0;PC=0;shut();render();ws();sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
+  try{const r=await api('/tfa/reset',{phone:V.fph,code:c,password:a});pForget();A=r;V.tf=0;storeSession(A);V.err='';R=0;PC=0;shut();render();ws();sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  fpc:async()=>{const c=V.fcode||'';try{await navigator.clipboard.writeText(c);msg('se','Copied.',1)}catch(e){prompt('Copy this temporary password',c)}},
  fpsms(){const S=V.fsms;if(!S)return;location.href='sms:+'+S.admin+'?&body='+encodeURIComponent('RESET PASSWORD A TEMPORARY\nMobile: '+S.m+'\nTemporary password: '+S.code)},
- async npws(b){const a=$('#np1').value,c=$('#np2').value;if(a.length<6)return msg('se','Password must be at least 6 characters.');if(a!==c)return msg('se','The two passwords do not match.');b.disabled=true;try{await api('/password/set',{new:a});A.tmp=0;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.sh={t:'npd'};sheet(hd('Password changed')+'<div class=\"note\">Your new password is set. Use it the next time you sign in.</div><button class=\"pri w\" data-k=\"x\">Done</button>')}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
+ async npws(b){const a=$('#np1').value,c=$('#np2').value;if(a.length<6)return msg('se','Password must be at least 6 characters.');if(a!==c)return msg('se','The two passwords do not match.');b.disabled=true;try{await api('/password/set',{new:a});A.tmp=0;try{storeSession(A)}catch(e){}V.sh={t:'npd'};sheet(hd('Password changed')+'<div class=\"note\">Your new password is set. Use it the next time you sign in.</div><button class=\"pri w\" data-k=\"x\">Done</button>')}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
  fpw(){const m=($('#fm')?$('#fm').value.replace(/\D/g,''):'')||V.fph||'';open('https://wa.me/'+ADMIN_WA+'?text='+encodeURIComponent('Hi, I forgot my Bright Khata password.'+(m?' My mobile number is +91 '+m+'.':'')+' Please reset it.'),'_blank')},
  async sp(b){const n=$('#pfn').value.trim(),u=$('#pfu').value.trim().toLowerCase();if(!n)return msg('se','Enter your name.');if(u&&!/^[\w.\-]{2,64}@[a-z][a-z0-9]{1,31}$/.test(u))return msg('se','Enter a valid UPI ID like name@bank.');b.disabled=true;
   try{await api('/profile',{name:n,upi:u});A.name=n;A.upi=u;saveA();msg('se','Saved.',1);await sync(1)}catch(e){if(isNA(e)){A.name=n;A.upi=u;saveA();msg('se','Saved on this phone. It reaches your parties after the server update.',1)}else msg('se',e.message)}b.disabled=false;render()},
@@ -2175,7 +2268,7 @@ function gBtn(n){const el=$('#gbtn');if(!el||el.dataset.g)return;n=n||0;
   el.innerHTML='';google.accounts.id.renderButton(el,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',logo_alignment:'left',width:w});el.dataset.g=1}
  catch(e){const g=$('#gw');if(g)g.hidden=true;if(n<60)setTimeout(()=>gBtn(n+1),400);else googleUnavailable(el)}}
 addEventListener('load',()=>setTimeout(gBtn,0));
-function gOk(r){pForget();A=r;V.tf=0;V.gc=null;try{localStorage.setItem('bk_a',JSON.stringify(A))}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
+function gOk(r){pForget();A=r;V.tf=0;V.gc=null;try{storeSession(A)}catch(e){}V.err='';R=0;PC=0;const o=$('#ov');if(o&&!o.hidden)shut();else render();ws();sync(1)}
 async function gCb(r){const c=r&&r.credential;if(!c)return;if(V.sh&&$('#gcb')){gPick(c);return}V.gc=c;V.err='';
  try{const j=await api('/google',{cred:c});if(j.token)return gOk(j);if(j.tfa)return gTfaSheet();gSheet(j)}catch(e){V.err=e.message;const x=$('#er');if(x)x.textContent=e.message}}
 function gSheet(j){V.sh={t:'gf'};V.gtf=0;

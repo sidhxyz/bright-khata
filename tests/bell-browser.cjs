@@ -99,7 +99,7 @@ const fs=require('node:fs');
    const event=(kind,params)=>new Promise(resolve=>events[kind]({...params,waitUntil:resolve}));
    const push=id=>event('push',{data:{json:()=>({id,ref:'n:2',at:101,binding:'bound',body:'untrusted',detail:'Exact Bell message'})}});
    await pSave({binding:'bound',details:false});
-   await Promise.all([push('one'),push('one')]);
+   await Promise.all(Array.from({length:64},()=>push('one')));
    loadWorker(); // restart the handler while retaining actual browser IndexedDB
    await push('one'); // replay after the first notification was dismissed
    await pSave({binding:'bound',details:true});await push('two');

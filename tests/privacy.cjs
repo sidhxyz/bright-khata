@@ -71,19 +71,19 @@ function rules(path){
    return [ok,intact,bad,D.entries[0].amt];
   });
   assert.deepEqual(evidence,[true,true,false,101]);
-  assert(await page.evaluate(()=>{
+  assert(await page.evaluate(async()=>{
    const original=Storage.prototype.setItem,prior=localStorage.getItem('bk_d');
    try{
     Storage.prototype.setItem=()=>{throw new DOMException('full','QuotaExceededError')};
-    cacheSnapshot();
+    await cacheSnapshot();
    }finally{Storage.prototype.setItem=original}
    if(localStorage.getItem('bk_d')!==prior)return false;
    const user=localStorage.getItem('bk_a');
    localStorage.setItem('bk_a',JSON.stringify({...A,token:'another-session'}));
-   cacheSnapshot();
+   await cacheSnapshot();
    localStorage.setItem('bk_a',user);
    if(localStorage.getItem('bk_d')!==prior)return false;
-   cacheSnapshot();
+   await cacheSnapshot();
    return JSON.parse(localStorage.getItem('bk_d')).d.entries.length===1;
   }));
   const other=await ctx.newPage();

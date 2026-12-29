@@ -111,10 +111,19 @@ let cfg={};
 const self={addEventListener:(k,f)=>listeners[k]=f,registration:{scope:'https://fixture.invalid/__push/',showNotification:(...args)=>display.push(args)}};
 vm.runInNewContext(read('push-sw.js').replace(/const store=.*?self.addEventListener\('pushsubscriptionchange'/s,"const store=async()=>config();self.addEventListener('pushsubscriptionchange'"),{self,URL,Date,config:()=>cfg});
 const push=()=>new Promise(resolve=>listeners.push({waitUntil:resolve,data:{json:()=>({title:'Private',body:'₹500',id:'stable'})}}));
-await push();cfg=null;await push();
+// The configuration read works, but the delivery claim store is unavailable.
+await Promise.all(Array.from({length:32},push));cfg=null;await push();
 assert.equal(display.length,1);
 assert.equal(display[0][1].tag,'stable');
 assert(!/Private|500/.test(JSON.stringify(display)));
+cfg={};
+const retry=()=>new Promise(resolve=>listeners.push({waitUntil:resolve,data:{json:()=>({id:'retry'})}}));
+const show=self.registration.showNotification;
+self.registration.showNotification=async()=>{throw Error('notification interrupted')};
+await assert.rejects(retry(),/interrupted/);
+self.registration.showNotification=show;
+await Promise.all([retry(),retry()]);
+assert.equal(display.length,2);
 console.log('Background consent, expiry, switching, logout, replay, atomic reminders, concurrent recovery and lock-screen masking passed');
 db.close();
 

@@ -21,13 +21,23 @@ function claim(id,release=false){
   };
  });
 }
+// Serialize bursts even when IndexedDB reads work but claim writes fail
+// (for example quota exhaustion). Keep only opaque IDs, never payloads.
+const localClaims=new Map();
+async function reserveDelivery(id){
+ const now=Date.now();
+ if(localClaims.get(id)>now)return false;
+ localClaims.set(id,now+2*864e5);
+ if(localClaims.size>1024)localClaims.delete(localClaims.keys().next().value);
+ try{return await claim(id)}catch{return true}
+}
 self.addEventListener('push',e=>{
  e.waitUntil((async()=>{
   let d={};try{d=e.data?.json()||{}}catch{}
   const cfg=await store('readonly',s=>s.get('cfg')).catch(()=>null);
   if(!cfg||cfg.binding&&cfg.binding!==d.binding)return;
   const id=typeof d.id==='string'?d.id.slice(0,160):'';
-  if(id&&!await claim(id).catch(()=>true))return;
+  if(id&&!await reserveDelivery(id))return;
   const root=self.registration.scope.replace(/__push\/$/,'');
   const icon=new URL('icon-192.png',root).href;
   const at=Number.isSafeInteger(d.at)?d.at:Date.now();
@@ -40,7 +50,7 @@ self.addEventListener('push',e=>{
     data:{ref,at,binding:d.binding},tag:id||undefined,renotify:false
    });
   }catch(error){
-   if(id)await claim(id,true).catch(()=>{});
+   if(id){await claim(id,true).catch(()=>{});localClaims.delete(id)}
    throw error;
   }
  })());
