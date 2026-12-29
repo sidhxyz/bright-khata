@@ -7,6 +7,7 @@ const pdfFile=process.env.JSPDF_FILE;
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM});
  try{
   const p=await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
+  p.on('dialog',d=>d.accept());
   const errors=[];
   p.setDefaultTimeout(5000);
   p.on('pageerror',err=>errors.push(err.message));
@@ -62,6 +63,7 @@ const pdfFile=process.env.JSPDF_FILE;
    await p.locator('[data-k=ade]').click();
    assert.equal(await p.evaluate(()=>V.sh.acc),id);
    await p.fill('#ea','12.34');
+   await p.fill('#en','Fixture payment');
    await p.click('[data-k=lsv]');
    assert.deepEqual(await p.evaluate(()=>{const [url,b]=calls.at(-1);return [url,b.acc,b.amt]}),['/ledger/add',id,1234]);
   }
@@ -176,7 +178,7 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.click('[data-k="expKind"][data-v="i"]');
   assert((await p.innerText('#expBalance')).includes('₹114.88'));
   await p.selectOption('#expCat','');
-  await p.fill('#expCustom','Consulting');
+  await p.fill('#expCustom','Consulting');await p.fill('#en','Consulting');
   await p.click('[data-k="expSave"]');
   assert.deepEqual(await savings(),[11488,'₹25.00',3]);
   assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.dir,b.expense])),
@@ -202,7 +204,8 @@ const pdfFile=process.env.JSPDF_FILE;
   assert.deepEqual(await totals(),all);
   assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13/11/2026');
   await p.fill('#expSearch','28/12/2026');
-  assert.deepEqual(await totals(),dec);
+  assert.deepEqual(await totals(),[...all.slice(0,3),2]);
+  assert.match(await p.innerText('#app'),/Filtered Total.*-₹64.99/);
   await p.fill('#expSearch','');
   for(const value of ['today','week','month','last','custom','all']){
    await act('expDates');await period(value);
@@ -213,8 +216,8 @@ const pdfFile=process.env.JSPDF_FILE;
    assert.deepEqual(await totals(),value==='last'?['-₹101.00','₹0.00','₹101.00',1]:value==='all'?all:dec);
   }
   await act('expFilter');await p.selectOption('#expCategory',{label:'Food'});await act('expApply');
-  assert.deepEqual(await totals(),['-₹65.00','₹0.00','₹65.00',1]);
-  await p.fill('#expSearch','bus');assert.deepEqual(await totals(),['₹0.00','₹0.00','₹0.00',0]);
+  assert.deepEqual(await totals(),[...all.slice(0,3),1]);assert.match(await p.innerText('#app'),/Filtered Total.*-₹65.00/);
+  await p.fill('#expSearch','bus');assert.deepEqual(await totals(),[...all.slice(0,3),0]);assert.match(await p.innerText('#app'),/Filtered Total.*₹0.00/);
   await act('expClear');
   const beforeRemoval=()=>p.evaluate(()=>[accBals()[1],lbal(),LG().rows.map(({expense,...row})=>row)]);
   const originalLedger=await beforeRemoval();

@@ -42,8 +42,9 @@ self.addEventListener('push',e=>{
   const icon=new URL('icon-192.png',root).href;
   const at=Number.isSafeInteger(d.at)?d.at:Date.now();
   const ref=/^[nrkoet]:[1-9]\d{0,15}$/.test(d.ref)?d.ref:'';
-  const detail=cfg.details&&d.binding&&cfg.binding===d.binding&&typeof d.detail==='string'&&d.detail;
-  const body=detail||(d.body==='Push alerts are working on this device.'?d.body:'Open Bright Khata to view an update.');
+  const detail=(cfg.details||cfg.privacy==='name')&&d.binding&&cfg.binding===d.binding&&typeof d.detail==='string'&&d.detail;
+  const visible=cfg.privacy==='hidden'?null:cfg.privacy==='name'?(detail&&typeof d.sender==='string'?d.sender:null):detail;
+  const body=visible||(d.body==='Push alerts are working on this device.'?d.body:'Open Bright Khata to view an update.');
   try{
    await self.registration.showNotification('Bright Khata',{
     body,icon,badge:icon,timestamp:at,vibrate:[120,60,120],

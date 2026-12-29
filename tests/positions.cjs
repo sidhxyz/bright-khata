@@ -20,9 +20,10 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   };
   return [scenario(500000,0),scenario(500000,101),scenario(-10000,15000),scenario(0,5000),scenario(0,0,-15000),scenario(500000,-12000)];
  });
+ // Cash and Bank excludes card surpluses. Summary still includes them.
  assert.deepEqual(got,[
-  [[100,100,0],[100,100,0]],[[101.01,101.01,0],[100,101.01,0]],
-  [[150,150,0],[100,150,0]],[[150,150,0],[100,150,0]],
+  [[100,100,0],[100,100,0]],[[101.01,101.01,0],[100,100,0]],
+  [[150,150,0],[100,100,0]],[[150,150,0],[100,100,0]],
   [[-50,100,150],[-50,100,150]],[[-20,100,120],[100,100,120]]
  ]);
  await p.evaluate(()=>lSheet('o'));
