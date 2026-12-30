@@ -28,7 +28,7 @@ const pdfFile=process.env.JSPDF_FILE;
      {...base,id:3,kh:'Store',st:'p',note:'PendingRow',due:'2099-05-01'},
      {...base,id:4,kh:'Other',note:'OtherRow'}
     ],
-    ledger:{open:100000,set:1,rows:[
+    ledger:{open:100000,od:'2026-08-31',set:1,rows:[
      {id:1,acc:2,dir:'o',note:'Credit',amt:25000,d:'2026-09-01'},
      {id:2,acc:1,dir:'i',note:'Income',amt:7512,d:'2026-09-02',due:'2099-05-01'},
      {id:3,acc:0,dir:'o',note:'CashOut',amt:1005,d:'2026-09-03'},
@@ -155,7 +155,10 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(pdf.fullKhata.includes('Rs. 30.25')&&pdf.fullKhata.includes('NoDue'));
   assert(pdf.dueLedger.includes('Rs. 75.12')&&!/Opening balance\b|Card \/ loan|Rs. 10.05/.test(pdf.dueLedger));
   assert(pdf.fullLedger.includes('Rs. 1,065.07')&&pdf.fullLedger.includes('Card / loan out Rs. 250.00'));
-  assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00')&&!pdf.fullLedger.includes('Rs. 999.99'));
+  assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00'));
+  const [posted,pending]=pdf.fullLedger.split('Needs Account - excluded from posted balances');
+  assert(!posted.includes('Rs. 999.99')&&pending.includes('Pending Money Out: Rs. 999.99'));
+  assert(!pdf.dueLedger.includes('Unposted'));
   assert(pdf.creditOnly.includes('Rs. 1,000.00')&&pdf.creditOnly.includes('Rs. 0.00')&&pdf.creditOnly.includes('Card / loan out Rs. 250.00'));
   assert(pdf.late.includes('Rs. 1,075.12')&&pdf.late.includes('Rs. 1,065.07'));
   // Savings uses only classified money. Copying is metadata-only.

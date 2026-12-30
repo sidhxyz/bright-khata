@@ -104,7 +104,8 @@ const assert=require('node:assert/strict');
     output(){const out=recorded.join('\n');recorded.length=0;return new Blob([out])}
    }};
    seedRows(251);
-   const count=async doc=>((await (await doc).blob.text()).match(/Tea \d+/g)||[]).length;
+   // Count transaction labels only. The Period header now repeats the search term.
+   const count=async doc=>(await (await doc).blob.text()).split('\n').filter(line=>!line.startsWith('Period: ')&&/Tea \d+/.test(line)).length;
    const out=[await count(mkLPdf())];
    V.lq='Tea 25';out.push(await count(mkLPdf()));
    V.lt='i';out.push(await count(mkLPdf()));
