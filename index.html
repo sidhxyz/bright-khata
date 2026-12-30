@@ -1875,21 +1875,27 @@ function sumView(){
  const dOf=e=>e.d||tod(),le=d=>!f1||d<=f1;
  const key=e=>((e.acc||0) in ids?(e.acc||0):0);
  /* balances as of the end date */
- const B={0:unknown?0:g.ob0};g.accts.forEach(a=>{B[a.id]=accountOpening(a,f1)});
+ // Unknown aggregate history must not erase an unrelated opening.
+ const cash={id:0,ob:g.ob0,od:g.od};
+ const unavailable=a=>a.id===0
+  ?beforeOpening(g,f1||tod())||past&&cash.ob&&!cash.od
+  :past&&a.ob&&!a.od;
+ const B={0:accountOpening(cash,f1)};
+ g.accts.forEach(a=>{B[a.id]=accountOpening(a,f1)});
  if(g.pages)pageBalances(g,B);else g.rows.forEach(e=>{if(le(dOf(e))){const k=key(e);B[k]=(B[k]||0)+(e.dir==='i'?e.amt:-e.amt)}});
  /* transactions inside the chosen date range */
  const tx={};if(g.pages)for(const a of g.pages){const k=a.acc in B?a.acc:0,t=tx[k]??={i:0,o:0,n:0};t.i+=a.i;t.o+=a.o;t.n+=a.n}else g.rows.forEach(e=>{if(!inR(e,R))return;const k=key(e);tx[k]=tx[k]||{i:0,o:0,n:0};if(e.dir==='i')tx[k].i+=e.amt;else tx[k].o+=e.amt;tx[k].n++});
  const T=k=>tx[k]||{i:0,o:0,n:0};
  let assets=0,owedC=0;const cards=[],banks=[];
- L.forEach(a=>{if(a.od&&f1&&a.od>f1)a={...a,ob:0};const b=B[a.id]||0;assets+=heldMoney(a,b);if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{owedC+=Math.max(0,-b);if(a.id!==0||b!==0||T(a.id).n)banks.push({a,b,t:T(a.id)})}});
+ L.forEach(a=>{if(a.od&&f1&&a.od>f1)a={...a,ob:0};const b=B[a.id]||0;assets+=heldMoney(a,b);if(a.id!==0&&owes(a)){const o=oweAmt(a.ob,b);owedC+=o;cards.push({a,o,t:T(a.id)})}else{owedC+=Math.max(0,-b);if(a.id!==0||b!==0||T(a.id).n||unavailable(a))banks.push({a,b,t:T(a.id)})}});
  const KB={};D.entries.forEach(e=>{if(e.st==='a'&&le(e.d||tod()))KB[e.link]=(KB[e.link]||0)+(e.dir==='g'?e.amt:-e.amt)});
  let got=0,give=0,kt=0;Object.keys(KB).forEach(k=>{const b=KB[k];kt+=b;if(b>0)got+=b;else give-=b});
  const nw=(got+assets)-(give+owedC);
  let lin=0,lout=0,ln=0;if(g.pages){lin=pageSum("i");lout=pageSum("o");ln=pageSum("n")}else g.rows.forEach(e=>{if(!inR(e,R))return;ln++;if(e.dir==='i')lin+=e.amt;else lout+=e.amt});
  const sr=(t,v,c,sub)=>'<div class="row"><div class="g"><b>'+t+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="r"><b class="'+(c||'')+'">'+v+'</b></div></div>';
  const nT=n=>n+(n===1?' transaction':' transactions');
- const bankRows=banks.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Balance',((x.a.id?past&&x.a.ob&&!x.a.od:beforeOpening(g,f1)||past&&g.ob0&&!g.od)?'Unavailable':sfmt(x.b)),x.b<0?'bad':'ok')+sr('Money in',fmt(x.t.i),'ok')+sr('Money out',fmt(x.t.o),'bad')+sr('Total transactions',fmt(x.t.i+x.t.o),'',nT(x.t.n))+'</div>').join('');
- const cardRows=cards.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Total due',past&&x.a.ob&&!x.a.od?'Unavailable':fmt(x.o),x.o?'bad':'ok')+sr('Total spent',fmt(x.t.o),'bad',nT(x.t.n))+sr('Total paid',fmt(x.t.i),'ok')+'</div>').join('');
+ const bankRows=banks.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Balance',(unavailable(x.a)?'Unavailable':sfmt(x.b)),x.b<0?'bad':'ok')+sr('Money in',fmt(x.t.i),'ok')+sr('Money out',fmt(x.t.o),'bad')+sr('Total transactions',fmt(x.t.i+x.t.o),'',nT(x.t.n))+'</div>').join('');
+ const cardRows=cards.map(x=>'<div class="ac"><div class="ach"><b>'+esc(tc(x.a.name))+'</b><small>'+esc(accSub(x.a))+'</small></div>'+sr('Total due',unavailable(x.a)?'Unavailable':fmt(x.o),x.o?'bad':'ok')+sr('Total spent',fmt(x.t.o),'bad',nT(x.t.n))+sr('Total paid',fmt(x.t.i),'ok')+'</div>').join('');
  /* khatabook: entries inside the date range, accepted only */
  let kg=0,kr=0,kn=0;D.entries.forEach(e=>{if(e.st==='a'&&inR(e,R)){kn++;if(e.dir==='g')kg+=e.amt;else kr+=e.amt}});
  return '<div class="sum"><span class="sun"></span><small>Net Worth'+(f1?' as on '+esc(dt(f1)):'')+'</small><b>'+(unknown?'Unavailable':sfmt(nw))+'</b><div class="strip"><div class="box okb"><small>Total Assets</small><b>'+(unknown?'Unavailable':sfmt(got+assets))+'</b></div><div class="box badb"><small>Total Liabilities</small><b>'+(unknown?'Unavailable':fmt(give+owedC))+'</b></div></div></div><!--S-->'
