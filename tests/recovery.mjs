@@ -59,7 +59,22 @@ db.exec('UPDATE laccts SET uid=2 WHERE id=1;');await restore(1,false);
 db.exec('UPDATE laccts SET uid=1 WHERE id=1;');assert.deepEqual(image(),deleted);
 db.exec("INSERT INTO entries(id,a,b,amt,dir,d,st) VALUES(2,'9000000002','9000000003',111,'g','2024-06-01','a')");
 const conflict=image();await restore(1,false);assert.deepEqual(image(),conflict);db.exec('DELETE FROM entries WHERE id=2');
-const repeated=await Promise.all([restore(1),restore(1)]);
+// Interleave a real admin restore between an owner's version check and
+// the guarded opening write. Neither the write nor its receipt can survive.
+const initial=await post('sync',{pendingRecovery:1,ledgerChanges:1,rev:-1});
+const originalBatch=env.DB.batch;
+let repeated;
+env.DB.batch=async statements=>{
+ if(statements.length===2&&!repeated){
+  env.DB.batch=originalBatch;
+  repeated=await Promise.all([restore(1),restore(1)]);
+ }
+ return originalBatch(statements);
+};
+try{
+ await post('ledger/open',{operationId:'owner-open-in-flight',amt:3000,date:'2024-02-29',pendingOwner:initial.pendingOwner,reviewVersion:{rev:initial.rev,lv:initial.lv}},false);
+}finally{env.DB.batch=originalBatch}
+assert.equal(all("SELECT op FROM receipts WHERE op='owner-open-in-flight'").length,0);
 assert.equal(repeated.filter(r=>r.replayed).length,1);
 assert.deepEqual(image(),before);
 assert.equal((await restore(1)).replayed,1);

@@ -1087,7 +1087,10 @@ async function scopedLedger(q,u,b,exporting){
  const matched=preds.join(' AND '),order=f.due&&!exporting?'due,d DESC,id DESC':exporting?'d,id':'d DESC,id DESC';
  const base="WITH base AS (SELECT l.*,COALESCE(a.name,'Cash') accountName,CASE WHEN l.pend=0 AND COALESCE(a.kind,'b') NOT IN ('c','l') THEN CASE l.dir WHEN 'i' THEN l.amt ELSE -l.amt END ELSE 0 END movement FROM lentries l LEFT JOIN laccts a ON a.id=l.acc AND a.uid=l.uid WHERE l.uid=?1)";
  const check=q.prepare('SELECT lv,(SELECT COALESCE(MAX(seq),0) FROM ledger_changes WHERE uid=?1) cursor FROM users WHERE id=?1').bind(u.id);
- const stats=after?q.prepare('SELECT 1'):q.prepare(base+', flags AS (SELECT *,('+matched+') hit FROM base) SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
+ // A date upper bound is safe before the running window. A lower bound
+ // would drop the movements that make up the opening balance.
+ const through=end&&(!f.from||f.from<=f.to)?' WHERE d<='+end:'';
+ const stats=after?q.prepare('SELECT 1'):q.prepare(base+', flags AS (SELECT pend,dir,d,due,amt,movement,CASE WHEN ('+matched+') THEN 1 ELSE 0 END hit FROM base'+through+') SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
   ['i','o'].map(k=>"COALESCE(SUM(CASE WHEN ("+period+") AND pend=0 AND dir='"+k+"' THEN amt ELSE 0 END),0) "+k).join(',')+
   ',COALESCE(SUM(CASE WHEN '+(end?'d<='+end:'1')+' THEN movement ELSE 0 END),0) closing,'+
   'COALESCE(SUM(CASE WHEN '+(f.from?'d<?2':'0')+' THEN movement ELSE 0 END),0) prior FROM flags').bind(...args);
@@ -1098,7 +1101,7 @@ async function scopedLedger(q,u,b,exporting){
   else seek=' AND '+bound;
  }
  const sql=exporting?base+' SELECT '+pageFields+' FROM base WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 1000':
-  base+', running AS (SELECT *,SUM(movement) OVER (ORDER BY d,id ROWS UNBOUNDED PRECEDING) running FROM base) SELECT '+pageFields+',running FROM running WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 50';
+  base+', running AS (SELECT *,SUM(movement) OVER (ORDER BY d,id ROWS UNBOUNDED PRECEDING) running FROM base'+through+') SELECT '+pageFields+',running FROM running WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 50';
  const [state,totals,page]=await q.batch([check,stats,q.prepare(sql).bind(...args)]);
  const meta=state.results[0];
  if(!meta||meta.lv!==b.lv||meta.cursor!==b.cursor)return er('Ledger changed. Refresh before continuing.',409);
@@ -1305,10 +1308,17 @@ if(['/ledger/open','/ledger/add','/ledger/edit','/ledger/revise','/ledger/transf
 if(p==='/entry'&&(b.lacc===undefined||b.sourceId!==undefined))
  return er('Update the app and reopen the source entry before copying or moving.',409);
 const copying=p==='/entry/khata'&&b.mode!=='move';
-const op=copying||['/entry/copy','/entry','/entry/move','/entry/party-copy','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
+const accountWrite=p==='/ledger/open'||p==='/ledger/acc'&&['add','edit','default','undefault'].includes(b.act);
+const op=accountWrite||copying||['/entry/copy','/entry','/entry/move','/entry/party-copy','/ledger/add','/ledger/transfer'].includes(p)?b.operationId:undefined;
 if(copying&&!op)return er('Refresh the app before copying this entry.',409);
 if(op!==undefined&&(typeof op!=='string'||!(/^[a-zA-Z0-9_-]{16,64}$/).test(op)))return er('Invalid save identifier.');
 const digest=op?await th(p+' '+raw):null;
+if(p==='/pending/status'){
+ if(b.scope!==await readOwner(u)||typeof b.id!=='string'||!/^[a-zA-Z0-9_-]{16,64}$/.test(b.id))return er('Refresh the signed-in account.',409);
+ const saved=await q.prepare('SELECT digest FROM receipts WHERE uid=? AND op=?').bind(u.id,b.id).first();
+ // Absence cannot distinguish an interrupted write from one still running.
+ return J({committed:!!saved&&saved.digest===b.digest});
+}
 if(p==='/pending/key'){
  const scope=await readOwner(u);
  if(b.scope!==scope)return er('Refresh the signed-in account.',409);
@@ -1325,8 +1335,6 @@ if(p==='/pending/key'){
 }
 // A review-only journal is never a server receipt. Do not replay against a
 // newer financial state. Per-row compare-and-set checks are still required.
-if(b.reviewVersion!==undefined&&(b.reviewVersion?.rev!==u.rev||b.reviewVersion?.lv!==u.lv||b.pendingOwner!==await readOwner(u)))
- return er('Account changed. Refresh and confirm again.',409);
 if(op&&b.pendingOwner!==undefined&&b.pendingOwner!==await readOwner(u))return er('Pending transaction belongs to a different account.',409);
 if(op){
  const saved=await q.prepare('SELECT digest FROM receipts WHERE uid=? AND op=?').bind(u.id,op).first();
@@ -1334,6 +1342,22 @@ if(op){
 }
 
 
+if(b.reviewVersion!==undefined&&(b.reviewVersion?.rev!==u.rev||b.reviewVersion?.lv!==u.lv||b.pendingOwner!==await readOwner(u)))
+ return er('Account changed. Refresh and confirm again.',409);
+// Same database batch as the account mutation. An invalid receipt digest
+// violates NOT NULL and rolls back the entire batch on a concurrent edit.
+async function saveAccount(statements){
+ if(!op)return q.batch(statements);
+ const claim=q.prepare(`INSERT INTO receipts(uid,op,digest)
+  VALUES(?1,?2,CASE WHEN EXISTS(SELECT 1 FROM users WHERE id=?1 AND rev=?3 AND lv=?4) THEN ?5 END)`).bind(u.id,op,u.rev,u.lv,digest);
+ try{return (await q.batch([claim,...statements])).slice(1)}
+ catch(error){
+  const saved=await q.prepare('SELECT digest FROM receipts WHERE uid=? AND op=?').bind(u.id,op).first();
+  if(saved)return saved.digest===digest?J({ok:1,replayed:true}):er('Save identifier already used.',409);
+  if(/constraint failed: receipts.digest/i.test(String(error)))return er('Account changed. Refresh and confirm again.',409);
+  throw error;
+ }
+}
 const todayIST=new Date(Date.now()+19800000).toISOString().slice(0,10);
 if(p==='/history'){
  const scope=b.shared?'entries':'lentries';
@@ -1497,7 +1521,7 @@ if(p==='/note'){
  return J({ok:1})}
 
 if(p==='/ledger/open'){const a=paise(b.amt);if(!Number.isFinite(a)||Math.abs(a)>=1e11)return er('Enter a valid amount.');const d=/^\d{4}-\d\d-\d\d$/.test(b.date)?b.date:new Date(Date.now()+19800000).toISOString().slice(0,10);
- await q.prepare('INSERT INTO ledgers(uid,ob,od) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET ob=excluded.ob,od=excluded.od').bind(u.id,a,d).run();await bump(env,'id=?',u.id);return J({ok:1})}
+ const saved=await saveAccount([q.prepare('INSERT INTO ledgers(uid,ob,od) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET ob=excluded.ob,od=excluded.od').bind(u.id,a,d)]);if(saved instanceof Response)return saved;await bump(env,'id=?',u.id);return J({ok:1})}
 
 if(p==='/ledger/link-transfer'){
  // A person must select two specific records. Do not guess even for a unique match.
@@ -1665,7 +1689,7 @@ if(p==='/ledger/acc'){
  if(b.act==='default'||b.act==='undefault'){const id=Math.floor(+b.id),on=b.act==='default';
   if(on&&!(id>0&&await q.prepare('SELECT 1 FROM laccts WHERE id=? AND uid=?').bind(id,u.id).first()))return er('Account not found.');
   const ss=[q.prepare('UPDATE laccts SET isdef=0 WHERE uid=? AND isdef=1').bind(u.id)];if(on)ss.push(q.prepare('UPDATE laccts SET isdef=1 WHERE id=? AND uid=?').bind(id,u.id));
-  await q.batch(ss);await bump(env,'id=?',u.id);return J({ok:1})}   // one default account per person; none = Cash
+  const saved=await saveAccount(ss);if(saved instanceof Response)return saved;await bump(env,'id=?',u.id);return J({ok:1})}   // one default account per person; none = Cash
  const name=String(b.name||'').trim().slice(0,30),kind=b.kind==='c'?'c':b.kind==='l'?'l':'b',ob=paise(b.amt);
  // Reject malformed and out-of-range values before storing the billing schedule.
  const dayNumber=v=>Number.isInteger(v)?v:typeof v==='string'&&/^\d{1,2}$/.test(v)?Number(v):NaN;
@@ -1678,9 +1702,11 @@ if(p==='/ledger/acc'){
  if(b.od!==undefined&&(typeof b.od!=='string'||!calendarDate(b.od)||b.od>todayIST))return er('Enter a valid opening date through today.');
  if(b.act==='add'){if((await q.prepare('SELECT COUNT(*) n FROM laccts WHERE uid=?').bind(u.id).first()).n>=20)return er('You can add up to 20 accounts.');
   const insert=q.prepare('INSERT INTO laccts(uid,name,kind,ob,bday,dmode,dval) VALUES(?,?,?,?,?,?,?)').bind(u.id,name,kind,ob,bday,dmode,dval);
-  await q.batch(b.od?[insert,q.prepare('INSERT INTO opening_dates(account,od) VALUES(last_insert_rowid(),?)').bind(b.od)]:[insert])}
- else if(b.act==='edit'){const update=q.prepare('UPDATE laccts SET name=?,kind=?,ob=?,bday=?,dmode=?,dval=? WHERE id=? AND uid=?').bind(name,kind,ob,bday,dmode,dval,Math.floor(+b.id),u.id);
-  const [r]=await q.batch(b.od?[update,q.prepare('INSERT OR REPLACE INTO opening_dates(account,od) SELECT id,? FROM laccts WHERE uid=? AND id=?').bind(b.od,u.id,+b.id)]:[update]);if(!(r.meta&&r.meta.changes))return er('Account not found.')}
+  const saved=await saveAccount(b.od?[insert,q.prepare('INSERT INTO opening_dates(account,od) VALUES(last_insert_rowid(),?)').bind(b.od)]:[insert]);if(saved instanceof Response)return saved}
+ else if(b.act==='edit'){
+  if(!Number.isSafeInteger(+b.id)||!await q.prepare('SELECT 1 FROM laccts WHERE uid=? AND id=?').bind(u.id,+b.id).first())return er('Account unavailable.',409);
+  const update=q.prepare('UPDATE laccts SET name=?,kind=?,ob=?,bday=?,dmode=?,dval=? WHERE id=? AND uid=?').bind(name,kind,ob,bday,dmode,dval,Math.floor(+b.id),u.id);
+  const saved=await saveAccount(b.od?[update,q.prepare('INSERT OR REPLACE INTO opening_dates(account,od) SELECT id,? FROM laccts WHERE uid=? AND id=?').bind(b.od,u.id,+b.id)]:[update]);if(saved instanceof Response)return saved;const [r]=saved;if(!(r.meta&&r.meta.changes))return er('Account not found.')}
  else return er('Unknown action.');
  await bump(env,'id=?',u.id);return J({ok:1})}
 
@@ -1740,23 +1766,37 @@ if(p==='/old/share'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too man
  await q.prepare('INSERT INTO oldreq(a,b,at) VALUES(?,?,?)').bind(l.ph,u.ph,Date.now()).run();   // a = receives, b = shares
  await lg(q,'user','old_share',u.ph,l.ph);await bump(env,'ph IN (?,?)',u.ph,l.ph);return J({ok:1})}
 
+const sharedTotals="SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN (e.a=?1 AND e.dir='g') OR (e.b=?1 AND e.dir='r') THEN e.amt ELSE -e.amt END),0) change "+SHQ;
 if(p==='/old/preview'){
  const r=await q.prepare('SELECT o.b,s.id sender FROM oldreq o JOIN users s ON s.ph=o.b WHERE o.id=? AND o.a=?').bind(+b.id,u.ph).first();
  if(!r)return er('Request no longer available.',409);
- const result=await q.prepare("SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN (e.a=?1 AND e.dir='g') OR (e.b=?1 AND e.dir='r') THEN e.amt ELSE -e.amt END),0) change "+SHQ).bind(u.ph,r.b,r.sender,u.id).first();
+ const result=await q.prepare(sharedTotals).bind(u.ph,r.b,r.sender,u.id).first();
  return J({...result,rev:u.rev});
 }
-if(p==='/old/act'){const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();if(!r)return er('Request not found.',404);
- const mine=r.b===u.ph,oth=mine?r.a:r.b,drop=()=>q.prepare('DELETE FROM oldreq WHERE id=?').bind(r.id).run();   // the one who shares (b) may cancel; the one who receives (a) accepts or rejects
- if(b.act==='cancel'&&mine){await drop()}
- else if((b.act==='accept'||b.act==='reject')&&!mine){
-  const su=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.b).first();
-  if(b.act==='accept'){
-   const n=su?await q.prepare('SELECT COUNT(*) n '+SHQ).bind(u.ph,r.b,su.id,u.id).first():null;
-   if(!n||!n.n){await drop();await bump(env,'ph IN (?,?)',r.a,r.b);return er('There is nothing left to share.')}
-   await q.batch([q.prepare('INSERT OR IGNORE INTO cutx(uid,eid) SELECT ?5,e.id '+SHQ).bind(u.ph,r.b,su.id,u.id,u.id),q.prepare('INSERT OR IGNORE INTO parties(uid,ph) VALUES(?,?)').bind(u.id,r.b)])}   // they become normal, editable entries in my khata and my balance
-  await drop();if(su)await note(env,su.id,b.act==='accept'?'orok':'orno',u.ph,u.name,0)}
- else return er('That action is not allowed.');
+if(p==='/old/act'){
+ const r=await q.prepare('SELECT * FROM oldreq WHERE id=? AND (a=? OR b=?)').bind(+b.id,u.ph,u.ph).first();
+ if(!r)return er('Request not found.',404);
+ const mine=r.b===u.ph,oth=mine?r.a:r.b,accept=b.act==='accept';
+ if(mine?b.act!=='cancel':!accept&&b.act!=='reject')return er('That action is not allowed.');
+ const su=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.b).first();
+ const changed=()=>er('Shared history changed. Refresh and confirm again.',409);
+ if(accept){
+  if(!su)return changed();
+  const args=[u.ph,r.b,su.id,u.id];
+  const totals=await q.prepare(sharedTotals).bind(...args).first();
+  if(!totals.n||b.impact&&(b.impact.n!==totals.n||b.impact.change!==totals.change))return changed();
+  // Only the winning request can restore visible shared entries. This
+  // snapshot never includes private classifications or account balances.
+  const key='share:'+crypto.randomUUID();
+  const [claim]=await q.batch([
+   q.prepare('INSERT INTO meta(k,v) SELECT ?5,1 FROM ('+sharedTotals+') WHERE n=?6 AND change=?7 AND EXISTS(SELECT 1 FROM users WHERE id=?4 AND rev=?8 AND lv=?9) AND EXISTS(SELECT 1 FROM oldreq WHERE id=?10 AND a=?1 AND b=?2) AND EXISTS(SELECT 1 FROM users WHERE id=?3 AND ph=?2) RETURNING k').bind(...args,key,totals.n,totals.change,u.rev,u.lv,r.id),
+   q.prepare('INSERT OR IGNORE INTO cutx(uid,eid) SELECT ?4,e.id '+SHQ+' AND EXISTS(SELECT 1 FROM meta WHERE k=?5)').bind(...args,key),
+   q.prepare('INSERT OR IGNORE INTO parties(uid,ph) SELECT ?,? WHERE EXISTS(SELECT 1 FROM meta WHERE k=?)').bind(u.id,r.b,key),
+   q.prepare('DELETE FROM oldreq WHERE id=? AND EXISTS(SELECT 1 FROM meta WHERE k=?)').bind(r.id,key),
+   q.prepare('DELETE FROM meta WHERE k=?').bind(key)]);
+  if(!claim.results.length)return changed();
+ }else if(!await q.prepare('DELETE FROM oldreq WHERE id=? AND a=? AND b=? RETURNING id').bind(r.id,r.a,r.b).first())return changed();
+ if(!mine&&su)await note(env,su.id,accept?'orok':'orno',u.ph,u.name,0);
  await lg(q,'user','old_'+b.act,u.ph,oth);await bump(env,'ph IN (?,?)',r.a,r.b);return J({ok:1})}
 
 if(p==='/party/read'){
@@ -1852,11 +1892,13 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
  if(reuse&&RS[14].results[0]?.cursor!==b.cursor)return er('Ledger changed. Refresh and try again.',409);
  const totals=paging&&!sk&&!reuse?RS[17].results:undefined;
  const pages=totals&&totals.reduce((n,a)=>n+a.size,0)>LR.length?totals:undefined;
+ const consent={kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}})};
+ const consentPart=typeof b.consentHash==='string'&&b.consentHash===await th(JSON.stringify(Object.values(consent)))?{consentSame:true}:consent;
  const linksSame=typeof b.linkHash==='string'&&b.linkHash===await th(JSON.stringify(L));
  const notesSame=typeof b.notesHash==='string'&&b.notesHash===await th(JSON.stringify(N));
  const reads=owner?RS[0].results:[];
- return J({ledgerQuery:1,pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
-  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:notesSame?undefined:N,notesSame:notesSame||undefined,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:reuse?undefined:LR,reuseRows:reuse||undefined,accts:AC,pages},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:linksSame?undefined:L,linksSame:linksSame||undefined,kds:RS[9].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],k:r.k,mine:me}}),ors:RS[10].results.map(r=>{const me=r.b===u.ph,o=me?r.a:r.b;return{id:r.id,at:r.at,ph:o,name:r.xn||'',link:m[o]||0,mine:me}}),sx:RS[11].results.map(r=>r.eid),krs:RS[8].results.map(r=>{const me=r.a===u.ph;return{id:r.id,at:r.at,link:m[me?r.b:r.a],f:r.f,t:r.t,mine:me}}),entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
+ return J({accountReceipts:1,ledgerQuery:1,pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
+  readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:notesSame?undefined:N,notesSame:notesSame||undefined,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:reuse?undefined:LR,reuseRows:reuse||undefined,accts:AC,pages},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:linksSame?undefined:L,linksSame:linksSame||undefined,...consentPart,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
  
