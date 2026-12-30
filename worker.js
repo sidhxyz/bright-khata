@@ -80,8 +80,6 @@ async function requestPayment(env,u,b){
   q.prepare(`INSERT INTO rl(k,n,t) SELECT ?3,1,?4 WHERE ${made}
     ON CONFLICT(k) DO UPDATE SET t=excluded.t,n=1`).bind(id,info,key,now),
   q.prepare(`UPDATE users SET rev=rev+1 WHERE id=?1 AND ${made} RETURNING id,rev`).bind(id,info),
-  q.prepare(`DELETE FROM notes WHERE uid=?1 AND ${made} AND id NOT IN
-    (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)`).bind(id,info),
 
  ]);
  const saved=result[0].results[0];
@@ -99,10 +97,9 @@ async function requestPayment(env,u,b){
 }
 // in-app notification for a user (shows in the bell), then ping their devices
 const note=async(env,uid,kind,ph,name,amt,info)=>{const q=env.DB,r=await q.batch([q.prepare('INSERT INTO notes(uid,kind,ph,name,amt,at,info) VALUES(?,?,?,?,?,?,?)').bind(uid,kind,ph,name,amt||0,Date.now(),info||null),
- q.prepare('DELETE FROM notes WHERE uid=?1 AND id NOT IN (SELECT id FROM notes WHERE uid=?1 ORDER BY id DESC LIMIT 100)').bind(uid),
  q.prepare('UPDATE users SET rev=rev+1 WHERE id=? RETURNING id,rev').bind(uid),
-]);   // save + trim + refresh signal: ONE database trip (was three)
- await pingRows(env,r[2].results)};
+]);   // Keep historical notifications. The 100-row limit is for Bell reads only.
+ await pingRows(env,r[1].results)};
 
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const amountFormat=new Intl.NumberFormat('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -410,8 +407,6 @@ async function dueCheck(env,q,ph){const now=new Date(Date.now()+19800000),today=
   ];
 
   statements.push(q.prepare('UPDATE notes SET info=substr(info,length(?1)+1) WHERE '+matching).bind(...args));
-  for(const phone of [gr.p1,gr.p2])statements.push(q.prepare(`DELETE FROM notes WHERE uid=(SELECT id FROM users WHERE ph=?1)
-   AND id NOT IN (SELECT id FROM notes WHERE uid=(SELECT id FROM users WHERE ph=?1) ORDER BY id DESC LIMIT 100)`).bind(phone));
   const [added,,users]=await q.batch(statements);
   if(added.results.length){
    n+=added.results.length;
@@ -484,8 +479,6 @@ async function saveReminders(env,q,items,card,today){
  const [added,,users]=await q.batch([insert,mark,
   q.prepare('UPDATE users SET rev=rev+1 WHERE id IN ('+owners+') RETURNING id,rev').bind(tag),
 
-  q.prepare(`DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,
-   ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) n FROM notes WHERE uid IN (${owners})) WHERE n>100)`).bind(tag),
   q.prepare('UPDATE notes SET info=NULL WHERE '+matching).bind(tag)
  ]);
 
@@ -1318,7 +1311,6 @@ if(p==='/admin'){const ak='adm:'+(req.headers.get('cf-connecting-ip')||'?'),ao=S
   if(typeof op!=='string'||!/^[a-zA-Z0-9_-]{16,64}$/.test(op))return er('Refresh before sending a notice.',409);
   const result=await createOnce(q,0,op,await th('notice:'+t),[
    q.prepare("INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT id,'msg','',?,0,? FROM users WHERE dis=0").bind(t,Date.now()),
-   q.prepare('DELETE FROM notes WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY uid ORDER BY id DESC) r FROM notes) WHERE r>100)'),
    q.prepare('UPDATE users SET rev=rev+1 WHERE dis=0')]);
   if(result instanceof Response)return result;
   wakeBell(env);await bg(queueFanout(env,{pingAll:true}));await bg(lg(q,'admin','notice',null,t.slice(0,80)));

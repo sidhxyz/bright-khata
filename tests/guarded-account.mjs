@@ -35,3 +35,12 @@ const status={scope:s.pendingOwner,id:body.operationId,digest:createHash('sha256
 assert.equal((await post(worker,'pending/status',status))[0].committed,true);
 assert.equal((await post(worker,'pending/status',{...status,digest:'wrong'}))[0].committed,false);
 await post(worker,'pending/status',{...status,scope:'other'},409);
+// A notice must not evict the owner's older history when the Bell window fills.
+db.exec("WITH RECURSIVE x(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM x WHERE i<120) INSERT INTO notes(uid,kind,ph,name,amt,at) SELECT 1,'msg','','history',0,i FROM x");
+const [admin]=await post(worker,'admin',{act:'login',key:env.ADMIN_KEY});
+const notice={act:'notice',tok:admin.tok,operationId:'scale-bell-fixture-01',text:'Synthetic update'};
+await post(worker,'admin',notice);
+await post(worker,'admin',notice);
+assert.equal(one("SELECT COUNT(*) n FROM notes WHERE uid=1 AND name='history'").n,120);
+assert.equal((await sync()).notes.length,100);
+assert.equal(one("SELECT COUNT(*) n FROM notes WHERE uid=1 AND name='Synthetic update'").n,1);
