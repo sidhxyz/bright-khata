@@ -581,7 +581,18 @@ function queryState(pdf=false){
 async function receiveLedger(s){
  const {scope,lv,cursor,filter,pdf,g}=s,last=s.rows.at(-1);
  const after=last?{id:last.id,d:last.d,due:last.due}:null;
- const j=await api(pdf?'/ledger/export':'/ledger/query',{scope,lv,cursor,filter,after},true);
+ // Leave capacity for normal sync and other activity under the existing
+ // per-IP limit. Never retry a financial write here.
+ if(pdf){
+  if(!s.window||Date.now()-s.window>=61000){s.window=Date.now();s.requests=0}
+  if(s.requests>=250){
+   await new Promise(resolve=>setTimeout(resolve,Math.max(0,s.window+61000-Date.now())));
+   if(queryState(true)!==s||scope!==D.pendingOwner)throw Error('Selection changed. Try again.');
+   s.window=Date.now();s.requests=0;
+  }
+  s.requests++;
+ }
+ const j=await api(pdf?'/ledger/export':'/ledger/query',{scope,lv,cursor,filter,after,compact:pdf?1:undefined},true);
  if(queryState(pdf)!==s||D.pendingOwner!==scope)throw Error('Selection changed. Try again.');
  const stats=s.stats||j.stats,rows=j.rows,seen=new Set();
  let prev=last;

@@ -61,6 +61,19 @@ const assert=require('node:assert/strict');
    window.dispatchEvent(new Event('online'));
   });
   await p.waitForFunction(()=>!queryState().error&&queryState().rows.length===50);
+  // A resumed export hitting its window must pause and reject changed
+  // ownership or revision before another page can leave the browser.
+  const pace=await p.evaluate(async()=>{
+   const e=queryState(true),old=window.setTimeout;
+   e.window=Date.now();e.requests=250;
+   let delay=0;const n=calls.length;
+   window.setTimeout=(fn,ms)=>{delay=ms;D.lv++;fn()};
+   try{await receiveLedger(e);throw Error('Stale export continued')}
+   catch(err){if(!err.message.includes('Selection changed'))throw err}
+   finally{window.setTimeout=old}
+   return delay>59000&&delay<=61000&&n===calls.length;
+  });
+  assert.equal(pace,true);
   assert.deepEqual(errors,[]);
   console.log('Search input, next 50, stale response, grouped preview and resumed PDF source passed');
  }finally{await browser.close()}
