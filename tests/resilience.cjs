@@ -69,6 +69,20 @@ const assert=require('node:assert/strict');
   await cold.goto('http://localhost/index.html');
   assert.deepEqual(await cold.evaluate(()=>[R,D.ledger.rows[0].amt]),[5,501]);
   await cold.close();
+  // A stale tab hydrating its own full ledger must not evict a newer page.
+  await a.evaluate(async()=>{
+   const d=dataAt(6,600);
+   d.ledger.rows=Array.from({length:50},(_,i)=>({...d.ledger.rows[0],id:51-i}));
+   d.ledger.pages=[{size:51,n:51,i:0,o:30600,tags:51,income:0,spent:30600,acc:0}];
+   localStorage.setItem('bk_page',JSON.stringify({r:6,u:A.phone,d}));
+   await cacheSnapshot();
+  });
+  assert.equal(await a.evaluate(()=>JSON.parse(localStorage.bk_page||'null')?.r),6);
+  const paged=await ctx.newPage();
+  await paged.goto('http://localhost/index.html');
+  assert.deepEqual(await paged.evaluate(()=>[R,D.ledger.rows.length,D.ledger.rows[0].amt]),[6,50,600]);
+  await paged.close();
+  await a.evaluate(()=>localStorage.removeItem('bk_page'));
   const sockets=await a.evaluate(async()=>{
    const saved=api,Socket=window.WebSocket;
    let tickets=0,opened=0,reads=0,failed=false;

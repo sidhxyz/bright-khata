@@ -289,7 +289,7 @@ addEventListener('pageshow',e=>{if(e.persisted)checkSession()});
 // key, bearer token or plaintext in the journal. One slot per owner across tabs.
 let writing=null;
 // Conditional mutations use a local review record, never a blind network retry.
-const reviewOnly=new Set(['/ledger/acc','/ledger/open','/ledger/assign','/ledger/link-transfer','/khata/delete','/khata/rename','/party/delete']);
+const reviewOnly=new Set(['/old/share','/khata/rename/act','/ledger/acc','/ledger/open','/ledger/assign','/ledger/link-transfer','/khata/delete','/khata/rename','/party/delete']);
 const reviewWrites=new Set([...reviewOnly,'/ledger/revise','/ledger/edit','/ledger/del','/entry/edit','/entry/act','/khata/delete/act','/old/act','/ledger/expense']);
 const replayable=new Set(['/ledger/add','/ledger/transfer','/entry/copy','/entry','/entry/move','/entry/party-copy','/entry/khata']);
 function slot(scope,put,remove){
@@ -299,7 +299,11 @@ function slot(scope,put,remove){
   o.onerror=()=>reject(o.error);
   o.onblocked=()=>reject(Error('Pending storage unavailable'));
   o.onsuccess=()=>{
-   const db=o.result,t=db.transaction('pending',put||remove?'readwrite':'readonly'),s=t.objectStore('pending'),get=s.get(scope);
+   const db=o.result;
+   let t;
+   try{t=put||remove?db.transaction('pending','readwrite',{durability:'strict'}):db.transaction('pending','readonly')}
+   catch(e){db.close();reject(e);return}
+   const s=t.objectStore('pending'),get=s.get(scope);
    let result;
    get.onsuccess=()=>{
     result=get.result;
@@ -362,8 +366,10 @@ async function receiptWrite(path,body,retry=false){
   staged=true;
   if(session!==A)throw Error('Sign in again to check this pending entry.');
   const wire={...body};
-  if(reviewWrites.has(path))delete wire.operationId;
-  const answer=await api0(path,wire);
+  const receiptedAccount=D.accountReceipts&&(path==='/ledger/open'||path==='/ledger/acc'&&['add','edit','default','undefault'].includes(body.act));
+  if((reviewWrites.has(path)||path==='/entry/khata'&&body.mode==='move')&&!receiptedAccount)delete wire.operationId;
+  const answer=await api0(path,wire,1);
+  if(!answer?.ok)throw Error('Save not confirmed. Review the refreshed records.');
   committed=true;
   if(scope)await slot(scope,null,body.operationId);
   return answer;
@@ -379,8 +385,10 @@ async function receiptWrite(path,body,retry=false){
 }
 addEventListener('beforeunload',e=>{if(writing||failedWrite||OP){e.preventDefault();e.returnValue=''}});
 async function api(p,b,q){
- if(D?.pendingOwner&&D.receipts&&reviewWrites.has(p)&&Number.isSafeInteger(D.lv)&&Number.isSafeInteger(D.rev))
+ if(D?.pendingOwner&&D.receipts&&(reviewWrites.has(p)||p==='/entry/khata'&&b.mode==='move')){
+  if(!Number.isSafeInteger(D.lv)||!Number.isSafeInteger(D.rev))throw Error('Refresh and confirm the change again.');
   b={...b,reviewVersion:{rev:D.rev,lv:D.lv},operationId:crypto.randomUUID()};
+ }
  if((['/entry','/ledger/add','/ledger/transfer'].includes(p)||p==='/entry/copy'&&D.pendingOwner)&&D.receipts){
   b={...b,operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')};
  }
@@ -450,7 +458,7 @@ function snapshotHeader(raw){
 // Storage events can arrive after another renderer releases its lock.
 // Only reassert our own complete snapshot, never a partial live update.
 addEventListener('storage',e=>{
- if(e.key!=='bk_d'||!e.newValue||storedGeneration!==cacheGeneration||OP||!A||D?.rev!==R)return;
+ if(!['bk_d','bk_page'].includes(e.key)||!e.newValue||storedGeneration!==cacheGeneration||OP||!A||D?.rev!==R)return;
  const incoming=snapshotHeader(e.newValue);
  if(incoming?.u===A.phone&&Number.isSafeInteger(incoming.r)&&incoming.r<R)cacheSnapshot();
 });
@@ -464,6 +472,8 @@ function cacheSnapshot(){
    // Compare under the origin's writer lock. A revision-first envelope
    // avoids parsing the entire previous Ledger on every successful sync.
    const key=state.ledger?.pages?'bk_page':'bk_d';const raw=localStorage.getItem(key);
+   const other=snapshotHeader(localStorage.getItem(key==='bk_d'?'bk_page':'bk_d'));
+   if(other?.u===A.phone&&Number.isSafeInteger(other.r)&&other.r>revision)return;
    if(raw){
     const old=snapshotHeader(raw);
     if(old?.u===A.phone&&Number.isSafeInteger(old.r)&&old.r>revision)return;
@@ -593,7 +603,7 @@ async function exportLedger(){
  try{
   while(!s.stats||s.rows.length<s.stats.n)await receiveLedger(s);
   if(s.rows.reduce((v,e)=>v+(e.dir==='i'?e.amt:-e.amt),0)!==s.stats.net)throw Error('Statement mismatch. Refresh and try again.');
-  ledgerExports.delete(s.g);return s;
+  ledgerExports.delete(s.g);s.seen.clear();return s;
  }catch(e){
   if(e.status===409&&queryState(true)===s){ledgerExports.delete(s.g);D.lv=undefined;void sync(1)}
   throw e;
@@ -667,12 +677,12 @@ function validLedger(l){
 try{
  const snapshots=['bk_d','bk_page'].map(k=>{
   try{return JSON.parse(localStorage.getItem(k))}catch{return null}
- }).filter(c=>c&&c.u===A?.phone&&Number.isSafeInteger(c.r)&&validLedger(c.d?.ledger))
+ }).filter(c=>c&&c.u===A?.phone&&c.d?.me?.phone===A?.phone&&Number.isSafeInteger(c.r)&&c.r>=0
+   &&Array.isArray(c.d?.links)&&Array.isArray(c.d.entries)&&validLedger(c.d.ledger)
+   &&c.d.entries.every(e=>Number.isSafeInteger(e?.id)&&Number.isSafeInteger(e.amt)&&['g','r'].includes(e.dir)))
    .sort((a,b)=>b.r-a.r||Number(!!a.d.ledger.pages)-Number(!!b.d.ledger.pages)||b.d.ledger.rows.length-a.d.ledger.rows.length);
  const c=snapshots[0],d=c?.d;
- if(A?.phone&&c?.u===A.phone&&d?.me?.phone===A.phone&&Number.isSafeInteger(c.r)&&c.r>=0
-   &&Array.isArray(d.links)&&Array.isArray(d.entries)&&validLedger(d.ledger)
-   &&d.entries.every(e=>Number.isSafeInteger(e?.id)&&Number.isSafeInteger(e.amt)&&['g','r'].includes(e.dir))){
+ if(A?.phone&&d){
   D=d;LSY=Number.isSafeInteger(c.synced)?c.synced:0;D.entries=d.entries.filter(e=>e.id>0);R=c.r;
  }
 }catch(e){}
@@ -738,9 +748,11 @@ async function notesHash(notes){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(notes)));
  return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 }
-function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{const sessionAtSync=A;try{const base=D,revision=R,hash=R&&D.pendingOwner?await notesHash(D.notes):undefined,linkHash=R&&D.pendingOwner?await notesHash(D.links):undefined;
+const consentLists=d=>[d.kds,d.ors,d.sx,d.krs];
+function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}SB=(async()=>{const sessionAtSync=A;try{const base=D,revision=R,hash=R&&D.pendingOwner?await notesHash(D.notes):undefined,linkHash=R&&D.pendingOwner?await notesHash(D.links):undefined,
+ consentHash=R&&D.pendingOwner&&consentLists(D).every(Array.isArray)?await notesHash(consentLists(D)):undefined;
  if(sessionAtSync!==A||base!==D)throw Object.assign(Error('State changed'),{status:409});
- let j=await api('/sync',{reuseRows:D.ledger?.pages&&validLedger(D.ledger)?D.pendingOwner:undefined,linkHash,notesHash:hash,pageSize:!D.ledger||D.ledger.pages?50:undefined,pendingRecovery:1,needOwner:!D.pendingOwner,ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
+ let j=await api('/sync',{consentHash,reuseRows:D.ledger?.pages&&validLedger(D.ledger)?D.pendingOwner:undefined,linkHash,notesHash:hash,pageSize:!D.ledger||D.ledger.pages?50:undefined,pendingRecovery:1,needOwner:!D.pendingOwner,ledgerChanges:1,cursor:R&&D.lv!==undefined?D.cursor:undefined,trackReads:true,owner:D.owner,readSeq:D.readSeq,rev:f||!D.income?0:R,lv:!R||!D||!D.income?undefined:D.lv,cs:R&&D&&D.cs!=null?D.cs:undefined,vv:D?D.vv:undefined},R>0);
  if(j?.ledger?.reuseRows){
   if(A!==sessionAtSync||base!==D||OP||revision!==R)throw Object.assign(Error('State changed'),{status:409});
   if(j.pendingOwner!==D.pendingOwner||j.cursor!==D.cursor||!D.ledger?.pages||!validLedger(D.ledger)){
@@ -749,6 +761,10 @@ function sync(f,q){if(!A)return Promise.resolve();if(SB){if(f||q)SP=1;return SB}
    const {rows,pages,tagRows}=D.ledger;
    j.ledger={...j.ledger,rows,pages,tagRows};
   }
+ }
+ if(j?.consentSame){
+  if(!consentHash||consentHash!==await notesHash(consentLists(D))||A!==sessionAtSync||D!==base)throw Object.assign(Error('State changed'),{status:409});
+  for(const k of ['kds','ors','sx','krs'])j[k]=D[k];
  }
  if(j?.linksSame){
   if(!linkHash||linkHash!==await notesHash(D.links)||A!==sessionAtSync||D!==base)throw Object.assign(Error('State changed'),{status:409});
@@ -1369,19 +1385,20 @@ function editRow(row){
 function entryEdit(e){const l=lk(e.link),p=String(+(e.amt/100).toFixed(2)),f='min-width:0;padding-left:10px;padding-right:6px;font-size:15px';V.sh={t:'ee',id:e.id,original:{amt:e.amt,note:e.note||'',d:e.d,due:e.due||'',kh:e.kh||''}};
  sheet(hd('Edit entry')+'<p style="margin:10px 0 0"><b class="'+(e.dir==='g'?'bad':'ok')+'">'+(e.dir==='g'?'You gave':'You got')+'</b>'+(l?' · '+esc(nm(l)):'')+'</p><label for="ea">Amount (₹)</label><input id="ea" inputmode="decimal" value="'+p+'"><label for="en">Note</label><input id="en" required maxlength="60" autocomplete="off" value="'+esc(e.note||'')+'"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="min-width:0"><label for="ed">Date</label><input id="ed" type="date" value="'+e.d+'" style="'+f+'"></div><div style="min-width:0"><label for="edd">Due date</label><input id="edd" type="date" value="'+(e.due||'')+'" style="'+f+'"></div></div><div class="note">'+(l&&l.rn&&!dirDel(e)?'The change saves right away. '+esc(nm(l))+' gets a notification.':'The change saves right away. They will see it when they join.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="ensv">'+'Save changes'+'</button>'+historyButton(e.id,true)+'<button class="dngl w" data-k="del" data-id="'+e.id+'">'+(dirDel(e)?'Delete entry':'Ask to delete')+'</button>')}
 async function kdAct(id,a){try{const r=kds().find(x=>x.id===+id);await api('/khata/delete/act',{id:+id,act:a});if(r&&a==='accept'){if(V.kh===r.k)V.kh='';V.nk=(V.nk||[]).filter(n=>n!==r.k)}if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} async function orAct(id,a){
- let question;
+ let question,impact;
  if(a==='accept'){
   const request=ors().find(r=>r.id===+id);
   if(!request)return;
   try{
    const review=await api('/old/preview',{id:+id});
    if(review.rev!==D.rev||!review.n||!Number.isSafeInteger(review.change))return inf('Request changed','Refresh and review this request again.');
+   impact={n:review.n,change:review.change};
    const before=request.link?bal(request.link):0;
    question='Restore '+review.n+' shared entries? Party balance '+sfmt(before)+' → '+sfmt(before+review.change)+'. Ledger accounts stay unchanged.';
   }catch(e){return inf('Unable to review',e.message)}
  }
  if(!confirm(a==='accept'?question:a==='cancel'?'Cancel sharing? No balances change.':'Decline shared entries? No balances change.'))return;
- try{await api('/old/act',{id:+id,act:a});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
+ try{await api('/old/act',{id:+id,act:a,impact});if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',isNA(e)?NA:e.message)}} const kdPanel=(l,k)=>{const d=kds().find(x=>x.link===l.id&&x.k===k);return '<div class="am" style="margin-top:10px">'+(d?(d.mine?'<div class="note">Delete request is waiting for '+esc(nm(l))+' to agree.</div>'+amRow('kdc',AMI.keep,'Cancel delete request',d.id):'<div class="note">'+esc(nm(l))+' wants to delete this khata and all its entries.</div>'+amRow('kda',AMI.del,'Agree and delete khata',d.id,1)+amRow('kdr',AMI.rej,'Keep khata',d.id)):((l.ud||!l.rn)?amRow('kdd',AMI.del,'Delete khata',esc(k),1):amRow('kdq',AMI.del,'Ask to delete khata',esc(k),1)))+'</div>'};
 async function krAct(id,a){try{const r=krs().find(x=>x.id===+id);await api('/khata/rename/act',{id:+id,act:a});if(r&&a==='accept'&&V.kh===r.f)V.kh=r.t;if(V.sh&&V.sh.t==='b'){await sync(1);render();bell()}else{shut();await sync(1)}}catch(e){inf('Couldn’t update request',e.message)}} /* Bell: everything waiting for my approval */
 // BEGIN shared bell renderer
 function bellContent(type,n,w){
@@ -1473,7 +1490,7 @@ function statementTools(){
  lat=s=>/^[\x20-\x7e\xa0-\xff]*$/.test(s),fnt=o=>{doc.setFont('helvetica',o.b?'bold':'normal');doc.setFontSize(o.s||9)},cf=o=>(o.b?'700 ':'500 ')+((o.s||9)*4)+'px system-ui,"Noto Sans","Noto Sans Devanagari",sans-serif',
  tw=(s,o)=>{if(lat(s)){fnt(o);return doc.getTextWidth(s)}cx.font=cf(o);return cx.measureText(s).width*PX},
  fit=(s,w,o)=>{if(tw(s,o)<=w)return s;const t=Array.from(s);while(t.length>1&&tw(t.join('')+'...',o)>w)t.pop();return t.join('')+'...'},
- wrap=(s,w,o,n)=>{const L=[];let c='';for(const ch of Array.from(s)){if(c&&tw(c+ch,o)>w){L.push(c);c=ch===' '?'':ch}else c+=ch}if(c)L.push(c);if(L.length>n){L.length=n;L[n-1]=fit(L[n-1]+'...',w,o)}return L},
+ wrap=(s,w,o,n)=>{if(s&&tw(s,o)<=w)return [s];const L=[];let c='';for(const ch of Array.from(s)){if(c&&tw(c+ch,o)>w){L.push(c);c=ch===' '?'':ch}else c+=ch}if(c)L.push(c);if(L.length>n){L.length=n;L[n-1]=fit(L[n-1]+'...',w,o)}return L},
  T=(s,x,y,o={})=>{s=String(s);if(o.w)s=fit(s,o.w,o);const w=tw(s,o),x0=o.a==='r'?x-w:o.a==='c'?x-w/2:x,col=o.c||C.ink;
   if(lat(s)){fnt(o);doc.setTextColor(col[0],col[1],col[2]);doc.text(s,x0,y)}
   else{cx.font=cf(o);const wp=Math.ceil(cx.measureText(s).width)+4,hp=Math.ceil((o.s||9)*4*1.5);cv.width=wp;cv.height=hp;cx.font=cf(o);cx.fillStyle='rgb('+col.join(',')+')';cx.textBaseline='alphabetic';cx.fillText(s,2,hp*.72);doc.addImage(cv.toDataURL('image/png'),'PNG',x0-2*PX,y-hp*.72*PX,wp*PX,hp*PX)}return w},
@@ -1523,6 +1540,59 @@ async function mkPdf(l){
  if(!dueOnly&&lk(l.id)&&!lk(l.id).hideUpi&&myU()&&run>0){need(14);fill(C.tint);doc.roundedRect(M,y,W-2*M,11,3,3,'F');T('Pay to UPI ID:',M+4,y+7,{s:9,c:C.mute});T(myU(),M+34,y+7,{s:10.5,b:1,c:C.pri,w:W-2*M-40})}
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
  return{blob:doc.output('blob'),fn:'Statement-'+(nm(l).replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'party')+(kh?'-'+(kh.replace(/[^\w-]+/g,'_').replace(/^_+|_+$/g,'')||'khata'):'')+'-'+tod()+'.pdf'}}
+// The pinned jsPDF serializer emits uncompressed page streams and a classic xref.
+// Spill completed drawing commands to immutable browser blobs. Keep jsPDF's
+// fonts, PNG resources, footer layout and object numbering. Refuse any new
+// serializer format rather than delivering a partial or misindexed statement.
+function statementSpool(doc,count){
+ if(count<1000||!doc.internal?.pages)return {seal(){},finish:()=>doc.output('blob')};
+ const bodies=[];
+ const check=ok=>{if(!ok)throw Error('Statement structure changed. Export stopped.')};
+ function seal(){
+  const i=doc.getNumberOfPages(),lines=doc.internal.pages[i];
+  check(i===bodies.length+1&&lines?.length);
+  const s=lines.join('\n')+'\n',bytes=new Uint8Array(s.length);
+  for(let j=0;j<s.length;j++)bytes[j]=s.charCodeAt(j);
+  bodies.push(new Blob([bytes]));
+  lines.length=0;
+ }
+ function finish(){
+  const n=bodies.length;
+  check(n===doc.getNumberOfPages());
+  const buffer=doc.output('arraybuffer');
+  check(buffer?.byteLength);
+  const bytes=new Uint8Array(buffer),raw=new Blob([buffer]);
+  const ascii=(start,end)=>new TextDecoder('latin1').decode(bytes.subarray(start,end));
+  const end=/startxref\s+(\d+)\s+%%EOF\s*$/.exec(ascii(-100));
+  check(end);
+  const x=Number(end[1]),tail=ascii(x),header=/^xref\n0 (\d+)\n/.exec(tail);
+  check(header);
+  const size=Number(header[1]),rows=tail.slice(header[0].length).split('\n');
+  check(size>2*n+2&&rows[size]==='trailer');
+  const offset=id=>Number(rows[id].slice(0,10));
+  let start=0,growth=0;
+  const parts=[];
+  for(const entry of Array.from({length:size-1},(_,i)=>({id:i+1,pos:offset(i+1)})).sort((a,b)=>a.pos-b.pos)){
+   const {id,pos}=entry;
+   check(pos>=start&&pos<x&&ascii(pos,pos+32).startsWith(id+' 0 obj\n'));
+   rows[id]=String(pos+growth).padStart(10,'0')+rows[id].slice(10);
+   if(id<4||id>2*n+2||id%2)continue;
+   const body=bodies[id/2-2],prefix=ascii(pos,pos+96);
+   const match=/^(\d+ 0 obj\n<<\n\/Length )(\d+)(\n>>\nstream\n)/.exec(prefix);
+   check(match&&ascii(pos+match[0].length+Number(match[2]),pos+match[0].length+Number(match[2])+10)==='\nendstream');
+   const replacement=match[1]+(Number(match[2])+body.size)+match[3];
+   parts.push(raw.slice(start,pos),replacement,body);
+   start=pos+match[0].length;
+   growth+=replacement.length-match[0].length+body.size;
+  }
+  check(parts.length===3*n&&x+growth<1e10);
+  const trailer=rows.join('\n').replace(/startxref\n\d+\n%%EOF\s*$/,'startxref\n'+(x+growth)+'\n%%EOF');
+  check(trailer.endsWith('startxref\n'+(x+growth)+'\n%%EOF'));
+  parts.push(raw.slice(start,x),header[0],trailer);
+  return new Blob(parts,{type:'application/pdf'});
+ }
+ return {seal,finish};
+}
 async function mkLPdf(){
  if(D.ledger?.pages&&!D.ledgerQuery)await ensureHistory();
  const {dueOnly,r,on,period}=await statementScope(),{doc,W,H,M,C,fit,wrap,T,fill}=statementTools();
@@ -1530,14 +1600,14 @@ async function mkLPdf(){
  const query=(V.lq||'').trim().toLowerCase(),statementDate=dateLookup(dt),g=LG(),debt=debtAccounts(g),AM=accMap(g),ents=exported?exported.rows:chronologicalPosted(),opening=dateLookup(day=>liquidOpening(g,day));
  const unknown=!dueOnly&&beforeOpening(g,r?.[1]||tod());let run=0,open=dueOnly?0:liquidOpening(g,r?.[0]||'0000-01-01'),ti=0,to=0,debtIn=0,debtOut=0;
  if(exported&&!dueOnly&&r?.[0]){run=exported.stats.prior;open+=run}
- const rows=[];
+ const rows=exported?ents:[];
  for(const e of ents){
   if((V.f.k==='due'&&!e.due)||(r?.[1]&&e.d>r[1])||(dueOnly&&r?.[0]&&e.d<r[0])||
      (['i','o','n'].includes(V.lt)&&e.dir!==V.lt)||!exported&&!ledgerMatch(e,query,AM,statementDate))continue;
   const credit=debt.has(e.acc||0),incoming=e.dir==='i';
   if(!credit)run+=incoming?e.amt:-e.amt;
   if(r&&r[0]&&e.d<r[0]){open=run+liquidOpening(g,r[0]);continue}
-  rows.push({e,run:run+(dueOnly?0:opening(e.d)),credit});
+  if(!exported)rows.push(e);
   if(credit){if(incoming)debtIn+=e.amt;else debtOut+=e.amt}
   else if(incoming)ti+=e.amt;else to+=e.amt;
  }
@@ -1549,28 +1619,34 @@ async function mkLPdf(){
  bx.forEach((b,i)=>{const x=M+i*(bw+4);fill(b[2]);doc.roundedRect(x,63,bw,18,3,3,'F');T(b[0],x+4,70,{s:8,b:1,c:b[3]});T(b[1],x+4,77,{s:12.5,b:1,c:b[3],w:bw-6})});
  const X={d:M+2,n:M+30,g:M+126-2,t:M+154-2,b:W-M-2};let y=92;
  const th=()=>{fill(C.tint);doc.rect(M,y-5.5,W-2*M,8,'F');T('Date',X.d,y,{s:8,b:1,c:C.mute});T('Details',X.n,y,{s:8,b:1,c:C.mute});T('Money out',X.g,y,{s:8,b:1,c:C.mute,a:'r'});T('Money in',X.t,y,{s:8,b:1,c:C.mute,a:'r'});T(dueOnly?'Net':'Balance',X.b,y,{s:8,b:1,c:C.mute,a:'r'});y+=6.5};
- const need=h=>{if(y+h>H-24){doc.addPage();y=20;th()}},ln=()=>{doc.setDrawColor(C.line[0],C.line[1],C.line[2]);doc.setLineWidth(.2);doc.line(M,y,W-M,y)};
+ const spool=statementSpool(doc,rows.length);
+ const need=h=>{if(y+h>H-24){spool.seal();doc.addPage();y=20;th()}},ln=()=>{doc.setDrawColor(C.line[0],C.line[1],C.line[2]);doc.setLineWidth(.2);doc.line(M,y,W-M,y)};
  const balT=(v,yy,o)=>T(pf(v),X.b,yy,Object.assign({s:9,a:'r',c:v>0?C.ok:v<0?C.bad:C.ink},o));
  th();
  if(showOpen){need(8);T('Opening balance',X.n,y+4.4,{s:9,b:1});if(!on&&g.od)T(dt(g.od),X.d,y+4.4,{s:8.5});if(unknown||beforeOpening(g,r?.[0]||g.od))T('Unavailable',X.b,y+4.4,{s:8,a:'r'});else balT(open,y+4.4,{b:1});y+=7;ln()}
  if(!rows.length){need(10);T('No entries in this period.',X.n,y+5,{s:9,c:C.mute});y+=10;ln()}
- rows.forEach(o=>{
-  const e=o.e,parts=[g.accts.length?(AM[e.acc||0]||AM[0]):'',e.note||e.cat].filter(Boolean);
+ let movement=dueOnly?0:open-liquidOpening(g,r?.[0]||'0000-01-01');
+ rows.forEach((e,index)=>{
+  const credit=debt.has(e.acc||0);
+  if(!credit)movement+=e.dir==='i'?e.amt:-e.amt;
+  if(exported)rows[index]=null;
+  const parts=[g.accts.length?(AM[e.acc||0]||AM[0]):'',e.note||e.cat].filter(Boolean);
   const Ls=wrap(parts.join(' · ')||(e.dir==='i'?'Money in':'Money out'),66,{s:9},2);
-  if(o.credit)Ls.push('Card / loan '+(e.dir==='i'?'in ':'out ')+pf(e.amt));
+  if(credit)Ls.push('Card / loan '+(e.dir==='i'?'in ':'out ')+pf(e.amt));
   const h=Math.max(Ls.length,e.due?2:1)*4+3;
   need(h);T(statementDate(e.d),X.d,y+4.4,{s:8.5});if(e.due)T('Due '+statementDate(e.due),X.d,y+8.4,{s:7,c:C.mute});
   Ls.forEach((t,i)=>T(t,X.n,y+4.4+i*4,{s:9}));
-  if(!o.credit)T(pf(e.amt),e.dir==='o'?X.g:X.t,y+4.4,{s:9,a:'r',c:e.dir==='o'?C.bad:C.ok});
-  if(!dueOnly&&beforeOpening(g,e.d))T('Unavailable',X.b,y+4.4,{s:8,a:'r'});else balT(o.run,y+4.4);y+=h;ln();
+  if(!credit)T(pf(e.amt),e.dir==='o'?X.g:X.t,y+4.4,{s:9,a:'r',c:e.dir==='o'?C.bad:C.ok});
+  if(!dueOnly&&beforeOpening(g,e.d))T('Unavailable',X.b,y+4.4,{s:8,a:'r'});else balT(movement+(dueOnly?0:opening(e.d)),y+4.4);y+=h;ln();
  });
  need(18);fill(C.tint);doc.rect(M,y,W-2*M,8,'F');T('Total',X.n,y+5.3,{s:9,b:1});T(pf(to),X.g,y+5.3,{s:9,b:1,a:'r',c:C.bad});T(pf(ti),X.t,y+5.3,{s:9,b:1,a:'r',c:C.ok});y+=8;
  need(10);fill(C.pri);doc.rect(M,y,W-2*M,9,'F');T(dueOnly?'Net of selected entries':'Closing balance',X.n,y+6,{s:9.5,b:1,c:C.wh});T(unknown?'Unavailable':pf(run),X.b,y+6,{s:10,b:1,c:C.wh,a:'r'});y+=15;
  const note=unknown?'History unavailable before '+dt(g.od)+'. Opening balance has not taken effect.':dueOnly?'Net = cash and bank inflows minus outflows with a due date only. Opening balances and undated entries are excluded.':'Cash and bank balance = opening balance + money in - money out. Pending entries are excluded.';
  need(16);T(note,M,y,{s:8,c:C.mute});
  if(debtIn||debtOut)T('Card / loan activity excluded from cash and bank totals. Money in '+pf(debtIn)+', money out '+pf(debtOut)+'.',M,y+5,{s:8,c:C.mute});
+ spool.seal();
  const N=doc.getNumberOfPages();for(let i=1;i<=N;i++){doc.setPage(i);T('Generated by Bright Khata · Sidharth Bright Networks',M,H-8,{s:7.5,c:C.mute});T('Page '+i+' of '+N,W-M,H-8,{s:7.5,c:C.mute,a:'r'})}
- const blob=doc.output('blob');if(!blob?.size)throw Error('Could not generate the complete PDF.');return{blob,fn:'Ledger-'+tod()+'.pdf'}}
+ const blob=spool.finish();if(!blob?.size)throw Error('Could not generate the complete PDF.');return{blob,fn:'Ledger-'+tod()+'.pdf'}}
 
 const canShareF=f=>!!(navigator.canShare&&navigator.canShare({files:[f]})),pfile=p=>new File([p.blob],p.fn,{type:'application/pdf'});
 function dl(p){const u=URL.createObjectURL(p.blob),a=document.createElement('a');a.href=u;a.download=p.fn;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4e3)}
@@ -1643,10 +1719,11 @@ function liquidOpening(g,end){
 }
 function beforeOpening(g,end){return !!(g.od&&end&&end<g.od)}
 function khataImpact(link,k){
- if(D.ledger?.pages)return '\nFull account impact unavailable until history loads.';
+ if(!D.ledger||D.ledger.pages)return '\nFull account impact unavailable until history loads.';
  const l=lk(link);if(!l)return '';
  const rows=ent(link).filter(e=>k===null||khN(e)===k),ids=new Set(rows.map(e=>e.id)),before=bal(link);
- const linked=(D.ledger?.rows||[]).filter(e=>ids.has(e.eid)&&!e.own);
+ if(D.ledger.rows.some(e=>ids.has(e.eid)&&e.own==null))return '\nLinked account impact unavailable. Refresh before continuing.';
+ const linked=D.ledger.rows.filter(e=>ids.has(e.eid)&&!e.own);
  const amounts=new Map();
  for(const e of linked)if(!e.pend)amounts.set(e.acc||0,(amounts.get(e.acc||0)||0)+(e.dir==='i'?e.amt:-e.amt));
  const B=accBals(),names=accMap();
@@ -2263,19 +2340,24 @@ const K={
   if(!failedWrite||writing||failedWrite.session!==A)return;
   if(failedWrite.locked){failedWrite=null;await recoverWrite();writeNotice();if(!failedWrite||failedWrite.locked)return}
   const {path,body}=failedWrite;
-  if(reviewWrites.has(path)){
-   const current=failedWrite;
+  const current=failedWrite;
+  if(reviewWrites.has(path)||path==='/entry/khata'&&body.mode==='move'){
    try{
-    const fresh=await api('/sync',{rev:body.reviewVersion.rev,lv:body.reviewVersion.lv,ledgerChanges:1,pendingRecovery:1,pageSize:50},true);
-    if(failedWrite!==current||A!==current.session)return;
-    if(reviewOnly.has(path)||!fresh.same||D.lv!==body.reviewVersion.lv||D.rev!==body.reviewVersion.rev||D.pendingOwner!==body.pendingOwner){
-     await sync(1);
-     if(failedWrite!==current||A!==current.session)return;
-     if(!confirm((reviewOnly.has(path)?'Review required. ':'Account changed. ')+'This action may already be complete. Clear this pending request without resending it? Review the refreshed entry before making a new change.'))return;
-     await slot(current.scope,null,body.operationId);
-     if(failedWrite===current)failedWrite=null;
-     writeNotice();return;
+    let committed=false;
+    if(D.accountReceipts&&(path==='/ledger/acc'||path==='/ledger/open')){
+     const data=new TextEncoder().encode(path+' '+JSON.stringify(body));
+     const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
+     if(A!==current.session||failedWrite!==current)return;
+     const result=await api('/pending/status',{scope:current.scope,id:body.operationId,digest},true);
+     committed=result.committed===true;
     }
+    if(A!==current.session||failedWrite!==current)return;
+    await sync(1);
+    if(failedWrite!==current||A!==current.session||D.pendingOwner!==current.scope)return;
+    if(!confirm(committed?'This change was already saved. Clear the pending request without sending again?':'This action may already be complete. Clear this pending request without resending it? Review the refreshed entry before making a new change.'))return;
+    await slot(current.scope,null,body.operationId);
+    if(failedWrite===current)failedWrite=null;
+    writeNotice();return;
    }catch(e){return inf('Review pending',e.message)}
   }
   if(!confirm('Retry the same transaction'+(body.amt?' · '+fmt(body.amt):'')+(body.date?' · '+dt(body.date):'')+' · '+(body.note||body.out||body.kh||body.act||path)+(body.id?' #'+body.id:'')+'?'))return;
@@ -2386,7 +2468,7 @@ const K={
   eopt('/entry/edit',{id:e.id,original:V.sh.original,amt:a,note:nt,date:d,due:dd,lnote:(nm(lk(e.link))+(nt?' · '+nt:'')).slice(0,60)},e,x=>{x.amt=a;x.note=nt;x.d=d;x.due=dd},'Couldn’t save change')},acc:b=>act(b.dataset.id,'accept'),rej:b=>act(b.dataset.id,'reject'),del:b=>{
  const e=D.entries.find(x=>x.id===+b.dataset.id);if(!e)return;
  const before=bal(e.link),delta=e.st==='a'?(e.dir==='g'?-e.amt:e.amt):0;
- if(D.ledger?.pages)return inf('Refresh required','Load linked accounts before deleting.');
+ if(!D.ledger||D.ledger.pages||D.ledger.rows.some(t=>t.eid===e.id&&t.own==null))return inf('Refresh required','Load linked accounts before deleting.');
  const linked=(D.ledger?.rows||[]).filter(t=>t.eid===e.id&&!t.own);
  const preview=(e.note||'Entry')+' · '+fmt(e.amt)+' · '+nm(lk(e.link))+'\n'+sfmt(before)+' → '+sfmt(before+delta)+(linked.length?'\n'+deletePreview(linked):'');
  const request=e.st==='a'&&!e.del&&!dirDel(e);

@@ -38,7 +38,7 @@ const assert=require('node:assert/strict');
   const result=await p.evaluate(async()=>{
    try{await exportLedger();throw Error('Unexpected completion')}catch(e){if(e.message!=='interrupted')throw e}
    const x=await exportLedger();
-   if(x.rows.length!==2111||x.seen.size!==2111)throw Error('Export missing entries');
+   if(x.rows.length!==2111||new Set(x.rows.map(e=>e.id)).size!==2111)throw Error('Export missing entries');
    const impact=deletePreview(D.ledger.rows.slice(0,2));
    if(!impact.includes(sfmt(60000-213211+202)))throw Error('Grouped account impact');
    const stale=queryState();
