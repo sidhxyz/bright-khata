@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 globalThis.fetch=async()=>{throw Error('blocked')};
 const load=async source=>(await import('data:text/javascript;base64,'+Buffer.from(source.replace(/^import .*cloudflare:workers.*$/m,'const waitUntil=()=>{};')).toString('base64'))).default;
 const src=readFileSync(new URL('../worker.js',import.meta.url),'utf8');
-const large=await load(src.replace('OFFSET 19999','OFFSET 119999').replace('OFFSET 19998','OFFSET 119998'));
+const large=await load(src.replace('postingRoom(19999)','postingRoom(119999)').replace('postingRoom(19998)','postingRoom(119998)'));
 const one=s=>db.prepare(s).get();
 await worker.scheduled({},env,{});
 db.exec("INSERT INTO users(ph,name) VALUES('9000000000','A'),('9000000001','B');INSERT INTO laccts(uid,name,kind,ob) VALUES(1,'Bank','b',60000)");

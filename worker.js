@@ -675,6 +675,7 @@ try{const f=mf('duredo');if(!f){   // ONE TIME: every old due date is replaced b
   'CREATE TRIGGER IF NOT EXISTS clean_pending AFTER DELETE ON users BEGIN DELETE FROM pending_keys WHERE uid=OLD.id; END',
   "INSERT OR IGNORE INTO meta(k,v) VALUES('pending1','1')"
  ].map(sql=>q.prepare(sql)));
+ if(!mf('roll1'))await q.batch(rollupSchema().map(sql=>q.prepare(sql)));
  if(!mf('pages1'))await q.batch([
   'CREATE INDEX IF NOT EXISTS ledger_seek ON lentries(uid,d DESC,id DESC)',
   "INSERT OR IGNORE INTO meta(k,v) VALUES('pages1','1')"
@@ -1034,8 +1035,7 @@ function ledgerPage(q,uid,after,classified){
  return q.prepare('SELECT '+pageFields+' FROM lentries WHERE uid=?'+where+seek+' ORDER BY d DESC,id DESC LIMIT 50')
   .bind(uid,...(after?[after.d,after.id]:[]));
 }
-function pageTotals(q,uid){
- return q.prepare(`SELECT acc,COUNT(*) size,
+const ledgerTotalsSql=`SELECT acc,COUNT(*) size,
   SUM(pend=0) n,
   SUM(CASE WHEN pend=0 AND dir='i' THEN amt ELSE 0 END) i,
   SUM(CASE WHEN pend=0 AND dir='o' THEN amt ELSE 0 END) o,
@@ -1043,7 +1043,50 @@ function pageTotals(q,uid){
   SUM(CASE WHEN pend=0 AND expense<>'' AND dir='i' THEN amt ELSE 0 END) income,
   SUM(CASE WHEN pend=0 AND expense<>'' AND dir='o' THEN amt ELSE 0 END) spent,
   MAX(CASE WHEN pend=0 THEN d||'|'||printf('%010d',id) END) last
-  FROM lentries WHERE uid=? GROUP BY acc`).bind(uid);
+  FROM lentries WHERE uid=?1 GROUP BY acc`;
+// Optional per-owner materialization. Absent owners continue using the exact
+// indexed posting guard. First paged read seeds the cache in one SQLite batch.
+// Zero-size records retain the initialization marker, never a posting.
+const rollupColumns=['size','n','i','o','tags','income','spent'];
+function rollupSchema(){
+ const stamp=r=>r+".d||'|'||printf('%010d',"+r+".id)";
+ const amounts=r=>{
+  const posted=r+'.pend=0',tag=posted+" AND COALESCE("+r+".expense,'')<>''";
+  const amount=(predicate,dir)=>"CASE WHEN "+predicate+" AND "+r+".dir='"+dir+"' THEN "+r+".amt ELSE 0 END";
+  return ['1','('+posted+')',amount(posted,'i'),amount(posted,'o'),'('+tag+')',amount(tag,'i'),amount(tag,'o')];
+ };
+ const plus=`INSERT INTO ledger_rollup VALUES(NEW.uid,NEW.acc,${amounts('NEW')},CASE WHEN NEW.pend=0 THEN ${stamp('NEW')} END)
+ ON CONFLICT(uid,acc) DO UPDATE SET ${rollupColumns.map(k=>k+'='+k+'+excluded.'+k)},
+ last=CASE WHEN excluded.last>COALESCE(last,'') THEN excluded.last ELSE last END;`;
+ const minus=`UPDATE ledger_rollup SET ${amounts('OLD').map((x,i)=>rollupColumns[i]+'='+rollupColumns[i]+'-'+x)},
+ last=CASE WHEN OLD.pend=0 AND last=${stamp('OLD')} THEN
+ (SELECT d||'|'||printf('%010d',id) FROM lentries WHERE uid=OLD.uid AND acc=OLD.acc AND pend=0 ORDER BY d DESC,id DESC LIMIT 1)
+ ELSE last END WHERE uid=OLD.uid AND acc=OLD.acc;`;
+ const trigger=(name,action,r,sql)=>`CREATE TRIGGER IF NOT EXISTS roll_${name} AFTER ${action} ON lentries
+ WHEN EXISTS(SELECT 1 FROM ledger_rollup WHERE uid=${r}.uid AND acc=0) BEGIN ${sql} END`;
+ const changes='UPDATE OF uid,acc,pend,dir,amt,expense,d,id';
+ return [
+  `CREATE TABLE IF NOT EXISTS ledger_rollup(uid INTEGER,acc INTEGER,${rollupColumns.map(k=>k+' INTEGER NOT NULL CHECK('+k+'>=0)')},last TEXT,PRIMARY KEY(uid,acc)) WITHOUT ROWID`,
+  trigger('ins','INSERT','NEW',plus),trigger('del','DELETE','OLD',minus),
+  trigger('sub',changes,'OLD',minus),trigger('add',changes,'NEW',plus),
+  'CREATE TRIGGER IF NOT EXISTS roll_clean AFTER DELETE ON users BEGIN DELETE FROM ledger_rollup WHERE uid=OLD.id; END',
+  "INSERT OR IGNORE INTO meta(k,v) VALUES('roll1','1')"
+ ];
+}
+async function ensureRollup(q,uid){
+ if(await q.prepare('SELECT 1 FROM ledger_rollup WHERE uid=? AND acc=0').bind(uid).first())return;
+ await q.batch([
+  q.prepare('INSERT INTO ledger_rollup SELECT ?1,* FROM ('+ledgerTotalsSql+') WHERE NOT EXISTS(SELECT 1 FROM ledger_rollup WHERE uid=?1 AND acc=0)').bind(uid),
+  q.prepare('INSERT OR IGNORE INTO ledger_rollup VALUES(?,0,0,0,0,0,0,0,0,NULL)').bind(uid)
+ ]);
+}
+function postingRoom(limit){
+ return `CASE WHEN EXISTS(SELECT 1 FROM ledger_rollup WHERE uid=?1 AND acc=0)
+ THEN (SELECT SUM(size) FROM ledger_rollup WHERE uid=?1)<=${limit}
+ ELSE NOT EXISTS(SELECT 1 FROM lentries WHERE uid=?1 LIMIT 1 OFFSET ${limit}) END`;
+}
+function pageTotals(q,uid){
+ return q.prepare('SELECT acc,size,n,i,o,tags,income,spent,last FROM ledger_rollup WHERE uid=? AND size>0 ORDER BY acc').bind(uid);
 }
 // Scope identifiers come from the authenticated session. Only the fixed predicates
 // below are composed into SQL. Offset-free seeks preserve ties on the posting date.
@@ -1090,7 +1133,11 @@ async function scopedLedger(q,u,b,exporting){
  // A date upper bound is safe before the running window. A lower bound
  // would drop the movements that make up the opening balance.
  const through=end&&(!f.from||f.from<=f.to)?' WHERE d<='+end:'';
- const stats=after?q.prepare('SELECT 1'):q.prepare(base+', flags AS (SELECT pend,dir,d,due,amt,movement,CASE WHEN ('+matched+') THEN 1 ELSE 0 END hit FROM base'+through+') SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
+ const summary=exporting&&!after&&!term&&!f.from&&!f.to&&!f.due&&f.type==='all';
+ if(summary)await ensureRollup(q,u.id);
+ const stats=after?q.prepare('SELECT 1'):summary?q.prepare(`SELECT SUM(n) n,SUM(i-o) net,SUM(i) i,SUM(o) o,
+  SUM(CASE WHEN a.kind IN ('c','l') THEN 0 ELSE i-o END) closing,0 prior
+  FROM ledger_rollup r LEFT JOIN laccts a ON a.uid=r.uid AND a.id=r.acc WHERE r.uid=?`).bind(u.id):q.prepare(base+', flags AS (SELECT pend,dir,d,due,amt,movement,CASE WHEN ('+matched+') THEN 1 ELSE 0 END hit FROM base'+through+') SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
   ['i','o'].map(k=>"COALESCE(SUM(CASE WHEN ("+period+") AND pend=0 AND dir='"+k+"' THEN amt ELSE 0 END),0) "+k).join(',')+
   ',COALESCE(SUM(CASE WHEN '+(end?'d<='+end:'1')+' THEN movement ELSE 0 END),0) closing,'+
   'COALESCE(SUM(CASE WHEN '+(f.from?'d<?2':'0')+' THEN movement ELSE 0 END),0) prior FROM flags').bind(...args);
@@ -1100,7 +1147,9 @@ async function scopedLedger(q,u,b,exporting){
   if(f.due&&!exporting){const a=param(after.due);seek=' AND (due>'+a+' OR (due='+a+' AND '+bound+'))'}
   else seek=' AND '+bound;
  }
- const sql=exporting?base+' SELECT '+pageFields+' FROM base WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 1000':
+ const fields=b.compact===1?'id,dir,amt,cat,note,d,acc,due,pend':pageFields;
+ const source=term?base+' SELECT '+fields+' FROM base WHERE ':'SELECT '+fields+' FROM lentries WHERE uid=?1 AND ';
+ const sql=exporting?source+matched+seek+' ORDER BY '+order+' LIMIT 1000':
   base+', running AS (SELECT *,SUM(movement) OVER (ORDER BY d,id ROWS UNBOUNDED PRECEDING) running FROM base'+through+') SELECT '+pageFields+',running FROM running WHERE '+matched+seek+' ORDER BY '+order+' LIMIT 50';
  const [state,totals,page]=await q.batch([check,stats,q.prepare(sql).bind(...args)]);
  const meta=state.results[0];
@@ -1614,9 +1663,7 @@ if(p==='/ledger/add'||p==='/ledger/edit'||p==='/ledger/revise'){
   // read. The NOT NULL guard also rolls back the receipt on a full Ledger.
   // Check ownership again inside the receipt batch if another device removed the account.
   const insert=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,expense)
-   VALUES(?1,?2,CASE WHEN NOT EXISTS(
-    SELECT 1 FROM lentries WHERE uid=?1 LIMIT 1 OFFSET 19999
-   ) THEN ?3 END,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7 AND (?2='o' OR ?9 IS NULL OR kind='b')) THEN ?7 END,?8,?9)`);
+   VALUES(?1,?2,CASE WHEN ${postingRoom(19999)} THEN ?3 END,?4,?5,?6,CASE WHEN ?7=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?7 AND (?2='o' OR ?9 IS NULL OR kind='b')) THEN ?7 END,?8,?9)`);
   try{return await createLedger(env,u.id,op,digest,[insert.bind(u.id,dir,amt,cat,note,d,acc,due,expense||null)])}
   catch(error){
    if(/NOT NULL constraint failed: lentries.amt/.test(String(error)))return er('Your ledger is full.');
@@ -1658,9 +1705,7 @@ if(p==='/ledger/transfer'){const amt=paise(b.amt);if(!(amt>0&&amt<1e11))return e
  // Reserve two slots on the first leg inside the same serialized batch.
  // Recheck inside the batch. A concurrent removal must roll back both legs and the receipt.
  const transfer=crypto.randomUUID(),ins=q.prepare(`INSERT INTO lentries(uid,dir,amt,cat,note,d,acc,due,transfer_id)
-  VALUES(?1,?2,CASE WHEN ?2='i' THEN ?3 WHEN NOT EXISTS(
-   SELECT 1 FROM lentries WHERE uid=?1 LIMIT 1 OFFSET 19998
-  ) THEN ?3 END,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
+  VALUES(?1,?2,CASE WHEN ?2='i' THEN ?3 WHEN ${postingRoom(19998)} THEN ?3 END,'Transfer',?4,?5,CASE WHEN ?6=0 OR EXISTS(SELECT 1 FROM laccts WHERE uid=?1 AND id=?6) THEN ?6 END,NULL,?7)`);
  try{return await createLedger(env,u.id,op,digest,[ins.bind(u.id,'o',amt,n1,d,fa,transfer),ins.bind(u.id,'i',amt,n2,d,ta,transfer)])}
  catch(error){
   if(/NOT NULL constraint failed: lentries.amt/.test(String(error)))return er('Your ledger is full.');
@@ -1853,6 +1898,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
  // window and the affected rows in the same database snapshot.
  const cursors=b.ledgerChanges===1;
  const paging=b.pageSize===50&&cursors&&b.pendingRecovery===1;
+ if(paging&&(b.needOwner||!LVOK||b.lv!==u.lv))await ensureRollup(q,u.id);
  // All lentries mutations advance this owner-specific cursor. Metadata-only
  // revisions can reuse the prior snapshot, including previously downloaded pages.
  let reuse=false;
@@ -1884,7 +1930,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
   dl?P('SELECT eid FROM chg WHERE (a=?1 OR b=?1) AND seq>?2').bind(u.ph,cs):S1(),
   cursors&&!sk?P('SELECT COALESCE(MAX(seq),0) cursor FROM ledger_changes WHERE uid=?').bind(u.id):S1(),
   partial?P('SELECT seq,lid FROM ledger_changes WHERE uid=? AND seq>? ORDER BY seq').bind(u.id,b.cursor):S1(),
-  partial?P('SELECT COUNT(*) n FROM lentries WHERE uid=?').bind(u.id):S1(),
+  partial?P('SELECT COALESCE((SELECT SUM(size) FROM ledger_rollup WHERE uid=?1),(SELECT COUNT(*) FROM lentries WHERE uid=?1)) n').bind(u.id):S1(),
   paging&&!sk&&!reuse?pageTotals(q,u.id):S1(),
   paging?P('SELECT lv,rev FROM users WHERE id=?').bind(u.id):S1()]),   // entries I shared back: the other side can see them, so a delete needs their OK
  L=RS[2].results,E=RS[3].results,N=RS[4].results,lg=RS[5].results[0],LR=RS[6].results,AC=RS[7].results,m={};L.forEach(l=>m[l.ph]=l.id);
