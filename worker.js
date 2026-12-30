@@ -1109,7 +1109,10 @@ async function scopedLedger(q,u,b,exporting){
  if(f.due)dates.push("due IS NOT NULL AND due<>''");
  const period=dates.join(' AND ')||'1';
  const preds=[period];
- if(exporting)preds.push('pend=0');
+ // Old readers expect posted rows only. Opt-in reports count every
+ // matching row for pagination, but money totals always exclude pend=1.
+ const pendingSection=exporting&&b.pendingSection===1;
+ if(exporting&&!pendingSection)preds.push('pend=0');
  if(f.type==='n')preds.push('pend=1');
  else if(f.type!=='all')preds.push('dir='+param(f.type));
  if(term){
@@ -1128,8 +1131,8 @@ async function scopedLedger(q,u,b,exporting){
  const through=end&&(!f.from||f.from<=f.to)?' WHERE d<='+end:'';
  const summary=exporting&&!after&&!term&&!f.from&&!f.to&&!f.due&&f.type==='all';
  if(summary)await ensureRollup(q,u.id);
- const stats=after?q.prepare('SELECT 1'):summary?q.prepare(`SELECT SUM(n) n,SUM(i-o) net,SUM(i) i,SUM(o) o,
-  SUM(CASE WHEN a.kind IN ('c','l') THEN 0 ELSE i-o END) closing,0 prior
+ const stats=after?q.prepare('SELECT 1'):summary?q.prepare(`SELECT COALESCE(SUM(${pendingSection?'size':'n'}),0) n,COALESCE(SUM(i-o),0) net,COALESCE(SUM(i),0) i,COALESCE(SUM(o),0) o,
+  COALESCE(SUM(CASE WHEN a.kind IN ('c','l') THEN 0 ELSE i-o END),0) closing,0 prior
   FROM ledger_rollup r LEFT JOIN laccts a ON a.uid=r.uid AND a.id=r.acc WHERE r.uid=?`).bind(u.id):q.prepare(base+', flags AS (SELECT pend,dir,d,due,amt,movement,CASE WHEN ('+matched+') THEN 1 ELSE 0 END hit FROM base'+through+') SELECT COUNT(CASE WHEN hit THEN 1 END) n,COALESCE(SUM(CASE WHEN hit AND pend=0 THEN CASE dir WHEN \'i\' THEN amt ELSE -amt END ELSE 0 END),0) net,'+
   ['i','o'].map(k=>"COALESCE(SUM(CASE WHEN ("+period+") AND pend=0 AND dir='"+k+"' THEN amt ELSE 0 END),0) "+k).join(',')+
   ',COALESCE(SUM(CASE WHEN '+(end?'d<='+end:'1')+' THEN movement ELSE 0 END),0) closing,'+
@@ -1147,7 +1150,7 @@ async function scopedLedger(q,u,b,exporting){
  const [state,totals,page]=await q.batch([check,stats,q.prepare(sql).bind(...args)]);
  const meta=state.results[0];
  if(!meta||meta.lv!==b.lv||meta.cursor!==b.cursor)return er('Ledger changed. Refresh before continuing.',409);
- return J({...meta,stats:after?undefined:totals.results[0],rows:page.results});
+ return J({...meta,pendingSection:pendingSection?1:undefined,stats:after?undefined:totals.results[0],rows:page.results});
 }
 
 const main=async(req,env,ctx)=>{

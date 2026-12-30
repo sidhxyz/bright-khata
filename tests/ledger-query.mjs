@@ -41,3 +41,39 @@ db.exec("UPDATE lentries SET amt=106 WHERE id=2");
 const [changed]=await post(worker,'sync',reuse);
 assert.equal(changed.ledger.rows.length,50);
 assert.equal(changed.ledger.pages[0].o,1024*12345678+106);
+
+// Opt-in export includes pending rows but the net and running cash stay posted-only.
+const report=async(filter={},after)=> (await post(worker,'ledger/export',{
+ scope:base.pendingOwner,lv:changed.lv,cursor:changed.cursor,pendingSection:1,filter:{type:'all',...filter},after
+}))[0];
+const page=await report();
+assert.equal(page.pendingSection,1);
+assert.equal(page.stats.n,2051);
+assert.equal(page.stats.net,12345678-106);
+assert.equal(page.rows.length,1000);
+assert.equal(page.rows[0].pend,1);
+assert.equal((await report({},page.rows.at(-1))).rows[0].id,1001);
+assert.equal((await report({type:'n'})).stats.net,0);
+assert.equal((await report({query:'téa',due:true,type:'n'})).stats.n,1);
+assert.equal((await report({type:'o'})).stats.n,1025);
+db.exec("UPDATE lentries SET amt=14400,note='Review144',acc=0 WHERE id=1");
+const syncReport=async()=>{
+ const [data]=await post(worker,'sync',opts);
+ const [r]=await post(worker,'ledger/export',{scope:data.pendingOwner,lv:data.lv,cursor:data.cursor,pendingSection:1,filter:{type:'all',query:'Review144'}});
+ return [data.ledger.pages,r];
+};
+const [before,unassigned]=await syncReport();
+assert.equal(unassigned.stats.net,0);
+assert.equal(unassigned.rows[0].amt,14400);
+for(const expected of [1,0]){
+ const [saved]=await post(worker,'ledger/assign',{ids:[1,1],acc:1});
+ assert.equal(saved.updated,expected);
+}
+const [after,assigned]=await syncReport();
+assert.equal(assigned.stats.net,14400);
+assert.equal(assigned.rows.length,1);
+assert.equal(assigned.rows[0].pend,0);
+const sum=(p,k)=>p.reduce((n,a)=>n+a[k],0);
+assert.equal(sum(after,'i')-sum(before,'i'),14400);
+assert.equal(sum(after,'income'),sum(before,'income'));
+console.log('Pending export, assignment, repeat assignment and unchanged personal income passed');
