@@ -183,6 +183,19 @@ body.pm #app{position:fixed;top:env(safe-area-inset-top,0px);bottom:0;left:0;rig
 #connection{font-size:12px;text-align:center;padding:4px 8px;background:var(--pri);color:white}
 #writeState{background:white;color:var(--pri);text-align:center;font-size:13px}
 #writeState button{min-height:32px}
+
+.cfc.entryConfirm{max-height:100%;overflow:auto;max-width:356px;padding:20px;overflow-wrap:anywhere}
+.cfc.entryConfirm h3{display:flex;align-items:center;gap:10px;font-size:18px;margin:0 0 16px}
+.entryConfirm h3 svg{color:var(--bad);width:20px;height:20px}
+.entryConfirm .record,.entryConfirm .impact{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+.entryConfirm .record{font-size:15px;font-weight:600}
+.entryConfirm .detail,.entryConfirm .impact,.entryConfirm .effect{font-size:13px;color:var(--mute);line-height:1.45}
+.entryConfirm .detail{margin-top:3px}
+.entryConfirm .balances{background:#f5f6f8;border-radius:12px;padding:12px;margin:14px 0}
+.entryConfirm .impact+.impact{margin-top:8px}
+.entryConfirm .impact strong{margin-left:auto;color:var(--ink);font-variant-numeric:tabular-nums}
+.entryConfirm .effect{margin:0 0 16px}
+.entryConfirm .cfb{margin-top:16px}
 </style><style>
 .expDates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .expDates input{min-width:0;width:100%;padding-inline:8px}
@@ -1808,7 +1821,17 @@ function khataImpact(link,k){
  return '\n'+nm(l)+' · '+rows.length+' entries · '+sfmt(before)+' → '+sfmt(before-khBal(l,k))+
   Array.from(amounts,([id,x])=>!Number.isSafeInteger(B[id])?'\nBalance unavailable':'\n'+names[id]+' · '+sfmt(B[id])+' → '+sfmt(B[id]-x)).join('');
 }
-function deletePreview(rows){
+function entryRemoval(e,a,current,after){
+ const debt=owes(a);
+ const line=(label,value)=>'<div class="impact"><span>'+label+'</span><strong>'+esc(value)+'</strong></div>';
+ const pair=(name,format)=>line('Current '+name,format(current))+line('After deletion',format(after));
+ return '<div class="record"><span>'+esc(e.note||e.cat||'Entry')+'</span><span>'+fmt(e.amt)+'</span></div>'+
+  '<div class="detail">'+esc(a.name)+' · '+(e.dir==='i'?'Money in':'Money out')+'</div>'+
+  '<div class="balances">'+(e.pend?'Pending entry. Your balance will stay the same.':
+   (debt?pair('amount due',v=>fmt(oweAmt(a.ob,v))):'')+pair('balance',sfmt))+'</div>'+
+  (e.expense?'<div class="effect">This entry will also be removed from Expenses.</div>':'');
+}
+function deletePreview(rows,dialog=false){
  const B=accBals(),accounts=ddAll(),delta=new Map();
  for(const e of rows){
   const id=e.acc||0;
@@ -1818,6 +1841,7 @@ function deletePreview(rows){
   const a=accounts.find(x=>x.id===(e.acc||0));if(!a)return 'Refresh account details before continuing.';
   const current=B[a.id],after=current+delta.get(a.id);
   if(!Number.isSafeInteger(after))return 'Balance unavailable. Refresh before continuing.';
+  if(dialog)return entryRemoval(e,a,current,after);
   const amount=v=>owes(a)?'due '+fmt(oweAmt(a.ob,v))+' · balance '+sfmt(v):sfmt(v);
   return (e.note||e.cat||'Entry')+' · '+fmt(e.amt)+' · '+a.name+(e.pend?' (pending, no balance change)':'')+'\n'+amount(current)+' → '+amount(after);
  }).join('\n');
@@ -2166,7 +2190,11 @@ const tyIn=cur=>{const L=TYS().slice();if(cur&&cur.indexOf('x:')===0&&L.indexOf(
  return '<button type="button" class="ddb tyb" data-k="ldd" aria-haspopup="listbox" aria-expanded="false"><span class="dgt"><b>'+esc(lb)+'</b></span><span class="car">'+CHV+'</span></button><div class="ddl" role="listbox" hidden>'+O.map(o=>'<button type="button" role="option" class="ddo tyo'+(o[0]===cur?' on':'')+'" data-k="ltyo" data-v="'+esc(o[0])+'"><span class="dgt"><b>'+esc(o[1])+'</b></span></button>').join('')+'<button type="button" class="ddo tyo add" data-k="ltyo" data-v="+"><span class="dgt"><b>+ Add new type…</b></span></button></div>'},
 tyRefresh=cur=>{const e=$('#lkt');if(e){e.classList.remove('open');e.innerHTML=tyIn(cur)}},
 tySet=v=>{const S=V.sh,x=$('#lkx');if(v==='+'){const d=$('#lkdel');if(d)d.hidden=true;tyRefresh(S.tn?'x:'+S.tn:S.kind);x.hidden=false;$('#lkn2').focus();return}x.hidden=true;if(v.indexOf('x:')===0){S.tn=v.slice(2);S.kind='b'}else{S.tn='';S.kind=v}tyRefresh(v);tyUp()},
-cfm=(t,m,ok,fn,q)=>{if(q==='none'){fn();return}const session=A,rev=D.rev,lv=D.lv;const o=document.createElement('div');o.className='cfo';o.innerHTML='<div class="cfc" role="alertdialog" aria-modal="true"><h3>'+esc(t)+'</h3><p>'+esc(m)+'</p><div class="cfb"><button type="button" data-c="0">Cancel</button><button type="button" class="dg" data-c="1">'+esc(ok)+'</button></div></div>';o.addEventListener('click',e=>{const b=e.target.closest('button');if(!b&&e.target!==o)return;if(b&&b.dataset.c==='1'){o.remove();if(A!==session)return;if(D.rev!==rev||D.lv!==lv)return inf('Details changed','Review the latest amounts and confirm again.');fn();return}o.remove()});document.body.appendChild(o)};
+cfm=(t,m,ok,fn,q)=>{if(q==='none'){fn();return}const session=A,rev=D.rev,lv=D.lv;const o=document.createElement('div');o.className='cfo';
+ const entry=q==='ledger-entry';
+ const content=entry?deletePreview([m],true):'<p>'+esc(m)+'</p>';
+ if(entry&&!content.startsWith('<div'))return inf('Check account balance',content);
+ o.innerHTML='<div class="cfc'+(entry?' entryConfirm':'')+'" role="alertdialog" aria-label="'+esc(t)+'" aria-modal="true"><h3>'+(entry?AMI.del:'')+esc(t)+'</h3>'+content+'<div class="cfb"><button type="button" data-c="0">Cancel</button><button type="button" class="dg" data-c="1">'+esc(ok)+'</button></div></div>';o.addEventListener('click',e=>{const b=e.target.closest('button');if(!b&&e.target!==o)return;if(b&&b.dataset.c==='1'){o.remove();if(A!==session)return;if(D.rev!==rev||D.lv!==lv)return inf('Details changed','Review the latest amounts and confirm again.');fn();return}o.remove()});document.body.appendChild(o);if(entry)o.querySelector('button').focus({preventScroll:true})};
 const inf=(t,m)=>{const o=document.createElement('div');o.className='cfo';o.innerHTML='<div class="cfc" role="alertdialog" aria-modal="true"><h3>'+esc(t)+'</h3><p>'+esc(m||'Something went wrong. Please try again.')+'</p><div class="cfb" style="grid-template-columns:1fr"><button type="button" style="background:var(--pri);border-color:var(--pri);color:#fff">OK</button></div></div>';o.addEventListener('click',e=>{if(e.target===o||e.target.closest('button'))o.remove()});document.body.appendChild(o)};
 const lsg=()=>document.querySelectorAll('#lsg button').forEach(b=>b.classList.toggle('on',b.dataset.k===(V.sh.neg?'lon':'lop')));
 // Keep custom account labels on this device, scoped to their owner.
@@ -2713,7 +2741,7 @@ amdf(b){const id=+b.dataset.id;if(!(id>0))return;opt('/ledger/acc',{act:'default
   if(e?.transfer_id&&LG().rows.filter(x=>x.transfer_id===e.transfer_id).length!==2)return inf('Transfer incomplete','Refresh both accounts before deleting.');
   if(e&&e.transfer_id)return cfm('Delete this transfer?',deletePreview(LG().rows.filter(x=>x.transfer_id===e.transfer_id)),'Delete',()=>opt('/ledger/del',{expectedLv:V.sh.expectedLv,id,transfer_id:e.transfer_id},l=>{l.rows=l.rows.filter(x=>x.transfer_id!==e.transfer_id)}));
   if(legacyTransfer(e))return olderTransfer(e);
-  cfm('Delete this entry?',deletePreview([e])+(e.expense?' · Also removed from Expenses.':''),'Delete',()=>opt('/ledger/del',{expectedLv:V.sh.expectedLv,id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}))},
+  cfm('Delete entry?',e,'Delete',()=>opt('/ledger/del',{expectedLv:V.sh.expectedLv,id},l=>{l.rows=l.rows.filter(x=>x.id!==id)}),'ledger-entry')},
  async lpdf(b){
   const t=b.innerHTML;b.disabled=true;b.innerHTML='<span>Preparing...</span>';try{const p=await mkLPdf(),f=pfile(p);if(canShareF(f)){if(!(await shareP(p)))pdfSheet(p)}else pdfSheet(p)}catch(e){inf('Couldn’t create PDF',e.message||'Could not create the PDF.');b.disabled=false;b.innerHTML=t}}, ep(){const l=lk(V.pid);if(!l)return;V.sh={t:'ep'};sheet(hd('Edit party')+'<small>+91 '+esc(l.ph)+'</small><label for="epn">Name</label><input id="epn" maxlength="40" autocomplete="off" placeholder="'+esc(l.rn||'Enter name')+'" value="'+esc(l.n||'')+'"><div class="note">'+(l.rn?'On Bright Khata as <b>'+esc(l.rn)+'</b>. Leave the name empty to show this name.':'The mobile number cannot be changed. To use another number, add a new party.')+'</div><div class="err" id="se" role="alert"></div><button class="pri w" data-k="eps">Save</button><button class="ghost w" data-k="x">Cancel</button>')},
  async eps(b){const l=lk(V.pid),v=$('#epn').value.trim().replace(/\s+/g,' ');if(!v&&!l.rn)return msg('se','Enter a name.');b.disabled=true;try{await api('/party/rename',{id:l.id,name:v});l.n=v;shut();await sync(1)}catch(e){msg('se',isNA(e)?NA:e.message);b.disabled=false}},
@@ -2807,7 +2835,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.87';
+const BUILD='1.1.1.88';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
