@@ -53,8 +53,60 @@ small{color:var(--mute);font-size:12px}
 .nav button svg{width:22px;height:22px}.nav button.on{color:var(--pri)}.nav button.on:before{content:"";position:absolute;top:0;width:22px;height:3px;border-radius:0 0 3px 3px;background:var(--pri)}
 .bdg{position:absolute;top:3px;left:calc(50% + 6px);min-width:17px;height:17px;border-radius:9px;background:var(--bad);color:#fff;font:700 10.5px/17px system-ui;text-align:center;padding:0 4px;font-style:normal}
 #sp{position:fixed;inset:0;z-index:30;display:grid;place-items:center;pointer-events:none}#sp[hidden]{display:none}#sp i{width:46px;height:46px;border-radius:50%;background:#fff;border:4px solid var(--tint);border-top-color:var(--pri);box-shadow:0 8px 24px rgba(20,23,59,.2);animation:spn .8s linear infinite}@keyframes spn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){#sp i,.ib.spin svg{animation-duration:1.8s}}
+dialog{width:min(360px,92vw);margin:auto;border:0;padding:20px;border-radius:20px;background:white;color:#171c27;box-shadow:0 16px 44px #0003}
+dialog::backdrop{background:#121a2b88}
+dialog h2{font-size:18px;margin:0}
+dialog p,dialog [role=status]{color:#545c69;line-height:1.5;overflow-wrap:anywhere}
+dialog input{margin-bottom:10px}
+dialog footer{display:flex;gap:10px;margin-top:14px}
+dialog footer button{flex:1 1 0;min-width:0;height:48px;border-radius:12px;padding:0;background:#1b365d;color:white;font-weight:600}
+dialog footer button:first-child:not(:only-child){background:white;border:1px solid #ddd;color:#171c27}
+dialog footer .danger{background:#bd382a}
 </style></head><body><main id="app" tabindex="-1"></main><div id="sp" hidden role="status" aria-label="Loading"><i></i></div>
 <script>
+function adminDialog(message,kind='confirm',value=''){
+ return new Promise(resolve=>{
+  if(document.querySelector('dialog[open]'))return resolve(null);
+  const session=K,del=kind==='delete',copy=kind==='copy',d=document.createElement('dialog');
+  d.setAttribute('aria-labelledby','adminTitle');d.setAttribute('aria-describedby','adminMessage');
+  d.innerHTML='<h2 id="adminTitle"></h2><p id="adminMessage"></p><div class="fields"></div><div role="status"></div><footer><button>Cancel</button><button>Continue</button></footer>';
+  const [cancel,submit]=d.querySelectorAll('button'),status=d.querySelector('[role=status]');
+  const type=(label,mode='text')=>{
+   const el=document.createElement('input');el.type=mode;el.autocomplete='off';el.placeholder=label;el.setAttribute('aria-label',label);
+   d.querySelector('.fields').append(el);return el;
+  };
+  d.querySelector('h2').textContent=del?'Delete account?':copy?'Copy password':kind==='confirm'?'Confirm action':'Verification';
+  d.querySelector('p').textContent=message;
+  const field=kind==='confirm'?null:type(del?'Mobile number':message,kind==='code'?'password':'text');
+  const choice=del?type('KEEP or DELETE'):null;
+  if(copy){field.value=value;field.readOnly=true;submit.textContent='Done';cancel.remove()}
+  let taps=0,last=-Infinity,closed=false;
+  function finish(result){
+   if(closed)return;
+   closed=true;document.removeEventListener('visibilitychange',hide);d.close();d.remove();resolve(session===K?result:null);
+  }
+  function hide(){if(document.hidden)finish(null)}
+  document.addEventListener('visibilitychange',hide);
+  cancel.onclick=d.oncancel=()=>finish(null);
+  if(del){
+   submit.className='danger';choice.value='KEEP';
+   d.oninput=()=>{taps=0;last=-Infinity;submit.textContent='Delete';status.textContent='Confirm in 3 taps. Pause between taps.'};
+   d.oninput();
+  }
+  submit.onkeydown=e=>{if(e.repeat)e.preventDefault()};
+  submit.onclick=()=>{
+   if(del){
+    const mode=choice.value.trim().toUpperCase();
+    if(field.value.trim()!==value||!['KEEP','DELETE'].includes(mode)){status.textContent='Check the number and type KEEP or DELETE.';return}
+    const now=performance.now();if(now-last<450){last=now;return}last=now;
+    if(++taps<3){status.textContent=taps+' of 3 confirmed.';submit.textContent='Delete ('+taps+'/3)';return}
+    return finish(mode);
+   }
+   finish(field?field.value:true);
+  };
+  document.body.append(d);d.showModal();if(copy)field.select();
+ });
+}
 /* Admin panel for Bright Khata.   Worker contract:  POST /admin  {key, act, ...}   (wrong key -> 401/403)
      Resets : act:'list' -> {reqs:[{id,phone,name,at,done,acc,code,exp}]} · 'accept' {id,code} · 'reset' {id,phone,pw} (old requests) · 'dismiss' {id}
      Users  : act:'users' {q,off} -> {users:[{ph,name,dis,created,lastin,pc,ec}],total} · 'disable' {phone,on} · 'gunlink' {phone} · 'deluser' {phone,entries}
@@ -69,6 +121,7 @@ let userSeq=0,logSeq=0,binSeq=0,binNext=0,userDraft='',logDraft='';
 let expiryTimer,noticePending=null,noticeBusy=false;
 let TF=[];
 function clearAdmin(){TF=[];noticePending=null;
+ document.querySelector('dialog[open]')?.dispatchEvent(new Event('cancel'));
  clearTimeout(expiryTimer);K='';L=[];U=[];G=[];BN=[];NEW=TP=FUS=null;
  ++userSeq;++logSeq;++binSeq;binNext=0;userDraft=logDraft='';
  UQ=NT=LP=ERR='';UT=LOAD=GM=GOOD=0;T='resets';LW='admin';
@@ -81,6 +134,7 @@ function watchExpiry(){
  if(!(remaining>0)){clearAdmin();render();return}
  const ttl=TP?.exp-Date.now();
  if(TP&&!(ttl>0)){
+  document.querySelector('dialog[open] input[readonly]')?.closest('dialog').dispatchEvent(new Event('cancel'));
   TP=null;
   // Remove only the expired secret, without disturbing in-progress forms.
   document.querySelector('[data-k=tc]')?.closest('.card')?.remove();
@@ -154,11 +208,11 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
   try{const j=await call({act:'login',key:k,code:(($('#c')||{}).value||'').trim()});K=j.tok;sessionStorage.setItem('bk_adm',K);watchExpiry();ERR='';await load()}catch(e){bad(e.message);render()}},   // the key is sent once; after that only a 30-minute token is kept
  out(){clearAdmin();render()},rf:load,nx(){NEW=null;render()},
  async tab(b){T=b.dataset.v;ERR='';if(T==='notice')try{FUS=(await call({act:'fuget'})).fu}catch(e){}await load()},
- async fus(){const t=($('#fm').value||'').trim(),f=$('#ff').checked,mn=($('#fb').value||'').trim();if(mn&&!/^\d+(\.\d+)*$/.test(mn)){bad('Target version looks wrong. Example: 1.1.1.25');render();return}if(f&&!mn){bad('Enter the target version first.');render();return}if(!confirm((f?'FORCE':'Send')+' the update popup to all users?'))return;try{await call({act:'fuset',text:t,force:f?1:0,min:mn});FUS=(await call({act:'fuget'})).fu;ok('Update popup is live.')}catch(e){fail(e)}render()},
+ async fus(){const t=($('#fm').value||'').trim(),f=$('#ff').checked,mn=($('#fb').value||'').trim();if(mn&&!/^\d+(\.\d+)*$/.test(mn)){bad('Target version looks wrong. Example: 1.1.1.25');render();return}if(f&&!mn){bad('Enter the target version first.');render();return}if(!await adminDialog((f?'FORCE':'Send')+' the update popup to all users?'))return;try{await call({act:'fuset',text:t,force:f?1:0,min:mn});FUS=(await call({act:'fuget'})).fu;ok('Update popup is live.')}catch(e){fail(e)}render()},
  async fuc(){try{await call({act:'fuclear'});FUS=null;ok('Update popup stopped.')}catch(e){fail(e)}render()},
  async ac(b){b.disabled=true;try{await call({act:'accept',id:b.dataset.id,code:b.dataset.code});await load();ok('Accepted. The user can now sign in once with the temporary password.')}catch(e){fail(e)}render()},
  async rs(b){const pw=gen(),ph=b.dataset.ph;b.disabled=true;try{await call({act:'reset',id:b.dataset.id,phone:ph,pw});NEW={phone:ph,pw};ERR='';await load()}catch(e){fail(e);render()}},
- async dm(b){if(!confirm('Remove this request?'))return;try{await call({act:'dismiss',id:b.dataset.id});await load()}catch(e){fail(e);render()}},
+ async dm(b){if(!await adminDialog('Remove this request?'))return;try{await call({act:'dismiss',id:b.dataset.id});await load()}catch(e){fail(e);render()}},
  async cp(){
   watchExpiry();
   const secret=NEW,session=K;
@@ -166,7 +220,7 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
   try{await navigator.clipboard.writeText(secret.pw)}
   catch(e){
    watchExpiry();
-   if(session===K&&secret===NEW)prompt('Copy password',secret.pw);
+   if(session===K&&secret===NEW)await adminDialog('Select and copy this password.','copy',secret.pw);
    return;
   }
   if(session===K&&secret===NEW){ok('Copied.');render()}
@@ -175,9 +229,9 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
  async us(){UQ=userDraft=($('#uq').value||'').trim();U=[];UT=0;if(await loadU(0))render()},
  async um(){if(await loadU(U.length))render()},
  async bm(b){if(!binNext)return;b.disabled=true;await loadB(binNext);render()},
- async ud(b){const ph=b.dataset.ph,on=b.dataset.on==='1';if(!confirm((on?'Disable':'Enable')+' +91 '+ph+'?'+(on?' They will be signed out and cannot sign in until you enable the account.':'')))return;
+ async ud(b){const ph=b.dataset.ph,on=b.dataset.on==='1';if(!await adminDialog((on?'Disable':'Enable')+' +91 '+ph+'?'+(on?' They will be signed out and cannot sign in until you enable the account.':'')))return;
   try{await call({act:'disable',phone:ph,on:on?1:0});const u=U.find(x=>x.ph===ph);if(u)u.dis=on?1:0;ok((on?'Disabled ':'Enabled ')+'+91 '+ph+'.')}catch(e){fail(e)}render()},
- async ut(b){const ph=b.dataset.ph;if(!confirm('Generate a temporary password for +91 '+ph+'?\n\nFirst verify the user by calling this number.'))return;
+ async ut(b){const ph=b.dataset.ph;if(!await adminDialog('Generate a temporary password for +91 '+ph+'?\n\nFirst verify the user by calling this number.'))return;
   try{const j=await call({act:'temppw',phone:ph});TP={phone:ph,pw:j.pw,exp:j.exp};watchExpiry();ERR=''}catch(e){fail(e)}render();scrollTo(0,0)},
  async tc(){
   watchExpiry();
@@ -186,7 +240,7 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
   try{await navigator.clipboard.writeText(secret.pw)}
   catch(e){
    watchExpiry();
-   if(session===K&&secret===TP)prompt('Copy password',secret.pw);
+   if(session===K&&secret===TP)await adminDialog('Select and copy this password.','copy',secret.pw);
    return;
   }
   if(session===K&&secret===TP){ok('Copied.');render()}
@@ -194,33 +248,32 @@ const H={async in(b){const k=$('#k').value.trim();if(!k){$('#er').textContent='E
  tw(){watchExpiry();if(!K||!TP)return;open('https://wa.me/91'+TP.phone+'?text='+encodeURIComponent('Your Bright Khata temporary password is: '+TP.pw+'\nValid for 30 minutes. Tap Continue with Google, enter your mobile number, then this password.'),'_blank','noopener,noreferrer')},
  tx(){TP=null;render()},
  async ug(b){
-  const phone=b.dataset.ph,email=prompt('Verified destination Google email for +91 '+phone);
-  if(!email||!confirm('Have you independently verified ownership of +91 '+phone+' and '+email+'? This signs out all sessions and opens a 30-minute link window.'))return;
-  const code=prompt('Fresh admin authenticator code');if(!code)return;
+  const phone=b.dataset.ph,email=await adminDialog('Verified destination Google email for +91 '+phone,'email');
+  if(!email||!await adminDialog('Have you independently verified ownership of +91 '+phone+' and '+email+'? This signs out all sessions and opens a 30-minute link window.'))return;
+  const code=await adminDialog('Fresh admin authenticator code','code');if(!code)return;
   try{await call({act:b.dataset.em?'gunlink':'grenew',phone,email,confirmed:true,code});
    const u=U.find(x=>x.ph===phone);if(u)Object.assign(u,{gem:null,gonly:1,gre:Date.now()+18e5});ok('Link window opened for 30 minutes.')}catch(e){fail(e)}render()},
  async factor(b){
   const phone=b.dataset.ph,id=+b.dataset.id;
-  if(!confirm(phone?'Have you independently verified the owner of +91 '+phone+'? Reset their authenticator and sign out all sessions?':'Dismiss request?'))return;
-  const code=phone?prompt('Fresh admin authenticator code'):'';if(phone&&!code)return;
+  if(!await adminDialog(phone?'Have you independently verified the owner of +91 '+phone+'? Reset their authenticator and sign out all sessions?':'Dismiss request?'))return;
+  const code=phone?await adminDialog('Fresh admin authenticator code','code'):'';if(phone&&!code)return;
   try{await call({act:phone?'tfoff':'tfdismiss',phone,id,confirmed:true,code});await load()}catch(e){fail(e);render()}},
 
- async ux(b){const ph=b.dataset.ph;if((prompt('To delete this account permanently, type the mobile number: '+ph)||'').trim()!==ph)return;
-  const choice=(prompt('Type KEEP to keep shared entries for the other parties. Type DELETE to also permanently remove their copies. Cancel stops the entire action.','KEEP')||'').trim().toUpperCase();
-  if(choice!=='KEEP'&&choice!=='DELETE')return;
+ async ux(b){const ph=b.dataset.ph;
+  const choice=await adminDialog('Type '+ph+' to permanently delete this account. KEEP preserves shared entries for other parties. Type DELETE to also erase their copies and change their balances. This cannot be undone.','delete',ph);
+  if(!choice)return;
   const en=choice==='DELETE';
-  if(!confirm('Permanently delete the account +91 '+ph+'?\\n'+(en?'Other people will lose all shared entries with this number.':'Other people will keep shared entries.')+'\\nThis cannot be undone.'))return;
   b.disabled=true;
   try{await call({act:'deluser',phone:ph,entries:en?1:0});++userSeq;U=U.filter(x=>x.ph!==ph);UT=Math.max(0,UT-1);ok('Deleted +91 '+ph+'.')}catch(e){fail(e)}render()},
  async ua(b){T='logs';LW='user';LP=logDraft=b.dataset.ph;G=[];GM=0;ERR='';await load()},
- async ns(){if(noticeBusy)return;const t=($('#nt').value||'').trim();NT=t;if(!t){bad('Write the notice first.');render();return}if(!confirm('Send this notice to all users?'))return;
+ async ns(){if(noticeBusy)return;const t=($('#nt').value||'').trim();NT=t;if(!t){bad('Write the notice first.');render();return}if(!await adminDialog('Send this notice to all users?'))return;
   if(noticePending?.text!==t)noticePending={act:'notice',text:t,operationId:crypto.randomUUID()};
   noticeBusy=true;
   try{const j=await call(noticePending);if(!j.ok)throw Error('Notice unconfirmed. Retry the same text.');
    NT='';noticePending=null;ok(j.replayed?'Notice already sent.':'Sent to '+j.sent+(j.sent===1?' user.':' users.'))}
   catch(e){fail(e)}finally{noticeBusy=false}render()},
  async br(b){const id=b.dataset.id;const archived=BN.find(r=>String(r.id)===String(id));
-  if(!archived||!confirm('Restore khata "'+b.dataset.kh+'"? '+(archived.legacy?'This older backup contains khata entries only. It cannot restore linked ledger rows.':'Restore the saved khata entries and linked ledger rows?')))return;b.disabled=true;
+  if(!archived||!await adminDialog('Restore khata "'+b.dataset.kh+'"? '+(archived.legacy?'This older backup contains khata entries only. It cannot restore linked ledger rows.':'Restore the saved khata entries and linked ledger rows?')))return;b.disabled=true;
   try{const j=await call({act:'binrestore',id});++binSeq;BN=BN.filter(x=>String(x.id)!==String(id));ok('Restored '+j.n+(j.n===1?' entry.':' entries.')+(j.orphan?' Note: neither person has the other as a party now, so the entries show once a party is added again.':''))}catch(e){fail(e);if(/Not found|expired|more than 15/.test(e.message))BN=BN.filter(x=>String(x.id)!==String(id))}render()},
  async lw(b){LW=b.dataset.v;G=[];GM=0;if(await loadL(0))render()},
  async lf(){LP=logDraft=($('#lp').value||'').replace(/\D/g,'').slice(-10);G=[];GM=0;if(await loadL(0))render()},
