@@ -343,13 +343,21 @@ const pdfFile=process.env.JSPDF_FILE;
     D.ledger={open:10000,set:1,od:'2026-12-28',accts:[{id:1,kind:'b',name:'Bank',ob:-15000}],
      rows:[{id:908,dir:'i',amt:2000,acc:0,note:'Test',d:'2026-12-30'}]};
     const row=()=>{const box=document.createElement('div');box.innerHTML=ledgerView();return box.querySelector('.bl').textContent};
-    const estimated=row();
+    const undated=row();
+    if(ledgerView().includes('Estimated balances')||D.ledger.accts[0].od)throw Error('Unexpected estimate or saved date');
+    V.f={k:'cus',a:'2026-12-01',b:'2026-12-30'};
+    const filtered=document.createElement('div');filtered.innerHTML=ledgerView();
+    V.f={k:'all'};
     D.ledger.accts[0].od='2026-12-31';
     const exact=row();
     D.ledger.rows[0].d='2026-12-27';
-    return [estimated,exact,row()];
+    const before=row();
+    D.ledger.od=null;D.ledger.accts[0].od=null;
+    D.ledger.rows[0].d='0001-11-28';const prior=row();
+    D.ledger.rows[0].d='0001-11-29';
+    return [undated,filtered.querySelector('.sum b').textContent,exact,before,prior,row()];
    }finally{D.ledger=old}
-  }),['Est. bal -₹30.00','Bal ₹120.00','Before cash opening']);
+  }),['Bal -₹30.00','-₹30.00','Bal ₹120.00','Before cash opening','Before cash opening','Bal -₹30.00']);
   await p.evaluate(()=>{
    calls=[];D.lv=42;D.ledger.rows=[{id:909,dir:'i',amt:7512,acc:1,note:'Pay',d:'2026-12-28'}];
    lSheet('i',D.ledger.rows[0]);D.lv=43;
