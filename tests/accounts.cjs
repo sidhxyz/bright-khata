@@ -370,6 +370,20 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.evaluate(()=>{calls=[];lSheet('i',D.ledger.rows[0])});
   for(const key of ['lcp','lcpp','lcps'])await p.click('#ov [data-k='+key+']');
   assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].sourceId]),['/entry/copy',909]);
+  await p.evaluate(()=>{
+   calls=[];D.lv=45;D.ledger={open:0,set:1,accts:[],rows:[{id:912,dir:'i',amt:5000,d:'2026-12-30',note:'<img src=x>',acc:0,expense:1}]};
+   lSheet('i',D.ledger.rows[0]);
+  });
+  await p.click('#ov [data-k=ldl]');
+  const dialog=p.locator('.entryConfirm');
+  assert.equal(await dialog.locator('img').count(),0);
+  assert.deepEqual(await dialog.locator('strong').allTextContents(),['₹50.00','₹0.00']);
+  assert.match(await dialog.innerText(),/removed from Expenses/);
+  await dialog.locator('[data-c="0"]').click();
+  assert.deepEqual(await p.evaluate(()=>calls),[]);
+  await p.click('#ov [data-k=ldl]');
+  await dialog.locator('[data-c="1"]').click();
+  assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].expectedLv,calls[0][1].id]),['/ledger/del',45,912]);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
