@@ -31,12 +31,14 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  assert.deepEqual(await states(),['true','false']);
  await p.click('[data-k=ldi]');
  assert.deepEqual(await states(),['false','true']);
- const protectedAccount=await p.evaluate(()=>{
+ const protectedAccount=await p.evaluate(async ()=>{
   hideSheet();V.sh={aid:2,t:'la'};
   const before=JSON.stringify(D.ledger);
   K.lax();
   const button=document.querySelector('.cfo [data-c="1"]');
-  for(let i=0;i<3;i++)button.click();
+  button.click();button.click();button.click();
+  if(button.textContent!=='Delete (1/3)')return false;
+  for(let i=0;i<2;i++){await new Promise(resolve=>setTimeout(resolve,480));button.click()}
   return before===JSON.stringify(D.ledger)&&document.body.innerText.includes('opening balance and financial history');
  });
  assert(protectedAccount);
