@@ -164,15 +164,15 @@ const assert=require('node:assert/strict');
   });
   assert.deepEqual(targets,[[50,100,150],100,44749,44749,true,151]);
   const retry=await p.evaluate(async()=>{
-   const ids=[],before=api0,read=sync,ask=window.confirm;
+   const ids=[],before=api0,read=sync,priorAsk=ask;
    try{
-    D.receipts=true;window.confirm=()=>true;sync=async()=>{};
+    D.receipts=true;ask=()=>true;sync=async()=>{};
     api0=async(path,body)=>{ids.push(body.operationId);if(ids.length===1)throw Error('interrupted');return {ok:1}};
     await api('/ledger/add',{amt:101,note:'Test'},true).catch(()=>{});
     if(!$('#writeState')?.textContent.includes('Retry'))throw Error('Missing recovery');
     await K.retryWrite();
     return [ids.length,!!ids[0]&&ids[0]===ids[1],!!$('#writeState')];
-   }finally{api0=before;sync=read;window.confirm=ask}
+   }finally{api0=before;sync=read;ask=priorAsk}
   });
   assert.deepEqual(retry,[2,true,false]);
   assert.deepEqual(errors,[]);
