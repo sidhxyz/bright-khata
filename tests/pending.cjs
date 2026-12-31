@@ -14,7 +14,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
     A={phone:'9000000000',token:'private-token'};
     D={receipts:true,pendingOwner:'test-owner'};
     const requests=[];
-    sync=async()=>{};window.confirm=()=>true;
+    sync=async()=>{};ask=()=>true;
     api0=async(p,b)=>{
      if(p==='/pending/key')return {secret:'af'.repeat(32)};
      requests.push(JSON.stringify(b));
@@ -58,9 +58,9 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
      await api(path,{id:7,expectedLv:7},true).catch(()=>{});
      if(!failedWrite||!await slot(D.pendingOwner))throw Error('Missing encrypted review');
      failedWrite=null;await recoverWrite();
-     window.confirm=()=>false;await K.retryWrite();
+     ask=()=>false;await K.retryWrite();
      if(!await slot(D.pendingOwner))throw Error('Request silently discarded');
-     window.confirm=()=>true;await K.retryWrite();
+     ask=()=>true;await K.retryWrite();
      if(await slot(D.pendingOwner))throw Error('Review not acknowledged');
     }
     return writes;
