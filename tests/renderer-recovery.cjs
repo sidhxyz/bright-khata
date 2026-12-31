@@ -32,10 +32,10 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
     const result=await p.evaluate(async()=>{
      await recoverWrite();
      if(failedWrite?.path!=='/ledger/acc')throw Error('Pending request missing');
-     let prompt;window.confirm=s=>{prompt=s;return false};
+     let prompt;ask=s=>{prompt=s;return false};
      await K.retryWrite();
      if(!await slot(D.pendingOwner))throw Error('Cleared without approval');
-     window.confirm=()=>true;await K.retryWrite();
+     ask=()=>true;await K.retryWrite();
      return [prompt.includes('already saved'),!!await slot(D.pendingOwner)];
     });
     assert.deepEqual(result,[true,false]);assert.equal(mutations,1);
