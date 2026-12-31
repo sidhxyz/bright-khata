@@ -7,6 +7,7 @@ const pdfFile=process.env.JSPDF_FILE;
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM});
  try{
   const p=await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
+  p.on('dialog',d=>d.accept());
   const errors=[];
   p.setDefaultTimeout(5000);
   p.on('pageerror',err=>errors.push(err.message));
@@ -27,7 +28,7 @@ const pdfFile=process.env.JSPDF_FILE;
      {...base,id:3,kh:'Store',st:'p',note:'PendingRow',due:'2099-05-01'},
      {...base,id:4,kh:'Other',note:'OtherRow'}
     ],
-    ledger:{open:100000,set:1,rows:[
+    ledger:{open:100000,od:'2026-08-31',set:1,rows:[
      {id:1,acc:2,dir:'o',note:'Credit',amt:25000,d:'2026-09-01'},
      {id:2,acc:1,dir:'i',note:'Income',amt:7512,d:'2026-09-02',due:'2099-05-01'},
      {id:3,acc:0,dir:'o',note:'CashOut',amt:1005,d:'2026-09-03'},
@@ -62,6 +63,7 @@ const pdfFile=process.env.JSPDF_FILE;
    await p.locator('[data-k=ade]').click();
    assert.equal(await p.evaluate(()=>V.sh.acc),id);
    await p.fill('#ea','12.34');
+   await p.fill('#en','Fixture payment');
    await p.click('[data-k=lsv]');
    assert.deepEqual(await p.evaluate(()=>{const [url,b]=calls.at(-1);return [url,b.acc,b.amt]}),['/ledger/add',id,1234]);
   }
@@ -100,9 +102,18 @@ const pdfFile=process.env.JSPDF_FILE;
     const b=document.querySelector('[data-k=xt]');
     await Promise.all([K.xt(b),K.xt(b)]);return calls;
    });
-   assert.deepEqual(actions[0],['/entry',{phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
-   assert.equal(actions.length,mode==='move'?2:1);
-   if(mode==='move')assert.deepEqual(actions[1],['/entry/act',{id:1,act:'delete'}]);
+   if(mode==='copy'){
+    assert.match(actions[0][1].operationId,/^[a-f0-9-]{36}$/);
+    assert.deepEqual(actions[0],['/entry/party-copy',{sourceId:1,operationId:actions[0][1].operationId,phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
+   }
+   assert.equal(actions.length,1);
+   if(mode==='move'){
+    assert.equal(actions[0][0],'/entry/move');
+    assert.equal(actions[0][1].id,1);
+    assert.equal(actions[0][1].phone,'9000000002');
+    assert.equal(actions[0][1].original.amt,5025);
+    assert(actions[0][1].operationId);
+   }
   }
   // With the real library, keep all generated PDF bytes in memory.
   if(pdfFile)await p.addScriptTag({content:fs.readFileSync(pdfFile,'utf8')});
@@ -144,7 +155,10 @@ const pdfFile=process.env.JSPDF_FILE;
   assert(pdf.fullKhata.includes('Rs. 30.25')&&pdf.fullKhata.includes('NoDue'));
   assert(pdf.dueLedger.includes('Rs. 75.12')&&!/Opening balance\b|Card \/ loan|Rs. 10.05/.test(pdf.dueLedger));
   assert(pdf.fullLedger.includes('Rs. 1,065.07')&&pdf.fullLedger.includes('Card / loan out Rs. 250.00'));
-  assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00')&&!pdf.fullLedger.includes('Rs. 999.99'));
+  assert(pdf.fullLedger.includes('Card / loan in Rs. 5.00'));
+  const [posted,pending]=pdf.fullLedger.split('Needs Account - excluded from posted balances');
+  assert(!posted.includes('Rs. 999.99')&&pending.includes('Pending Money Out: Rs. 999.99'));
+  assert(!pdf.dueLedger.includes('Unposted'));
   assert(pdf.creditOnly.includes('Rs. 1,000.00')&&pdf.creditOnly.includes('Rs. 0.00')&&pdf.creditOnly.includes('Card / loan out Rs. 250.00'));
   assert(pdf.late.includes('Rs. 1,075.12')&&pdf.late.includes('Rs. 1,065.07'));
   // Savings uses only classified money. Copying is metadata-only.
@@ -167,7 +181,7 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.click('[data-k="expKind"][data-v="i"]');
   assert((await p.innerText('#expBalance')).includes('₹114.88'));
   await p.selectOption('#expCat','');
-  await p.fill('#expCustom','Consulting');
+  await p.fill('#expCustom','Consulting');await p.fill('#en','Consulting');
   await p.click('[data-k="expSave"]');
   assert.deepEqual(await savings(),[11488,'₹25.00',3]);
   assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.dir,b.expense])),
@@ -193,7 +207,8 @@ const pdfFile=process.env.JSPDF_FILE;
   assert.deepEqual(await totals(),all);
   assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13/11/2026');
   await p.fill('#expSearch','28/12/2026');
-  assert.deepEqual(await totals(),dec);
+  assert.deepEqual(await totals(),[...all.slice(0,3),2]);
+  assert.match(await p.innerText('#app'),/Filtered Total.*-₹64.99/);
   await p.fill('#expSearch','');
   for(const value of ['today','week','month','last','custom','all']){
    await act('expDates');await period(value);
@@ -204,8 +219,8 @@ const pdfFile=process.env.JSPDF_FILE;
    assert.deepEqual(await totals(),value==='last'?['-₹101.00','₹0.00','₹101.00',1]:value==='all'?all:dec);
   }
   await act('expFilter');await p.selectOption('#expCategory',{label:'Food'});await act('expApply');
-  assert.deepEqual(await totals(),['-₹65.00','₹0.00','₹65.00',1]);
-  await p.fill('#expSearch','bus');assert.deepEqual(await totals(),['₹0.00','₹0.00','₹0.00',0]);
+  assert.deepEqual(await totals(),[...all.slice(0,3),1]);assert.match(await p.innerText('#app'),/Filtered Total.*-₹65.00/);
+  await p.fill('#expSearch','bus');assert.deepEqual(await totals(),[...all.slice(0,3),0]);assert.match(await p.innerText('#app'),/Filtered Total.*₹0.00/);
   await act('expClear');
   const beforeRemoval=()=>p.evaluate(()=>[accBals()[1],lbal(),LG().rows.map(({expense,...row})=>row)]);
   const originalLedger=await beforeRemoval();
@@ -222,7 +237,7 @@ const pdfFile=process.env.JSPDF_FILE;
   }
   await p.evaluate(()=>lSheet('o',LG().rows[0]));
   assert(await p.isVisible('#ov [data-k="ldl"]'));
-  assert.deepEqual(errors,[]);
+   assert.deepEqual(errors,[]);
   }
   {
    await p.evaluate(()=>{
@@ -295,6 +310,42 @@ const pdfFile=process.env.JSPDF_FILE;
     await p.evaluate(()=>shut());
    }
   }
+  for(const [stamp,day] of [
+   ['2024-02-28T18:30:00Z','2024-02-29'],['2024-02-29T18:29:59Z','2024-02-29'],
+   ['2024-02-29T18:30:00Z','2024-03-01'],['2026-12-31T18:30:00Z','2027-01-01']]){
+   await p.clock.setFixedTime(new Date(stamp));
+   assert.deepEqual(await p.evaluate(()=>[tod(),expToday(),rng({k:'today'})[0]]),[day,day,day]);
+  }
+  assert.deepEqual(await p.evaluate(()=>[rng({k:'w7'}),expRange({period:'week'})]),
+   [['2026-12-26','2027-01-01'],['2026-12-28','2027-01-03']]);
+  const historical=await p.evaluate(async real=>{
+   const out=[];
+   D.entries=[];D.ledger={open:60000,set:1,od:'2026-12-28',accts:[],rows:[]};
+   const sums=fn=>{
+    const box=document.createElement('div');box.innerHTML=fn();
+    return [...box.querySelectorAll('.sum b')].map(x=>x.textContent);
+   };
+   for(const end of ['2026-01-31','2026-12-27','2026-12-28']){
+    V.f={k:'cus',a:'2026-01-01',b:end};
+    const text=await(await mkLPdf()).blob.text();
+    out.push([sums(sumView)[0],sums(ledgerView)[0],real||text.includes(end<'2026-12-28'?'Closing balance\nUnavailable':'Closing balance\nRs. 600.00')]);
+   }
+   V.f={k:'all'};D.ledger.open=10000;
+   D.ledger.accts=[{id:1,kind:'b',name:'Bank',ob:-15000}];
+   out.push([sums(sumView)[0],sums(sumView)[1],sums(sumView)[2],sums(acctView)[0],lbal()]);
+   return out;
+  },!!pdfFile);
+  assert.deepEqual(historical,[['Unavailable','Unavailable',true],['Unavailable','Unavailable',true],
+   ['₹600.00','₹600.00',true],['-₹50.00','₹100.00','₹150.00','-₹50.00',-5000]]);
+  await p.evaluate(()=>{
+   calls=[];D.lv=42;D.ledger.rows=[{id:909,dir:'i',amt:7512,acc:1,note:'Pay',d:'2026-12-28'}];
+   lSheet('i',D.ledger.rows[0]);D.lv=43;
+  });
+  await p.click('#ov [data-k=lsv]');
+  assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].expectedLv]),['/ledger/revise',42]);
+  await p.evaluate(()=>{calls=[];lSheet('i',D.ledger.rows[0])});
+  for(const key of ['lcp','lcpp','lcps'])await p.click('#ov [data-k='+key+']');
+  assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].sourceId]),['/entry/copy',909]);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');
  }finally{await browser.close()}
