@@ -31,7 +31,7 @@ const count=async uid=>(await devices(env.DB,'uid=?',[uid],5)).length;
 await on('one',1);
 await on('two',2,false);
 await on('two',3);
-const entry={operationId:'fixture-purchase-01',phone:'9000000001',dir:'g',amt:234,date:'2026-12-19',due:'2026-12-19'};
+const entry={note:'Purchase',lacc:0,operationId:'fixture-purchase-01',phone:'9000000001',dir:'g',amt:234,date:'2026-12-19',due:'2026-12-19'};
 await post('one','entry',entry);
 await post('one','entry',entry);
 assert.deepEqual(sent.map(x=>x[0]),[2,2]);

@@ -30,7 +30,17 @@ const restore=(id,ok=true)=>admin('binrestore',{id},ok);
 const all=sql=>db.prepare(sql).all();
 const image=()=>Object.fromEntries(['users','parties','ledgers','laccts','entries','lentries','cutx','dues','dstage','cuts'].map(t=>[t,
  all('SELECT '+(t==='users'?'id,ph,name':'*')+' FROM '+t+' ORDER BY 1,2'.replace(',2',t==='dues'?'':',2'))]));
+// Both private tags must survive even when the debit and credit share an eid.
+await post('ledger/expense',{id:1,dir:'o',expense:'Food',previous:null});
+db.exec('UPDATE lentries SET pend=0 WHERE id=2');
+prepare('INSERT INTO sess(h,uid,at,seen) VALUES(?,2,?,?)').bind(createHash('sha256').update('peer').digest('hex'),now,now).run();
+const tagged=await worker.fetch(new Request('https://fixture.invalid/ledger/expense',{
+ method:'POST',headers:{authorization:'Bearer peer'},
+ body:JSON.stringify({id:2,dir:'i',expense:'Others',previous:null,confirmed:true})
+}),env,{});
+assert.equal(tagged.status,200);
 const before=image();
+assert.deepEqual(before.lentries.slice(0,2).map(x=>[x.uid,x.amt,x.expense]),[[1,4321,'Food'],[2,4321,'Others']]);
 db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON khbin BEGIN SELECT RAISE(ABORT,'no space'); END;");
 await accept(false);assert.deepEqual(image(),before);assert.equal(all('SELECT id FROM khdel').length,1);
 db.exec('DROP TRIGGER fail_save;');
@@ -49,7 +59,22 @@ db.exec('UPDATE laccts SET uid=2 WHERE id=1;');await restore(1,false);
 db.exec('UPDATE laccts SET uid=1 WHERE id=1;');assert.deepEqual(image(),deleted);
 db.exec("INSERT INTO entries(id,a,b,amt,dir,d,st) VALUES(2,'9000000002','9000000003',111,'g','2024-06-01','a')");
 const conflict=image();await restore(1,false);assert.deepEqual(image(),conflict);db.exec('DELETE FROM entries WHERE id=2');
-const repeated=await Promise.all([restore(1),restore(1)]);
+// Interleave a real admin restore between an owner's version check and
+// the guarded opening write. Neither the write nor its receipt can survive.
+const initial=await post('sync',{pendingRecovery:1,ledgerChanges:1,rev:-1});
+const originalBatch=env.DB.batch;
+let repeated;
+env.DB.batch=async statements=>{
+ if(statements.length===2&&!repeated){
+  env.DB.batch=originalBatch;
+  repeated=await Promise.all([restore(1),restore(1)]);
+ }
+ return originalBatch(statements);
+};
+try{
+ await post('ledger/open',{operationId:'owner-open-in-flight',amt:3000,date:'2024-02-29',pendingOwner:initial.pendingOwner,reviewVersion:{rev:initial.rev,lv:initial.lv}},false);
+}finally{env.DB.batch=originalBatch}
+assert.equal(all("SELECT op FROM receipts WHERE op='owner-open-in-flight'").length,0);
 assert.equal(repeated.filter(r=>r.replayed).length,1);
 assert.deepEqual(image(),before);
 assert.equal((await restore(1)).replayed,1);
@@ -67,5 +92,52 @@ const page2=await admin('binlist',{before:page1.next});
 assert.equal(page2.rows.length,2);assert.equal(page2.next,0);
 assert.equal(new Set([...page1.rows,...page2.rows].map(r=>r.id)).size,102);
 assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
-db.close();
 console.log('Atomic archive, linked restore, retry, conflicts, legacy, retention and pagination passed');
+
+// Exercise a real v2 shape in the same owners' fixture. No reconstruction.
+const v2=JSON.parse(all('SELECT ent FROM khbin WHERE id=1')[0].ent);
+assert.equal(v2.v,3);
+v2.v=2;
+v2.entries=[{...v2.entries[0],id:1001}];
+v2.lentries=[{...v2.lentries[0],id:1001,eid:1001}];
+delete v2.lentries[0].expense;
+v2.dues=[];v2.cutx=[];v2.dstage=[];
+await restore(archive(JSON.stringify(v2)));
+assert.equal(all('SELECT expense FROM lentries WHERE id=1001')[0].expense,null);
+console.log('Two-owner ₹43.21 recovery and unclassified v2 restore passed');
+
+// Completed requests are history, not a source of credentials.
+const user='9000000012';
+db.prepare("INSERT INTO users(ph,name,salt,pw,tpw,tpx) VALUES(?,'Reset case','old','before','old-link',?)").run(user,now+60000);
+const userId=db.prepare('SELECT id FROM users WHERE ph=?').get(user).id;
+db.prepare("INSERT INTO sess(uid,h,at,seen) VALUES(?,'sample',?,?)").run(userId,now,now);
+db.prepare("INSERT INTO resets(ph,at,tp,done) VALUES(?,?,'OLD',1)").run(user,now);
+const id0=db.prepare('INSERT INTO resets(ph,at) VALUES(?,?)').run(user,now).lastInsertRowid;
+const history=(await admin('list')).reqs.find(r=>r.phone===user&&r.done);
+assert.ok(history.code,'Retain Used label for the legacy admin');
+assert.equal(history.code,'•');
+assert.equal((await admin('list')).reqs.find(r=>r.id===id0).code,null);
+const resetArgs={id:id0,phone:user,pw:'fixture-only-1234'};
+const account=()=>db.prepare('SELECT salt,pw,tpw,tpx FROM users WHERE id=?').get(userId);
+const stale=account(),others=()=>db.prepare('SELECT uid,h FROM sess WHERE uid<>? ORDER BY h').all(userId),active=others();
+db.exec("CREATE TRIGGER reject_reset BEFORE DELETE ON sess WHEN OLD.h='sample' BEGIN SELECT RAISE(ABORT,'simulated failure'); END");
+await admin('reset',resetArgs,false);
+assert.deepEqual(account(),stale);
+assert.equal(db.prepare('SELECT done FROM resets WHERE id=?').get(id0).done,0);
+db.exec('DROP TRIGGER reject_reset');
+await admin('reset',resetArgs);
+const changed=account();
+assert.notEqual(changed.salt,stale.salt);
+assert.equal(changed.tpw,null);
+assert.equal(changed.tpx,0);
+assert.equal(db.prepare("SELECT COUNT(*) n FROM sess WHERE h='sample'").get().n,0);
+await admin('reset',resetArgs,false);
+assert.deepEqual(account(),changed);
+assert.deepEqual(others(),active);
+const dashboard=(await admin('users')).users;
+for(const person of dashboard){
+ const expected=db.prepare('SELECT COUNT(*) n FROM entries WHERE a=? OR b=?').get(person.ph,person.ph).n;
+ assert.equal(person.ec,expected);
+}
+console.log('Reset rollback, replay, session isolation, history privacy and admin counts passed');
+db.close();
