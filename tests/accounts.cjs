@@ -337,6 +337,19 @@ const pdfFile=process.env.JSPDF_FILE;
   },!!pdfFile);
   assert.deepEqual(historical,[['Unavailable','Unavailable',true],['Unavailable','Unavailable',true],
    ['₹600.00','₹600.00',true],['-₹50.00','₹100.00','₹150.00','-₹50.00',-5000]]);
+  assert.deepEqual(await p.evaluate(()=>{
+   const old=D.ledger;
+   try{
+    D.ledger={open:10000,set:1,od:'2026-12-28',accts:[{id:1,kind:'b',name:'Bank',ob:-15000}],
+     rows:[{id:908,dir:'i',amt:2000,acc:0,note:'Test',d:'2026-12-30'}]};
+    const row=()=>{const box=document.createElement('div');box.innerHTML=ledgerView();return box.querySelector('.bl').textContent};
+    const estimated=row();
+    D.ledger.accts[0].od='2026-12-31';
+    const exact=row();
+    D.ledger.rows[0].d='2026-12-27';
+    return [estimated,exact,row()];
+   }finally{D.ledger=old}
+  }),['Est. bal -₹30.00','Bal ₹120.00','Before cash opening']);
   await p.evaluate(()=>{
    calls=[];D.lv=42;D.ledger.rows=[{id:909,dir:'i',amt:7512,acc:1,note:'Pay',d:'2026-12-28'}];
    lSheet('i',D.ledger.rows[0]);D.lv=43;
