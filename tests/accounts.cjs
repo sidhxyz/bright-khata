@@ -7,7 +7,20 @@ const pdfFile=process.env.JSPDF_FILE;
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM});
  try{
   const p=await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
-  p.on('dialog',d=>d.accept());
+  const choose=async(id,value)=>{
+   const index=await p.locator(id).evaluate((select,v)=>[...select.options].findIndex(o=>typeof v==='string'?o.value===v:o.label===v.label),value);
+   assert(index>=0);
+   await p.click(id+'Toggle');
+   await p.locator(id+'List button').nth(index).click();
+   assert.equal(await p.locator(id).evaluate(select=>select.selectedIndex),index);
+  };
+  const approve=async()=>{
+   const button=p.locator('.review [data-c="1"]');
+   for(let i=0;i<3;i++){
+    if(i)await p.waitForTimeout(480);
+    await button.click();
+   }
+  };
   const errors=[];
   p.setDefaultTimeout(5000);
   p.on('pageerror',err=>errors.push(err.message));
@@ -18,6 +31,7 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.goto('http://localhost/index.html');
   if(await p.isVisible('#in'))await p.click('#in');
   await p.evaluate(()=>{
+   const realAsk=ask;ask=(m,t,l)=>l==='Remove'?realAsk(m,t,l):true;
    A={phone:'9000000000',name:'Fixture',token:'fixture'};
    const base={d:'2026-09-01',st:'a',link:1,amt:10000,dir:'g',note:'NoDue'};
    D={links:[{id:1,n:'PartyA',ph:'9000000001'},{id:2,n:'PartyB',ph:'9000000002'}],
@@ -70,13 +84,13 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.evaluate(()=>{D.ledger.rows=D.ledger.rows.filter(e=>e.id<=5);V.la=2;K.lad()});
   assert.equal(await p.evaluate(()=>V.sh.acc),1);
   await p.evaluate(()=>{shut();calls=[];billSheet(2)});
-  await p.selectOption('#abd','10');
+  await choose('#abd','10');
   for(const invalid of ['zz','4w','61','-1','']){
    await p.fill('#adn',invalid);await p.click('[data-k=abls]');
    assert((await p.innerText('#se')).length);
    assert.equal(await p.evaluate(()=>calls.length),0);
   }
-  await p.selectOption('#adm','date');
+  await choose('#adm','date');
   for(const invalid of ['0','32','1x']){
    await p.fill('#adn',invalid);await p.click('[data-k=abls]');
    assert((await p.innerText('#se')).length);
@@ -84,7 +98,7 @@ const pdfFile=process.env.JSPDF_FILE;
   }
   for(const [mode,day] of [['date',31],['days',0],['days',60]]){
    await p.evaluate(()=>billSheet(2));
-   await p.selectOption('#abd','10');await p.selectOption('#adm',mode);
+   await choose('#abd','10');await choose('#adm',mode);
    await p.fill('#adn',String(day));await p.click('[data-k=abls]');
    assert.deepEqual(await p.evaluate(()=>{const [url,b]=calls.at(-1);return [url,b.dmode,b.dval]}),['/ledger/acc',mode,day]);
   }
@@ -94,7 +108,8 @@ const pdfFile=process.env.JSPDF_FILE;
   assert.match(summary,/Khatabook[\s\S]*?1 transaction\b[\s\S]*?₹50\.25/i);
   assert.match(summary,/Ledger[\s\S]*?1 transaction\b[\s\S]*?₹75\.12/i);
   assert(!summary.includes('₹99,999'));
-  for(const mode of ['copy','move']){
+  {
+   const mode='copy';
    await p.evaluate(mode=>{calls=[];xSheet(D.entries[0],mode)},mode);
    const preview=await p.innerText('#ov');
    assert(preview.includes('Store')&&preview.includes('2099'));
@@ -102,18 +117,12 @@ const pdfFile=process.env.JSPDF_FILE;
     const b=document.querySelector('[data-k=xt]');
     await Promise.all([K.xt(b),K.xt(b)]);return calls;
    });
-   if(mode==='copy'){
+   {
     assert.match(actions[0][1].operationId,/^[a-f0-9-]{36}$/);
     assert.deepEqual(actions[0],['/entry/party-copy',{sourceId:1,operationId:actions[0][1].operationId,phone:'9000000002',name:'PartyB',amt:5025,dir:'g',note:'DueRow',date:'2026-09-01',kh:'Store',due:'2099-05-01'}]);
    }
    assert.equal(actions.length,1);
-   if(mode==='move'){
-    assert.equal(actions[0][0],'/entry/move');
-    assert.equal(actions[0][1].id,1);
-    assert.equal(actions[0][1].phone,'9000000002');
-    assert.equal(actions[0][1].original.amt,5025);
-    assert(actions[0][1].operationId);
-   }
+   assert.equal(await p.evaluate(()=>!!(K.xm||K.xkm)),false);
   }
   // With the real library, keep all generated PDF bytes in memory.
   if(pdfFile)await p.addScriptTag({content:fs.readFileSync(pdfFile,'utf8')});
@@ -173,14 +182,14 @@ const pdfFile=process.env.JSPDF_FILE;
   assert.deepEqual(await savings(),[9488,'-₹5.00',2]);
   await p.evaluate(()=>lSheet('i',LG().rows[1]));
   await p.click('[data-k="expCopy"]');
-  await p.selectOption('#expCat',{label:'Gift'});
+  await choose('#expCat',{label:'Gift'});
   await p.click('[data-k="expSave"]');
   assert.deepEqual(await savings(),[9488,'₹5.00',2]);
   await p.click('[data-k="expAdd"]');
   await p.fill('#ea','20');
   await p.click('[data-k="expKind"][data-v="i"]');
   assert((await p.innerText('#expBalance')).includes('₹114.88'));
-  await p.selectOption('#expCat','');
+  await choose('#expCat','');
   await p.fill('#expCustom','Consulting');await p.fill('#en','Consulting');
   await p.click('[data-k="expSave"]');
   assert.deepEqual(await savings(),[11488,'₹25.00',3]);
@@ -218,7 +227,7 @@ const pdfFile=process.env.JSPDF_FILE;
    await act('expApply');
    assert.deepEqual(await totals(),value==='last'?['-₹101.00','₹0.00','₹101.00',1]:value==='all'?all:dec);
   }
-  await act('expFilter');await p.selectOption('#expCategory',{label:'Food'});await act('expApply');
+  await act('expFilter');await choose('#expCategory',{label:'Food'});await act('expApply');
   assert.deepEqual(await totals(),[...all.slice(0,3),1]);assert.match(await p.innerText('#app'),/Filtered Total.*-₹65.00/);
   await p.fill('#expSearch','bus');assert.deepEqual(await totals(),[...all.slice(0,3),0]);assert.match(await p.innerText('#app'),/Filtered Total.*₹0.00/);
   await act('expClear');
@@ -232,7 +241,7 @@ const pdfFile=process.env.JSPDF_FILE;
    assert.equal(await p.innerText('.expHint'),'Remove keeps the Ledger entry and balances unchanged.');
    const [save,remove]=await p.locator('.expEditActions button').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
    assert(save.width===remove.width&&save.y===remove.y);
-   await act('expRemove');assert.deepEqual(await beforeRemoval(),originalLedger);
+   await act('expRemove');await approve();assert.deepEqual(await beforeRemoval(),originalLedger);
    assert.deepEqual(await p.evaluate(()=>calls.at(-1).slice(0,2).map((x,i)=>i?x.expense:x)),['/ledger/expense',null]);
   }
   await p.evaluate(()=>lSheet('o',LG().rows[0]));
@@ -255,7 +264,7 @@ const pdfFile=process.env.JSPDF_FILE;
    assert.deepEqual(buttons.map(b=>b[0]),['lcp','expCopy']);
    assert(buttons.every(b=>b[1]===buttons[0][1]&&b[2]));
    await clickCard('expCopy');
-   await p.selectOption('#expCat',{label:'Cashback'});
+   await choose('#expCat',{label:'Cashback'});
    assert.deepEqual(await p.evaluate(()=>['ea','en','ed','expCat'].map(id=>document.getElementById(id).value)),['1.01','Cashback','2026-12-28','Cashback']);
    assert((await p.innerText('#ov')).includes('HDFC Credit Card'));
    await clickCard('expSave');
@@ -273,7 +282,7 @@ const pdfFile=process.env.JSPDF_FILE;
    assert.equal(await p.innerText('.sum .okb b'),'₹1.01');
    await p.click('[data-k="expEdit"][data-id="91"]');
    assert((await p.innerText('#ldd')).includes('HDFC Credit Card'));
-   await clickCard('expRemove');
+   await clickCard('expRemove');await approve();
    assert.deepEqual(await financialState(),original);
    assert.deepEqual(await p.evaluate(()=>calls.map(([path,b])=>[path,b.expense])),[['/ledger/expense','Cashback'],['/ledger/expense',null]]);
    assert.deepEqual(await p.evaluate(()=>['Rewards','Credit card payment','Cashback reversal','Loan repayment'].map(note=>expenseEligible({...LG().rows[0],note}))),[true,true,true,true]);
@@ -298,15 +307,15 @@ const pdfFile=process.env.JSPDF_FILE;
     assert.equal(await p.locator('[data-k="expEdit"]').count(),1);
     assert.equal(await p.innerText(dir==='i'?'.sum .okb b':'.sum .badb b'),'₹1.01');
     await p.click('[data-k="expEdit"]');
-    await p.selectOption('#expCat',{label:'Others'});
+    await choose('#expCat',{label:'Others'});
     await clickCard('expSave');
     await p.click('[data-k="expEdit"]');
-    await clickCard('expRemove');
+    await clickCard('expRemove');await approve();
     assert.deepEqual(await financialState(),initial);
     assert.deepEqual(await p.evaluate(()=>calls.map(x=>x[0])),Array(3).fill('/ledger/expense'));
     await p.evaluate(()=>{const e=LG().rows[0];e.transfer_id=null;olderTransfer(e)});
     assert(await p.isVisible('#ov [data-k="legacyCopy"]'));
-    await clickCard('expCopy');assert(await p.isVisible('#expCat'));
+    await clickCard('expCopy');assert(await p.isVisible('#expCatToggle'));
     await p.evaluate(()=>shut());
    }
   }
@@ -382,7 +391,7 @@ const pdfFile=process.env.JSPDF_FILE;
   await dialog.locator('[data-c="0"]').click();
   assert.deepEqual(await p.evaluate(()=>calls),[]);
   await p.click('#ov [data-k=ldl]');
-  await dialog.locator('[data-c="1"]').click();
+  await approve();
   assert.deepEqual(await p.evaluate(()=>[calls[0][0],calls[0][1].expectedLv,calls[0][1].id]),['/ledger/del',45,912]);
   assert.deepEqual(errors,[]);
   console.log('Account, billing, copy, summary and statement tests passed ('+(pdfFile?'jsPDF':'recording fixture')+')');

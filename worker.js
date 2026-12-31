@@ -910,41 +910,7 @@ function calendarDate(value){
 // Only the source party sees a deletion request. Destination identifiers stay
 // private until approval. Both posting legs change in one D1 transaction.
 const moveConflict=()=>er('Move changed or unavailable. Refresh and check both parties.',409);
-async function moveEntry(env,q,u,b,op,digest){
- const id=b.id;
- if(!Number.isSafeInteger(id)||id<1||!op)return moveConflict();
- const [src,gone,target]=await q.batch([
-  q.prepare(EQ).bind(id,u.ph,u.id),q.prepare(PGQ).bind(id,u.ph),
-  q.prepare('SELECT id,ph FROM parties WHERE uid=? AND ph=?').bind(u.id,ph10(b.phone))
- ]);
- const e=src.results[0],t=target.results[0];
- const ownDraft=e&&e.a===u.ph&&['p','x'].includes(e.st);
- if(!e||!t||e._bk||e.del||e.ereq||(!ownDraft&&e.st!=='a')||[e.a,e.b].includes(t.ph))return moveConflict();
- if(e.d>new Date(Date.now()+19800000).toISOString().slice(0,10))return er('Wait until the entry date before moving.');
- const original=b.original;
- if(!original||original.amt!==e.amt||original.d!==e.d||original.note!==(e.note||'')||
-    original.due!==(e.due||'')||original.kh!==(e.kh||'')||
-    original.dir!==(e.a===u.ph?e.dir:e.dir==='g'?'r':'g'))return moveConflict();
- const m={uid:u.id,target:t.id,peer:e._oid,op};
- if(await q.prepare('SELECT 1 FROM blocks WHERE (uid=? AND ph=?) OR (ph=? AND uid=(SELECT id FROM users WHERE ph=?))').bind(u.id,t.ph,u.ph,t.ph).first())return moveConflict();
- if(!await throttle(q,'move-rate:'+u.id,100,36e5))return er('Too many move requests. Try again later.',429);
- if(ownDraft||gone.results[0]?.g)return finishMove(env,q,e,m,null,u.ph,digest);
- // A failed compare-and-set must also roll back the receipt and intent.
- const key='move:'+id;
- const send=q.prepare(`UPDATE entries SET del=? WHERE id=? AND st='a' AND del IS NULL AND ereq IS NULL
-   AND amt=? AND d=? AND note IS ? AND due IS ? AND kh IS ?`).bind(u.ph,id,e.amt,e.d,e.note,e.due,e.kh);
- const reserve=q.prepare(`INSERT INTO meta(k,v) VALUES(?,?)`).bind(key,JSON.stringify(m));
- const result=await moveBatch(q,[
-  send,moveReceipt(q,u.id,op,digest,'changes()=1'),reserve,revQ(q,e.a,e.b)
- ]);
- if(!result)return moveConflict();
- await pingRows(env,result.at(-1).results);
- return J({ok:1,pending:true});
-}
-// digest is NOT NULL. A stale guard aborts the entire batch including any prior writes.
-function moveReceipt(q,uid,op,digest,guard){
- return q.prepare('INSERT INTO receipts(uid,op,digest) VALUES(?,?,CASE WHEN '+guard+' THEN ? END)').bind(uid,op,digest);
-}
+// Only resolve previously stored, consent-bound intents. No new Move requests.
 async function moveBatch(q,statements){
  try{return await q.batch(statements)}
  catch(err){
@@ -952,23 +918,21 @@ async function moveBatch(q,statements){
   throw err
  }
 }
-async function finishMove(env,q,e,m,pending,actor,digest){
+async function finishMove(env,q,e,m,pending,actor){
+ if(!pending)return moveConflict();
  const id=e.id,key='move:'+id;
  const dst=await q.prepare('SELECT ph FROM parties WHERE uid=? AND id=?').bind(m.uid,m.target).first();
  if(!dst||[e.a,e.b].includes(dst.ph))return moveConflict();
  const dir=e.a===actor?e.dir:e.dir==='g'?'r':'g';
  const source=actor===e.a?e.b:e.a;
- const guard=pending===null?
-  (e.st==='a'?'?3 IS NULL AND ('+PGQ+')=1':'?3 IS NULL AND ?1>0'):
-  "EXISTS(SELECT 1 FROM meta WHERE k='move:'||CAST(?1 AS INTEGER) AND v=?3)";
- // For direct moves recheck the peer cut in the same write transaction.
+ const guard="EXISTS(SELECT 1 FROM meta WHERE k='move:'||CAST(?1 AS INTEGER) AND v=?3)";
  const claim=q.prepare(`INSERT INTO receipts(uid,op,digest)
   VALUES(?4,?5,CASE WHEN ${guard} AND EXISTS(
   SELECT 1 FROM users a JOIN parties t ON t.uid=a.id
   WHERE a.id=?4 AND a.ph=?2 AND t.id=?6 AND t.ph=?7
    AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=?4 AND ph IN (?7,?8))
     OR (ph=?2 AND uid IN (SELECT id FROM users WHERE ph IN (?7,?8))))
-  ) THEN ?9 END)`).bind(id,actor,pending,m.uid,pending===null?m.op:'moved:'+id,m.target,dst.ph,source,digest||m.op);
+  ) THEN ?9 END)`).bind(id,actor,pending,m.uid,'moved:'+id,m.target,dst.ph,source,m.op);
  const insert=q.prepare(`INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due)
   VALUES(CASE WHEN EXISTS(SELECT 1 FROM entries WHERE id=? AND a=? AND b=? AND st=?
     AND del IS ? AND ereq IS NULL AND amt=? AND d=? AND note IS ? AND due IS ? AND kh IS ?)
@@ -1386,6 +1350,8 @@ if(op){
 }
 
 
+// A committed operation may still replay its receipt above.
+if(p==='/entry/move'||p==='/entry/khata'&&b.mode==='move')return er('Moving entries is disabled. Refresh and use Copy entry.',409);
 if(b.reviewVersion!==undefined&&(b.reviewVersion?.rev!==u.rev||b.reviewVersion?.lv!==u.lv||b.pendingOwner!==await readOwner(u)))
  return er('Account changed. Refresh and confirm again.',409);
 // Same database batch as the account mutation. An invalid receipt digest
@@ -1625,7 +1591,7 @@ if(p==='/ledger/expense'){
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }
-if(p==='/entry/move')return moveEntry(env,q,u,b,op,digest);
+
 if(p==='/ledger/add'||p==='/ledger/edit'||p==='/ledger/revise'){
  // Compare the revision captured at sheet open inside the UPDATE. The
  // uncorrelated scalar is evaluated once even when both transfer legs change.
@@ -2039,26 +2005,22 @@ if(p==='/entry/edit'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();
  await lg(q,'user','entry_edit',u.ph,oth);return J({ok:1})}
 
 if(p==='/entry/khata'){const e=await q.prepare(EQ).bind(+b.id,u.ph,u.id).first();if(!e)return er('Entry not found.',404);
- const mv=b.mode==='move',oth=e.a===u.ph?e.b:e.a;
- if(!mv&&(e.d>todayIST||!hasNote(e.note)))return er('Check the source date and add a note before copying.');
- if(e.st!=='a')return er('This entry cannot be moved or copied.');if(mv&&e.del)return er('A delete request is pending on this entry. Settle it first.');
+ const oth=e.a===u.ph?e.b:e.a;
+ if((e.d>todayIST||!hasNote(e.note)))return er('Check the source date and add a note before copying.');
+ if(e.st!=='a')return er('This entry cannot be copied.');
  let t=String(b.kh||'').trim().replace(/\s+/g,' ').slice(0,30);if(!t)return er('Enter a khata name.');
- if(e._bk)return er('You cannot change entries for this party.');if(!mv&&!await throttle(q,'ec:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);
+ if(e._bk)return er('You cannot change entries for this party.');if(!await throttle(q,'ec:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);
  const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,oth).all()).results.map(r=>r.n);
  t=ex.find(n=>n.toLowerCase()===t.toLowerCase())||t;const f=e.kh||'Personal';
  if(t.toLowerCase()===f.toLowerCase())return er('Pick a different khata.');
  const st=t.toLowerCase()==='personal'?null:t;
- if(mv){await q.batch([q.prepare('INSERT INTO edit_actor(eid,actor) VALUES(?,?)').bind(e.id,u.id),
-   q.prepare('UPDATE entries SET kh=? WHERE id=?').bind(st,e.id),
-   q.prepare('DELETE FROM edit_actor WHERE eid=?').bind(e.id)]);   // same entry, new khata: balances stay right, no approval needed
-  if(e._oid)await bg(note(env,e._oid,'kmove',u.ph,u.name,e.amt,JSON.stringify({f,t})))}
- else {
+ {
   const copied=await createOnce(q,u.id,op,digest,[q.prepare("INSERT INTO entries(a,b,amt,dir,note,d,st,kh,due) VALUES(?,?,?,?,?,?,'a',?,?)").bind(u.ph,oth,e.amt,e.a===u.ph?e.dir:(e.dir==='g'?'r':'g'),e.note||'',e.d,st,e.due||null),revQ(q,e.a,e.b)]);
   if(copied instanceof Response)return copied;
   await pingRows(env,copied.at(-1).results);
  }
- if(!mv&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{detail:(u.name||'Your party')+' copied an entry of '+fmt(e.amt)+' to khata “'+t+'”.'}));
- await lg(q,'user',mv?'entry_khata_move':'entry_khata_copy',u.ph,oth);if(mv)await bump(env,'ph IN (?,?)',e.a,e.b);return J({ok:1})}
+ if(e._oid)await bg(pushSend(env,'uid=?',[e._oid],{detail:(u.name||'Your party')+' copied an entry of '+fmt(e.amt)+' to khata “'+t+'”.'}));
+ await lg(q,'user','entry_khata_copy',u.ph,oth);return J({ok:1})}
 
 if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id),q.prepare(PGQ).bind(+b.id,u.ph)]),e=R0[0].results[0],PG=!!(R0[1].results[0]&&R0[1].results[0].g);if(!e)return er('Entry not found.',404);
  const mine=e.a===u.ph,id=e.id,x=(sql,...a)=>q.prepare(sql).bind(...a).run();

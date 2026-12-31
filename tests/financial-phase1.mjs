@@ -59,16 +59,26 @@ await ok('entry',{...original,phone:b,date,lacc:1,operationId:'move-original-001
 const id=one('SELECT max(id) n FROM entries').n;
 const request={id,phone:c,original,operationId:'move-request-0001'};
 const before=image();
-assert((await ok('entry/move',request)).pending);
+await conflict('entry/move',request);
+await conflict('entry/khata',{id,mode:'move',kh:'Other',operationId:'blocked-move-001'});
+assert.deepEqual(image(),before);
+assert.equal(one("SELECT count(*) n FROM meta WHERE k LIKE 'move:%'").n,0);
+// Seed pre-upgrade requests exactly as the legacy application persisted them.
+function legacy(op){
+ db.prepare('UPDATE entries SET del=? WHERE id=?').run(a,id);
+ db.prepare('INSERT INTO meta(k,v) VALUES(?,?)').run('move:'+id,JSON.stringify({uid:1,target:2,peer:2,op}));
+ db.prepare('INSERT INTO receipts(uid,op,digest) VALUES(1,?,?)').run(op,createHash('sha256').update('/entry/move '+JSON.stringify({...request,operationId:op})).digest('hex'));
+}
+legacy(request.operationId);
 assert((await ok('entry/move',request)).replayed);
 assert.equal(one('SELECT count(*) n FROM entries').n,3);
 await conflict('entry/move',{...request,operationId:'move-request-0002'});
 await ok('entry/act',{id,act:'keep'},2);
 assert.deepEqual(image(),before);
-await ok('entry/move',{...request,operationId:'move-request-0003'});
+legacy('move-request-0003');
 await ok('entry/act',{id,act:'keep'});
 assert.deepEqual(image(),before);
-await ok('entry/move',{...request,operationId:'move-request-0004'});
+legacy('move-request-0004');
 const approve={id,act:'delete',ok:1};
 const pending=image();
 db.exec("CREATE TRIGGER abort_move BEFORE INSERT ON lentries WHEN NEW.uid=3 BEGIN SELECT RAISE(ABORT,'busy'); END");
@@ -86,10 +96,9 @@ assert.deepEqual(rows('SELECT uid FROM lentries WHERE amt=5050 ORDER BY uid').ma
 assert.equal(one('SELECT id FROM lentries WHERE uid=1 AND amt=5050').id,before[1].find(x=>x.uid===1&&x.amt===5050).id);
 await ok('entry',{...original,phone:'9000000003',date,lacc:0,operationId:'move-without-peer1'});
 const direct={...request,id:one('SELECT max(id) n FROM entries').n,operationId:'direct-transfer-001'};
-await ok('entry/move',direct);
-assert((await ok('entry/move',direct)).replayed);
+await conflict('entry/move',direct);
 assert.equal(one('SELECT count(*) n FROM entries').n,4);
-console.log('Owner copy, revision conflicts, legacy edit, move consent, abort, replay and direct move passed');
+console.log('Owner copy, revision conflicts, legacy edit, move consent, abort, replay and disabled new moves passed');
 
 // Legacy clients may still ask to move all postings to Cash on delete.
 const originalBooks=image();
@@ -195,3 +204,10 @@ assert.equal(one("SELECT COUNT(*) n FROM receipts WHERE uid=3 AND op LIKE 'last-
 assert.equal(one("SELECT COUNT(*) n FROM lentries WHERE uid=3 AND transfer_id IS NOT NULL").n,2);
 assert((await endPair(results.findIndex(r=>r.status===200)+1)).replayed);
 console.log('Final two transfer slots, atomic rollback and replay passed');
+
+const copyKh={id:direct.id,mode:'copy',kh:'Backup',operationId:'safe-copy-khata-01'};
+const source=one('SELECT * FROM entries WHERE id='+direct.id);
+await ok('entry/khata',copyKh);
+assert((await ok('entry/khata',copyKh)).replayed);
+assert.deepEqual(one('SELECT * FROM entries WHERE id='+direct.id),source);
+assert.equal(one("SELECT count(*) n FROM entries WHERE kh='Backup'").n,1);
