@@ -1831,30 +1831,32 @@ function ledgerMatch(e,sq,AM,searchDate){
  searchMemo.set(e,{account,day,amt:e.amt,note:e.note,cat:e.cat,text});
  return text.includes(sq);
 }
-function ledgerView(list=joinRows){const g=LG(),debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=0,closing=0;if(g.pages){
+function ledgerView(list=joinRows){const g=LG();
+ // Display policy only. Keep real dates and never persist the fallback.
+ const fallback='0001-11-29';
+ const dates={...g,od:g.od||fallback,accts:g.accts.map(a=>a.od?a:{...a,od:fallback})};
+ const debt=debtAccounts(g),AM=accMap(g),B=accBals(g),r=rng(V.f),on=fOn(),all=chronologicalPosted(),RB={};let run=0,closing=0;if(g.pages){
   run=g.pages.reduce((v,a)=>v+(debt.has(a.acc)?0:a.i-a.o),0)-all.reduce((v,e)=>v+(debt.has(e.acc)?0:e.dir==='i'?e.amt:-e.amt),0);
   closing=run;
  }
- const opening=dateLookup(day=>liquidOpening(g,day));all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run+opening(e.d);if(!r?.[1]||e.d<=r[1])closing=run});closing+=liquidOpening(g,r?.[1]||tod());
+ const opening=dateLookup(day=>liquidOpening(dates,day));all.forEach(e=>{if(!debt.has(e.acc||0))run+=e.dir==='i'?e.amt:-e.amt;RB[e.id]=run+opening(e.d);if(!r?.[1]||e.d<=r[1])closing=run});closing+=liquidOpening(dates,r?.[1]||tod());
  const remote=queryState(),waiting=remote&&!remote.stats;
  if(waiting&&!remote.error)void readMatches(remote);
  const searchDate=dateLookup(dt);
  const E0=g.rows.filter(e=>inR(e,r)),tf=V.lt==='i'||V.lt==='o',nf=V.lt==='n',sq=(V.lq||'').trim().toLowerCase(),mq=e=>ledgerMatch(e,sq,AM,searchDate),E=remote?remote.rows:!g.pend.length&&V.f.k!=='due'?(nf?[]:all.slice().reverse().filter(e=>inR(e,r)&&(!tf||e.dir===V.lt)&&mq(e))):(nf?[]:tf?E0.filter(e=>e.dir===V.lt):E0).concat(g.pend.filter(e=>inR(e,r)&&(!tf||e.dir===V.lt))).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate).filter(mq),ti=remote?remote.stats?.i:g.pages?pageSum("i"):E0.reduce((a,e)=>e.dir==='i'?a+e.amt:a,0),to=remote?remote.stats?.o:g.pages?pageSum("o"):E0.reduce((a,e)=>e.dir==='o'?a+e.amt:a,0);
- const count=remote?.stats?.n??E.length,today=tod(),legacy=undatedOpening(g);
- const uncertain=day=>legacy&&day&&day<today;
+ const count=remote?.stats?.n??E.length;
 
  if(remote?.stats){
-  closing=remote.stats.closing+liquidOpening(g,r?.[1]||tod());
+  closing=remote.stats.closing+liquidOpening(dates,r?.[1]||tod());
   for(const row of E)RB[row.id]=row.running+opening(row.d);
  }
- return '<div class="sum"><span class="sun"></span><small>'+(uncertain(r?.[1])?'Opening date unknown':beforeOpening(g,r?.[1]||tod())?'History starts '+dt(g.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(uncertain(r?.[1])||beforeOpening(g,r?.[1]||tod())?'Unavailable':(waiting?'…':sfmt(closing)))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+(waiting?'…':fmt(ti))+'</b></div><div class="box badb"><small>Money out</small><b>'+(waiting?'…':fmt(to))+'</b></div></div></div>'+
+ return '<div class="sum"><span class="sun"></span><small>'+(beforeOpening(dates,r?.[1]||tod())?'History starts '+dt(dates.od):r?.[1]?'Balance as on '+dt(r[1]):'Current balance')+'</small><b>'+(beforeOpening(dates,r?.[1]||tod())?'Unavailable':(waiting?'…':sfmt(closing)))+'</b><div class="strip"><div class="box okb"><small>Money in</small><b>'+(waiting?'…':fmt(ti))+'</b></div><div class="box badb"><small>Money out</small><b>'+(waiting?'…':fmt(to))+'</b></div></div></div>'+
  '<div class="sr"><input id="lq" type="search" aria-label="Search entries" name="s_lq" autocomplete="off" data-lpignore="true" placeholder="Search entries" value="'+esc(V.lq||'')+'"><button class="ib'+(on?' on':'')+'" data-k="fl" aria-label="Filter by date">'+ICO.cal+(on?'<i class="dot"></i>':'')+'</button><button class="ib" data-k="lmo" aria-label="Ledger options">'+ICO.more+'</button></div>'+
  (remote?.error?'<div role="status">Incomplete history. Refresh to retry.</div>':'')+
  (waiting?(remote.error?'':'<div role="status">Loading…</div>'):
  (sq||tf||nf?remote?totalLine(remote.stats.net):filteredTotal(E):'')+(['week','w7'].includes(V.f.k)?'<div class="note">'+esc(fLabel())+'</div>':'')+
  (tf||nf?'<div class="note" style="margin:0 0 10px">'+(tf||nf?'Showing only <b class="'+(V.lt==='i'?'ok':'bad')+'">'+(V.lt==='i'?'Money in':V.lt==='n'?'Needs account':'Money out')+'</b> · ':'')+count+(count===1?' entry':' entries')+' <button class="lnk" data-k="fx" style="min-height:0;padding:0 4px">Clear</button></div>':'')+
- (legacy&&E.some(e=>!e.pend&&uncertain(e.d)&&!beforeOpening(g,e.d))?'<div class="note">Estimated balances assume undated cash and bank openings were in effect on the entry date.</div>':'')+
- '<!--S-->'+((count||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">'+(beforeOpening(g,e.d)?'Before cash opening':!Number.isSafeInteger(RB[e.id])?'Bal Unavailable':(uncertain(e.d)?'Est. bal ':'Bal ')+sfmt(RB[e.id]))+'</small></div></div>',
+ '<!--S-->'+((count||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">'+(beforeOpening(dates,e.d)?'Before cash opening':!Number.isSafeInteger(RB[e.id])?'Bal Unavailable':'Bal '+sfmt(RB[e.id]))+'</small></div></div>',
   (!g.pages&&!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(g.od?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
   (on||tf||sq)?'<div class="empty"><b>No matching entries</b><p>Try another date range or entry type, or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Add money in or money out to start your ledger. Only you can see it.</p></div>'))+'<div style="height:70px"></div><button class="pri fab" data-k="lad">'+PLS+'Add entry</button>'}
 // Only the saved account kind affects balances. Custom labels are device-local.
@@ -2803,7 +2805,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.85';
+const BUILD='1.1.1.86';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
