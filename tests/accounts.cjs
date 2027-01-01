@@ -214,7 +214,7 @@ const pdfFile=process.env.JSPDF_FILE;
   const all=['-₹165.99','₹0.01','₹166.00',3],dec=['-₹64.99','₹0.01','₹65.00',2];
   assert.equal(await p.evaluate(()=>expToday()),'2026-12-28');
   assert.deepEqual(await totals(),all);
-  assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13/11/2026');
+  assert.equal(await p.innerText('[data-k="expEdit"][data-id="3"] .g small:first-of-type'),'13 Nov 2026');
   await p.fill('#expSearch','28/12/2026');
   assert.deepEqual(await totals(),[...all.slice(0,3),2]);
   assert.match(await p.innerText('#app'),/Filtered Total.*-₹64.99/);
@@ -222,7 +222,7 @@ const pdfFile=process.env.JSPDF_FILE;
   for(const value of ['today','week','month','last','custom','all']){
    await act('expDates');await period(value);
    if(value==='custom'){
-    await p.fill('[data-exp="from"]','2026-12-01');await p.fill('[data-exp="to"]','2026-12-31');
+    for(const [field,day] of [['from','01'],['to','31']]){await p.click('[data-exp='+field+'] + .fieldDate');await p.click('[data-stamp="2026-12-'+day+'"]')}
    }
    await act('expApply');
    assert.deepEqual(await totals(),value==='last'?['-₹101.00','₹0.00','₹101.00',1]:value==='all'?all:dec);
@@ -237,7 +237,7 @@ const pdfFile=process.env.JSPDF_FILE;
    await p.click('[data-k="expEdit"][data-id="'+id+'"]');
    assert.equal(await p.locator('#ov [data-k="ldl"]').count(),0);
    assert.equal(await p.locator('#ed').getAttribute('type'),'date');
-   assert.equal(await p.locator('#ov .expDate').getAttribute('data-display'),'28/12/2026');
+   assert.equal(await p.locator('#ov .expDate').getAttribute('data-display'),'28 Dec 2026');
    assert.equal(await p.innerText('.expHint'),'Remove keeps the Ledger entry and balances unchanged.');
    const [save,remove]=await p.locator('.expEditActions button').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
    assert(save.width===remove.width&&save.y===remove.y);
@@ -386,8 +386,8 @@ const pdfFile=process.env.JSPDF_FILE;
   await p.click('#ov [data-k=ldl]');
   const dialog=p.locator('.entryConfirm');
   assert.equal(await dialog.locator('img').count(),0);
-  assert.deepEqual(await dialog.locator('strong').allTextContents(),['₹50.00','₹0.00']);
-  assert.match(await dialog.innerText(),/removed from Expenses/);
+  assert.deepEqual(await dialog.locator('.effectRow b').allTextContents(),['−₹50.00','−₹50.00','−₹50.00','₹0.00']);
+  assert.match(await dialog.innerText(),/Income/);assert.match(await dialog.innerText(),/Cash balance/);
   await dialog.locator('[data-c="0"]').click();
   assert.deepEqual(await p.evaluate(()=>calls),[]);
   await p.click('#ov [data-k=ldl]');

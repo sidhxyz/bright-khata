@@ -44,7 +44,7 @@ const assert=require('node:assert/strict');
   await p.fill('#ea','5');await p.fill('#en','   ');await p.click('[data-k=lsv]');
   assert.equal(await p.evaluate(()=>document.activeElement.id),'en');
   assert.equal(await p.getAttribute('#en','aria-invalid'),'true');
-  await p.fill('#en','Food');await p.fill('#ed','2026-12-29');await p.click('[data-k=lsv]');
+  await p.fill('#en','Food');await p.evaluate(()=>{document.querySelector('#ed').value='2026-12-29'});await p.click('[data-k=lsv]');
   assert.equal(await p.getAttribute('#ed','aria-invalid'),'true');
   await p.evaluate(()=>{hideSheet();V.tab='x';render();expenseFilters(false)});
   assert.equal(await p.locator('.expPeriods').count(),0);
