@@ -1061,7 +1061,7 @@ function home(list=joinRows){
  });
  return '<div class="sum"><span class="sun"></span><small>Net '+(g>=o?'to get':'to give')+'</small><b>'+fmt(g-o)+'</b><div class="strip"><div class="box okb"><small>You\'ll get</small><b>'+fmt(g)+'</b></div><div class="box badb"><small>You\'ll give</small><b>'+fmt(o)+'</b></div></div></div>'+
  '<div class="sr"><input id="q" type="search" aria-label="Search name or mobile" name="s_q" autocomplete="off" data-lpignore="true" placeholder="Search name or mobile" value="'+esc(V.q)+'"><button class="ib'+(V.lf!=='all'?' on':'')+'" data-k="lfs" data-p="f" aria-label="Filter">'+ICO.flt+(V.lf!=='all'?'<i class="dot"></i>':'')+'</button><button class="ib'+(V.ls!=='recent'?' on':'')+'" data-k="lfs" data-p="s" aria-label="Sort">'+ICO.srt+(V.ls!=='recent'?'<i class="dot"></i>':'')+'</button></div>'+
- (q||V.lf!=='all'?totalLine(L.reduce((v,l)=>v+summary(l).balance,0)):'')+'<div class="qfr">'+[['all','All'],['get','You\'ll get'],['give','You\'ll give'],['due','Has due date']].map(x=>'<button class="qf'+(V.lf===x[0]?' on':'')+'" data-k="lfq" data-v="'+x[0]+'">'+x[1]+'</button>').join('')+'</div>'+'<!--S-->'+(L.length?list(L.map(l=>{const {pending,chip,balance}=summary(l);return '<div class="row tap'+(pending?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pending?' <span class="chip rd">New</span>':'')+(chip?'<span style="display:block;white-space:normal;margin-top:3px">'+chip.trim()+'</span>':'')+'</small></div><div class="r">'+bt(balance)+'</div></div>'})):'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">'+PLS+'Add party</button>'}
+ (q||V.lf!=='all'?totalLine(L.reduce((v,l)=>v+summary(l).balance,0)):'')+'<div class="qfr">'+[['all','All'],['get','You\'ll get'],['give','You\'ll give'],['due','Has due date']].map(x=>'<button class="qf'+(V.lf===x[0]?' on':'')+'" data-k="lfq" data-v="'+x[0]+'">'+x[1]+'</button>').join('')+'</div>'+'<!--S-->'+(L.length?list(L.map(l=>{const {pending,chip,balance}=summary(l);return '<div class="row tap'+(pending?' pend':'')+'" data-k="open" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+esc(ini(nm(l)))+'</span><div class="g"><b>'+esc(nm(l))+'</b><small>'+(l.rn?'On Bright Khata':'Not joined yet')+(pending?' <span class="chip rd">New</span>':'')+(chip?'<span style="display:block;white-space:normal;margin-top:3px">'+chip.trim()+'</span>':'')+'</small></div><div class="r">'+bt(balance)+'</div></div>'})):'<div class="empty"><b>'+(D.links.length?'No parties match':'No parties yet')+'</b><p>'+(D.links.length?'Try another search or clear the filter.':'Add someone by mobile number. Entries you send appear on their phone too.')+'</p></div>')+'<button class="pri fab" data-k="np">'+PLS+'Add party</button>'}
 const byDate=(x,y)=>x.d<y.d?1:x.d>y.d?-1:oid(y)-oid(x);
 const oldestFirst=(x,y)=>byDate(y,x);
 // Cache only a permutation, never a balance, amount, tag or filtered result.
@@ -1101,7 +1101,7 @@ function dateLookup(format){
 const pm=e=>{const q=(V.pq||'').trim().toLowerCase().replace(/,/g,'');if(!q)return true;const a=String(e.amt/100),w=e.dir==='g'?'you gave gave given out':'you got got received in';return (e.note||'').toLowerCase().includes(q)||a.includes(q)||a.replace(/\.0+$/,'').includes(q)||dt(e.d).toLowerCase().includes(q)||String(e.d).includes(q)||w.includes(q)};
 function party(l,capture=joinRows){if(V.khp!==l.id){V.khp=l.id;V.kh='';V.nk=[];V.khx=0}if(V.kh&&!(V.nk||[]).includes(V.kh)&&!ent(l.id).some(e=>khN(e)===V.kh))V.kh='';   // a renamed khata no longer exists under its old name
  const b=V.kh?khBal(l,V.kh):bal(l.id),r=rng(V.f),on=fOn(),KM=!V.kh&&khList(l).length>1,period=ent(l.id).filter(e=>inR(e,r)&&khM(e)),E=period.filter(pm).sort(V.f.k==='due'?(x,y)=>x.due<y.due?-1:x.due>y.due?1:byDate(x,y):byDate),RB=(()=>{let s=0,m={};ent(l.id).filter(e=>e.st==='a'&&khM(e)).sort(oldestFirst).forEach(e=>{s+=e.dir==='g'?e.amt:-e.amt;m[e.id]=s});return m})(),tg=period.reduce((a,e)=>e.st==='a'&&e.dir==='g'?a+e.amt:a,0),tr=period.reduce((a,e)=>e.st==='a'&&e.dir==='r'?a+e.amt:a,0),DM=dueMap(l.id);
- return '<div class="pv"><div class="ptop"><div class="hd pvh"><span class="av big">'+esc(nm(l).slice(0,2).toUpperCase())+'</span><div class="g"><b class="fit">'+esc(nm(l))+'</b><small>+91 '+esc(l.ph)+'<span class="chip">'+(l.rn?'On Bright Khata':'Not joined yet')+'</span></small></div>'+'<button class="ib" data-k="mo" aria-label="More options">'+ICO.more+'</button></div>'+
+ return '<div class="pv"><div class="ptop"><div class="hd pvh"><span class="av big">'+esc(ini(nm(l)))+'</span><div class="g"><b class="fit">'+esc(nm(l))+'</b><small>+91 '+esc(l.ph)+'<span class="chip">'+(l.rn?'On Bright Khata':'Not joined yet')+'</span></small></div>'+'<button class="ib" data-k="mo" aria-label="More options">'+ICO.more+'</button></div>'+
  '<div class="sum '+(b>0?'gv':b<0?'gr':'')+'"><span class="sun"></span><small>'+(b>0?'You\'ll get':b<0?'You\'ll give':'Settled')+(V.kh?' · '+esc(V.kh):'')+'</small><b style="margin:0">'+fmt(b)+'</b></div>'+
  (l.u?'<div class="upi"><div><small>'+esc(nm(l))+'\'s UPI ID</small><b>'+esc(l.u)+'</b></div><button data-k="cpy">Copy</button></div>':'')+
  ''+(l.bl?'<div class="note bd2" style="margin:0 0 10px">You blocked this party. New entries and payment requests are off until you unblock.</div>':'')+(l.bb?'<div class="note bd2" style="margin:0 0 10px">'+esc(nm(l))+' has blocked you too. Entries stay locked until they unblock you.</div>':'')+
@@ -1260,7 +1260,7 @@ function render(){const a=$('#app');if(!A){document.body.classList.remove('pm');
  const capture=items=>{rows=items;return '<div class="list"></div>'};
  const detail=!l&&V.tab==='a'&&V.ad!=null?acctDetail(V.ad,capture):'';
  const html='<h1 class="sr-only">'+esc(title)+'</h1>'+(API.includes('YOUR-')?'<div class="bar">Set the API address in index.html first.</div>':'')+(l?pv:tabWrap((detail||hdr()+(V.tab==='x'?expenseView(capture):V.tab==='l'?ledgerView(capture):V.tab==='a'?acctView():V.tab==='s'?sumView():home(capture))))+nav());
- drawPage(a,html,rows,vk);watchLedgerTail();
+ drawPage(a,html,rows,vk);iosHeader();refineLayout();watchLedgerTail();
  if(bookPage){
   const book=a.querySelector('.pv>.plist>.list');
   windowTransactions(book,bookPage);
@@ -1327,7 +1327,7 @@ const modalFocus=(()=>{
     document.getElementById(expanded.getAttribute('aria-controls')).hidden=true;
     expanded.setAttribute('aria-expanded','false');expanded.focus();return;
    }
-   if(ov.contains(active))shut();
+   if(ov.contains(active)&&active.querySelector('.monthLine'))active.querySelector('.x')?.click();else if(ov.contains(active))shut();
    else (active.querySelector('[data-c="0"]')||active.querySelector('.cfb button:not([data-c="1"]),#in,#plt,#ful'))?.click();
   }else if(e.key==='Tab'){
    const items=targets(active),i=items.indexOf(document.activeElement);
@@ -1971,7 +1971,7 @@ function ledgerView(list=joinRows){const g=LG();
  (waiting?(remote.error?'':'<div role="status">Loading…</div>'):
  (sq||tf||nf?remote?totalLine(remote.stats.net):filteredTotal(E):'')+(['week','w7'].includes(V.f.k)?'<div class="note">'+esc(fLabel())+'</div>':'')+
  (tf||nf?'<div class="note" style="margin:0 0 10px">'+(tf||nf?'Showing only <b class="'+(V.lt==='i'?'ok':'bad')+'">'+(V.lt==='i'?'Money in':V.lt==='n'?'Needs account':'Money out')+'</b> · ':'')+count+(count===1?' entry':' entries')+' <button class="lnk" data-k="fx" style="min-height:0;padding:0 4px">Clear</button></div>':'')+
- '<!--S-->'+((count||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">'+(beforeOpening(dates,e.d)?'Before cash opening':!Number.isSafeInteger(RB[e.id])?'Bal Unavailable':'Bal '+sfmt(RB[e.id]))+'</small></div></div>',
+ '<!--S-->'+((count||(!on&&!tf&&!nf&&!sq&&(g.set||g.open)))?transactionList(list,E,e=>e.pend?pendRow(e):'<div class="row tap'+widePosting(e)+'" data-k="leo"  data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(lpn(e)[0]||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small>'+(g.accts.length||lpn(e)[1]?'<small class="kl">'+(g.accts.length?'<span class="chip">'+esc(tc(AM[e.acc||0]||AM[0]))+'</span>':'')+(lpn(e)[1]?'<span class="chip">'+esc(lpn(e)[1])+'</span>':'')+'</small>':'')+'</div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">'+(beforeOpening(dates,e.d)?'Before cash opening':!Number.isSafeInteger(RB[e.id])?'Bal Unavailable':'Bal '+sfmt(RB[e.id]))+'</small></div></div>',
   (!g.pages&&!on&&!tf&&!sq&&(g.set||g.open)?'<div class="row tap" data-k="lo" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(showOpeningDate(g.od)?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(g.open<0?'bad':'ok')+'">'+sfmt(g.open)+'</b></div></div>':'')):
   (on||tf||sq)?'<div class="empty"><b>No matching entries</b><p>Try another date range or entry type, or clear the filter.</p></div>':'<div class="empty"><b>No entries yet</b><p>Add money in or money out to start your ledger. Only you can see it.</p></div>'))+'<div style="height:70px"></div><button class="pri fab" data-k="lad">'+PLS+'Add entry</button>'}
 // Only the saved account kind affects balances. Custom labels are device-local.
@@ -2033,7 +2033,7 @@ function acctDetail(id,capture=joinRows){const g=LG(),B=accBals(g),a=id===0?{id:
  '<div class="sum"><span class="sun"></span><small>Available balance</small><b>'+(!id&&beforeOpening(g,tod())?'Unavailable':sfmt(bal))+'</b>'+(card&&lim?'<div class="ub"><i style="width:'+pc+'%"></i></div>':'')+
  '<div class="mini"><div><small>'+(card&&lim?'Total Limit':'Opening')+'</small><b>'+sfmt(ob)+'</b></div><div class="si"><small>Money in</small><b>'+fmt(ti)+'</b></div><div class="so"><small>'+(card?'You owe'+(lim?' · '+pc+'%':''):'Money out')+'</small><b>'+fmt(used)+'</b></div></div></div></div>'+
  '<h2 class="section-title" style="margin:2px 2px 8px">Transactions</h2><!--S-->'+
- transactionList(capture,list,e=>'<div class="row tap" data-k="leo" data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(e.note||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+(!id&&beforeOpening(g,e.d)||legacy&&e.d<today?'Unavailable':sfmt(RB[e.id]))+'</small></div></div>',
+ transactionList(capture,list,e=>'<div class="row tap'+widePosting(e)+'" data-k="leo"  data-id="'+e.id+'" role="button" tabindex="0"><span class="av dr '+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?ICO.dn:ICO.up)+'</span><div class="g"><b>'+esc(e.note||e.cat||(e.dir==='i'?'Money in':'Money out'))+'</b><small>'+dt(e.d)+(e.due?' · Due '+dt(e.due):'')+'</small></div><div class="r"><b class="'+(e.dir==='i'?'ok':'bad')+'">'+(e.dir==='i'?'+':'−')+fmt(e.amt)+'</b><small class="bl">Bal '+(!id&&beforeOpening(g,e.d)||legacy&&e.d<today?'Unavailable':sfmt(RB[e.id]))+'</small></div></div>',
  '<div class="row tap" data-k="lac" data-id="'+id+'" role="button" tabindex="0"><div class="g"><b>Opening balance</b><small>'+(id===0&&showOpeningDate(g.od)?'As on '+dt(g.od):'Existing balance')+'</small></div><div class="r"><b class="'+(ob<0?'bad':'ok')+'">'+sfmt(ob)+'</b></div></div>')+
  (list.length?'':'<div class="empty"><b>No transactions yet</b><p>Entries you add with this account will show here.</p></div>')+
  '<div style="height:70px"></div><button class="pri fab" data-k="ade" data-id="'+id+'">'+PLS+'Add entry</button>'}
@@ -2053,7 +2053,7 @@ function acctView(){const g=LG(),B=accBals(g),L=ddAll(),LT={};if(g.pages)for(con
  return '<div class="sum"><span class="sun"></span><small>Available Balance</small><b>'+(beforeOpening(g,tod())?'Unavailable':sfmt(lbal(B)))+'</b><div class="strip"><div class="box okb"><small>Cash &amp; Bank</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(hold))+'</b></div><div class="box badb"><small>Outstanding Dues</small><b>'+(beforeOpening(g,tod())?'Unavailable':fmt(owe))+'</b></div></div></div><div class="sr"><input id="aq" type="search" aria-label="Search accounts" name="s_aq" autocomplete="off" data-lpignore="true" placeholder="Search accounts" value="'+esc(V.aq||'')+'"><button class="ib" data-k="xfr" aria-label="Self transfer" style="color:var(--pri)">'+ic('<path d="M7 7h13l-4-4M17 17H4l4 4"/>')+'</button><button class="ib'+(at!=='all'?' on':'')+'" data-k="asr" aria-label="Filter">'+ICO.flt+(at!=='all'?'<i class="dot"></i>':'')+'</button></div>'+(aq||at!=='all'?totalLine(AL.reduce((v,a)=>{
   const balance=B[a.id]||0;
   return v+(owes(a)?heldMoney(a,balance)-oweAmt(a.ob,balance):balance);
- },0)):'')+'<!--S-->'+(AL.length?'<div class="list">'+AL.map(a=>'<div class="row"><div class="tap account-link" data-k="adv" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(tc(a.name))+'</b><small>'+esc(a.id===0&&showOpeningDate(g.od)?'Cash and other · from '+dt(g.od):accSub(a))+'</small></div><div class="r">'+(owes(a)?'<b class="bad">'+fmt(oweAmt(a.ob,B[a.id]||0))+'</b>':'<b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+currentLabel(a.id,B)+'</b>')+'</div></div><button type="button" class="rm" data-k="acm" data-id="'+a.id+'" aria-label="Options for '+esc(a.name)+'">'+ICO.more+'</button></div>').join('')+'</div>':'<div class="empty"><b>No accounts match</b><p>Try another search or account type.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lan">'+PLS+'Add account</button>'}
+ },0)):'')+'<!--S-->'+(AL.length?'<div class="list">'+AL.map(a=>'<div class="row'+widePosting({note:a.name,amt:B[a.id]})+'"><div class="tap account-link" data-k="adv" data-id="'+a.id+'" role="button" tabindex="0">'+accTile(a.kind)+'<div class="g"><b>'+esc(tc(a.name))+'</b><small>'+esc(a.id===0&&showOpeningDate(g.od)?'Cash and other · from '+dt(g.od):accSub(a))+'</small></div><div class="r">'+(owes(a)?'<b class="bad">'+fmt(oweAmt(a.ob,B[a.id]||0))+'</b>':'<b class="'+((B[a.id]||0)<0?'bad':'ok')+'">'+currentLabel(a.id,B)+'</b>')+'</div></div><button type="button" class="rm" data-k="acm" data-id="'+a.id+'" aria-label="Options for '+esc(a.name)+'">'+ICO.more+'</button></div>').join('')+'</div>':'<div class="empty"><b>No accounts match</b><p>Try another search or account type.</p></div>')+'<div style="height:70px"></div><button class="pri fab" data-k="lan">'+PLS+'Add account</button>'}
 const legacyTransfer=e=>e&&e.cat==='Transfer'&&!e.transfer_id;
 function olderTransfer(e){
  const names=accMap(),rows=LG().rows;
@@ -2179,7 +2179,7 @@ function expenseFilters(calendar){
  if(calendar)$('#ov [aria-pressed=true]').focus();
 }
 function expenseRows(matches,accounts,list,displayDate=expenseDate){
- return '<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
+ return '<!--S-->'+(matches.length?transactionList(list,matches,e=>`<div class="row tap${widePosting(e)}" role="button" tabindex="0" data-k="expEdit" data-id="${e.id}">
  <span class="av dr ${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?ICO.dn:ICO.up}</span><div class="g"><b>${esc(e.note||e.expense)}</b>
  <small>${esc(displayDate(e.d))}</small><small class="kl"><span class="chip">${esc(tc(accounts[e.acc||0]||'Cash'))}</span><span class="chip">${esc(e.expense)}</span></small></div>
  <div class="r"><b class="${e.dir==='i'?'ok':'bad'}">${e.dir==='i'?'+':'−'}${fmt(e.amt)}</b></div></div>`):'<div class="empty" id="expenseRows"><b>No entries found</b></div>');
@@ -3024,14 +3024,6 @@ document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='pq')return
 const standardHeader=hdr;
 hdr=()=>standardHeader().replace(/(<b class="bn [^"]+">).*?<\/b><small>.*?<\/small>/,'$1'+({k:'Khatabook',x:'Expenses',l:'Ledger',a:'Accounts',s:'Summary'})[V.tab]+'</b><small>Bright Khata</small>');
 
-const paint=render;
-render=()=>{
- paint();
- if(!A)return;
- iosHeader();
- refineLayout();
- document.querySelectorAll('[data-k=open] .av').forEach(el=>{const label=el.nextElementSibling?.querySelector('b')?.textContent;if(label)el.textContent=ini(label)});
-};
 function dateControl(input){
  if(input.classList.contains('oldDate'))return;
  const button=document.createElement('button');button.type='button';button.className='fieldDate';
@@ -3122,6 +3114,14 @@ function iosReview(o,e,title,message,action){
  const card=document.createElement('div');card.className='glassAction';card.append(...panel.childNodes);panel.append(card,cancel);
 }
 function iosHeader(){
+ const seg=document.querySelector('.iosSeg');
+ if(seg){
+  const selected=V.tab==='x'?V.expFilters?.type||'all':V.lt||'all';
+  for(const button of seg.children){
+   const on=button.dataset.v===selected;
+   button.classList.toggle('on',on);button.setAttribute('aria-pressed',String(on));
+  }
+ }
  const hd=document.querySelector('.tb .ptop .bn')?.closest('.hd');if(!hd||!hd.querySelector('.logo'))return;
  const title=hd.querySelector('.bn').textContent;
  hd.classList.add('iosBrand');hd.querySelector('.g').innerHTML='<b>Bright Khata</b>';
@@ -3134,21 +3134,20 @@ function iosHeader(){
 }
 K.iosFilter=b=>{const v=b.dataset.v;if(V.tab==='x')(V.expFilters??={}).type=v==='all'?'':v;else V.lt=v;render()};
 let lastTab=0;
+function widePosting(e){return (e.note||'').length>24||Math.abs(e.amt)>=1e9?' stacked':''}
 function refineLayout(){
  const nav=$('.nav'),i=[...document.querySelectorAll('.nav button')].findIndex(b=>b.classList.contains('on'));
- if(nav&&i>=0){
+ if(nav&&i>=0&&!nav.querySelector(".slider")){
   const pill=document.createElement('i');pill.className='slider';pill.style.transform='translateX('+i*100+'%)';nav.append(pill);
   if(i!==lastTab&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&pill.animate)pill.animate([{transform:'translateX('+lastTab*100+'%)'},{transform:pill.style.transform}],{duration:290,easing:'cubic-bezier(.2,.8,.2,1)'});
   lastTab=i;
  }
  document.querySelectorAll('.ptop .sum b').forEach(el=>{
-  let size=parseFloat(getComputedStyle(el).fontSize);
-  while(el.clientWidth&&el.scrollWidth>el.clientWidth+1&&size>12)el.style.fontSize=(--size)+'px';
+  if(el.textContent.length<12)return;
+  const width=el.clientWidth;
+  if(width&&el.scrollWidth>width+1)el.style.fontSize=Math.max(12,Math.floor(parseFloat(getComputedStyle(el).fontSize)*width/el.scrollWidth))+'px';
  });
- document.querySelectorAll('#app .list .row').forEach(r=>{
-  const amount=r.querySelector('.r'),name=r.querySelector('.g b');
-  if(amount&&name&&(amount.textContent.length>39||name.textContent.length>24||amount.querySelector('b')?.textContent.length>13))r.classList.add('stacked');
- });
+
 }
 
 render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
