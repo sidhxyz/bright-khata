@@ -3014,7 +3014,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.89';
+const BUILD='1.1.1.91';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
@@ -3588,5 +3588,14 @@ select[hidden],.pickList[hidden]{display:none!important}
 #upiCount{display:block;margin:10px 0;color:var(--mute)}
 #upiOptions strong{background:#e3f6ee;color:#12644b;font-size:12px;border-radius:20px;padding:5px 10px}
 #upiOptions [data-hidden="1"] strong{background:#f1f1f4;color:#515361}
+
+/* Nested scrollers also need manipulation. Keep native pan and pinch gestures. */
+body,body *{touch-action:manipulation}
+@media (any-pointer:coarse),(max-width:768px){
+ body input:not([type=checkbox]):not([type=radio]),body select,body textarea,body [contenteditable=true]{
+  font-size:16px!important;font-size:max(16px,1rem)!important;
+  box-sizing:border-box;min-width:0;max-width:100%
+ }
+}
 </style>
 </body></html>
