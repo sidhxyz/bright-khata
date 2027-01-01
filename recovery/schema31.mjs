@@ -37,14 +37,12 @@ const init=async q=>{
 export function fallback(source){
  // Exact copy-only Worker at 29670d2309dec4350283caeb8db1e748031b27d4.
  const copyOnly='37fc2e0caa00bf5e79e60fa2ed3e8e06c6d23b6725a026b9c305385c36f26026';
- const master='e6573f42bd4df82aa9743466189b53b4b0a92e6ac9ee2ae2e7d31570c679060a';
- const hash=createHash('sha256').update(source).digest('hex');
- if(![digest,copyOnly,master].includes(hash))
+ if(![digest,copyOnly].includes(createHash('sha256').update(source).digest('hex')))
   throw Error('Expected a pinned copy-only worker.js or the exact worker.js from '+revision);
  const first=source.indexOf('let ready=0,LVOK=false;');
  const last=source.indexOf('const admSign=',first);
  if(first<0||last<=first)throw Error('Initialization boundaries missing');
- return source.slice(0,first)+(hash===master?gate.replace("table:'users","table:'deletion_actor deletion_intent deletion_log users").replace("trigger:'lv_len","trigger:'audit_removed_entries audit_removed_lentries detach_master cancel_master audit_classification lv_len"):gate)+source.slice(last);
+ return source.slice(0,first)+gate+source.slice(last);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const source=readFileSync(process.argv[2]||new URL('../worker.js',import.meta.url),'utf8');

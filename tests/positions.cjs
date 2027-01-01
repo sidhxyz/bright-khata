@@ -37,7 +37,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   K.lax();
   const button=document.querySelector('.cfo [data-c="1"]');
   button.click();button.click();button.click();
-  if(button.closest('.cfo').dataset.step!=='1')return false;
+  if(button.textContent!=='Delete (1/3)')return false;
   for(let i=0;i<2;i++){await new Promise(resolve=>setTimeout(resolve,480));button.click()}
   return before===JSON.stringify(D.ledger)&&document.body.innerText.includes('opening balance and financial history');
  });

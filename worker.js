@@ -606,7 +606,6 @@ let ready=0,LVOK=false;const init=async(q,env)=>{if(ready)return;const M={};
    'SELECT u.id,u.ph,u.name,u.salt,u.pw,u.tok,u.rev,p.id,p.uid,p.ph,p.n,e.id,e.a,e.b,e.amt,e.dir,e.note,e.d,e.st,e.del FROM users u,parties p,entries e LIMIT 0',
    'UPDATE users SET rev=rev+1,lv=lv+1'
   ].map(sql=>q.prepare(sql)).concat(q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('mig',?)").bind(MIGV)))}
- if(!mf('master1'))await q.batch([...deletionSchema.map(sql=>q.prepare(sql)),q.prepare("INSERT OR IGNORE INTO meta(k,v) VALUES('master1','1')")]);
  try{if(!mf('idx1')){for(const t of ['khren','khdel','oldreq'])for(const c of ['a','b'])await q.prepare(`CREATE INDEX IF NOT EXISTS ${t}_${c} ON ${t}(${c})`).run();await q.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('idx1','1')").run()}}catch(e){}   // ONE TIME: /sync was scanning these three tables
  try{const f=mf('oldshare');if(!f){   // ONE TIME: every old view-only copy becomes a normal khata (no new accept needed); old waiting requests (old rules) are dropped
   await q.prepare("INSERT OR IGNORE INTO cutx(uid,eid) SELECT c.uid,e.id FROM cuts c JOIN users ua ON ua.id=c.uid JOIN entries e ON ((e.a=ua.ph AND e.b=c.ph) OR (e.a=c.ph AND e.b=ua.ph)) WHERE c.old=1 AND e.st='a' AND e.id<=c.cut AND e.id>COALESCE((SELECT c2.cut FROM cuts c2 JOIN users yb ON yb.id=c2.uid WHERE yb.ph=c.ph AND c2.ph=ua.ph),0)").run();
@@ -704,98 +703,6 @@ const binFields={
  lentries:'id,uid,dir,amt,cat,note,d,acc,due,dued,eid,own,pend,transfer_id,expense',
  cutx:'uid,eid',dues:'eid',dstage:'eid,due,s'
 };
-// Additive schema-31 extension. Context exists only inside a serialized D1 batch.
-// Audit rows and financial intents are private. Neither is part of /sync or admin lists.
-const deletionSchema=[
- 'CREATE TABLE IF NOT EXISTS deletion_actor(actor INTEGER PRIMARY KEY,kind TEXT NOT NULL)',
- 'CREATE TABLE IF NOT EXISTS deletion_intent(eid INTEGER PRIMARY KEY,lid INTEGER UNIQUE,uid INTEGER,peer INTEGER,lv INTEGER,at INTEGER)',
- 'CREATE TABLE IF NOT EXISTS deletion_log(id INTEGER PRIMARY KEY,actor INTEGER,kind TEXT,at INTEGER,original TEXT)',
- ...['entries','lentries'].map(table=>{
-  const fields=binFields[table].split(',').map(k=>"'"+k+"',OLD."+k).join(',');
-  return `CREATE TRIGGER IF NOT EXISTS audit_removed_${table} BEFORE DELETE ON ${table}
-    BEGIN
-     INSERT INTO deletion_log(actor,kind,at,original)
-      SELECT actor,kind||':${table}',unixepoch()*1000,json_object(${fields}) FROM deletion_actor;
-    END`;
- }),
- `CREATE TRIGGER IF NOT EXISTS audit_classification BEFORE UPDATE OF expense ON lentries
-  WHEN OLD.expense IS NOT NULL AND NEW.expense IS NULL BEGIN
-  INSERT INTO deletion_log(actor,kind,at,original) SELECT actor,'unclassify',unixepoch()*1000,
-   json_object(${binFields.lentries.split(',').map(k=>"'"+k+"',OLD."+k).join(',')}) FROM deletion_actor;
- END`,
- `CREATE TRIGGER IF NOT EXISTS cancel_master AFTER UPDATE OF del ON entries WHEN NEW.del IS NULL
-  BEGIN DELETE FROM deletion_intent WHERE eid=OLD.id; END`,
- `CREATE TRIGGER IF NOT EXISTS detach_master AFTER DELETE ON entries BEGIN
-   SELECT CASE WHEN EXISTS(SELECT 1 FROM deletion_intent WHERE eid=OLD.id)
-    AND NOT EXISTS(SELECT 1 FROM deletion_intent i JOIN deletion_actor a
-     JOIN users u ON u.id=i.uid JOIN lentries l ON l.id=i.lid AND l.uid=i.uid AND l.eid=i.eid
-     WHERE i.eid=OLD.id AND u.lv=i.lv AND l.transfer_id IS NULL AND l.own=0
-      AND ((a.kind='ledger' AND i.peer IS NULL AND a.actor=i.uid)
-       OR (a.kind='approval' AND a.actor=i.peer AND u.ph=OLD.del)))
-    THEN RAISE(ABORT,'stale ledger request') END;
-   INSERT INTO deletion_log(actor,kind,at,original)
-    SELECT uid,'ledger-request',at,json_object('eid',eid,'id',lid,'approver',peer)
-    FROM deletion_intent WHERE eid=OLD.id AND peer IS NOT NULL;
-   DELETE FROM lentries WHERE id=(SELECT lid FROM deletion_intent WHERE eid=OLD.id) AND eid=OLD.id;
-   DELETE FROM deletion_intent WHERE eid=OLD.id;
-   INSERT INTO deletion_log(actor,kind,at,original)
-    SELECT actor,'detach',unixepoch()*1000,json_object('uid',uid,'id',id,'eid',eid)
-    FROM deletion_actor CROSS JOIN lentries WHERE eid=OLD.id;
-   UPDATE lentries SET eid=NULL WHERE eid=OLD.id;
-   DELETE FROM dues WHERE eid=OLD.id;
-   DELETE FROM dstage WHERE eid=OLD.id;
-   DELETE FROM cutx WHERE eid=OLD.id;
- END`
-];
-async function financialBatch(q,uid,kind,statements){
- const results=await q.batch([
-  q.prepare('INSERT INTO deletion_actor(actor,kind) VALUES(?,?)').bind(uid,kind),
-  ...statements,q.prepare('DELETE FROM deletion_actor WHERE actor=?').bind(uid)
- ]);
- return results.slice(1,-1);
-}
-async function removeMaster(env,q,u,b){
- const expected=b.expectedLv??null,id=b.id;
- const stale=()=>er('Details changed. Refresh and review before deleting.',409);
- if(!Number.isSafeInteger(id)||id<=0||expected!==null&&(!Number.isSafeInteger(expected)||expected<0))return stale();
- const l=await q.prepare('SELECT * FROM lentries WHERE id=? AND uid=?').bind(id,u.id).first();
- if(!l||l.transfer_id!==(b.transfer_id||null))return stale();
- if(b.eid!=null&&(l.own||l.eid!==b.eid))return stale();
- if(l.eid!=null&&!l.own){
-  // Older clients preview only a personal deletion. Require a fresh linked review.
-  if(expected===null||b.eid!==l.eid||b.expectedRev!==u.rev||l.transfer_id)return stale();
-  const [entry,gone]=await q.batch([q.prepare(EQ).bind(l.eid,u.ph,u.id),q.prepare(PGQ).bind(l.eid,u.ph)]);
-  const e=entry.results[0],direct=!!gone.results[0]?.g;
-  if(!e||e._bk||e.del||e.ereq||e.st!=='a'||(!direct&&!e._oid)||b.approval!==!direct)return stale();
-  const guard=q.prepare(`INSERT INTO deletion_intent(eid,lid,uid,peer,lv,at)
-   SELECT e.id,l.id,u.id,?1,u.lv,?2 FROM entries e JOIN lentries l ON l.eid=e.id JOIN users u ON u.id=l.uid
-   WHERE l.id=?3 AND l.uid=?4 AND l.own=0 AND e.id=?5 AND e.st='a' AND e.del IS NULL AND e.ereq IS NULL
-    AND u.lv=?6 AND u.rev=?7 AND NOT EXISTS(SELECT 1 FROM meta WHERE k='move:'||e.id)
-    AND NOT EXISTS(SELECT 1 FROM deletion_intent WHERE eid=e.id)
-    AND (${PGQ.replaceAll('?1','?5').replaceAll('?2','?8')})=?9
-    AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=u.id AND ph=?10) OR (uid=?1 AND ph=u.ph))
-    AND (?1 IS NULL OR EXISTS(SELECT 1 FROM users WHERE id=?1 AND ph=?10))
-   RETURNING eid`).bind(direct?null:e._oid,Date.now(),id,u.id,e.id,expected,u.rev,u.ph,+direct,e.a===u.ph?e.b:e.a);
-  const change=direct?'DELETE FROM entries':'UPDATE entries SET del=?2';
-  const args=direct?[e.id]:[e.id,u.ph];
-  const [claim,,users]=await financialBatch(q,u.id,'ledger',[guard,
-   q.prepare(change+' WHERE id=?1 AND changes()=1').bind(...args),revQ(q,e.a,e.b)]);
-  if(!claim.results.length)return stale();
-  await pingRows(env,users.results);
-  return J({ok:1,pending:!direct});
- }
- const del=l.transfer_id
-  ?q.prepare(`DELETE FROM lentries WHERE uid=?1 AND transfer_id=?2 AND transfer_id=(SELECT transfer_id FROM lentries WHERE id=?3 AND uid=?1)
-    AND (?4 IS NULL OR ?4=(SELECT lv FROM users WHERE id=?1))
-    AND (SELECT count(*) FROM lentries WHERE uid=?1 AND transfer_id=?2 AND eid IS NULL)=2`).bind(u.id,l.transfer_id,id,expected)
-  :q.prepare(`DELETE FROM lentries WHERE id=?1 AND uid=?2 AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
-   AND (eid IS NULL OR own=1) AND (?3 IS NULL OR ?3=(SELECT lv FROM users WHERE id=?2))
-   AND NOT EXISTS(SELECT 1 FROM deletion_intent WHERE lid=?1)`).bind(id,u.id,expected);
- const [result]=await financialBatch(q,u.id,'ledger',[del]);
- if(!result.meta.changes)return er('Entry changed. Refresh and try again.');
- await bump(env,'id=?',u.id);return J({ok:1});
-}
-
 const binAggregate=(table,filter)=>{
  const pairs=binFields[table].split(',').map(c=>"'"+c+"',"+c).join(',');
  return "json((SELECT json_group_array(json_object("+pairs+")) FROM "+table+" WHERE "+filter+"))";
@@ -813,7 +720,7 @@ async function khPurge(q,u,y,k,{cut=null,request=null}={}){
    AND NOT EXISTS(SELECT 1 FROM blocks WHERE (uid=?6 AND ph=?2) OR (uid=(SELECT id FROM users WHERE ph=?2) AND ph=?1))`
  :`NOT EXISTS(SELECT 1 FROM users WHERE ph=?2)`;
  const where=KPR+' AND '+KNM+'=?3'+(limited?' AND id<=?7':'');
- const saved=Object.keys(binFields).map(t=>t==='lentries'?"'lentries',json('[]')":"'"+t+"',"+binAggregate(t,
+ const saved=Object.keys(binFields).map(t=>"'"+t+"',"+binAggregate(t,
    (t==='entries'?'id':'eid')+' IN (SELECT id FROM picked)'+(t==='lentries'?' AND own=0':'')));
  const args=[x,y,k,Date.now(),token,u.id];if(limited||request)args.push(limited?cut:request);
  const save=q.prepare(`WITH picked AS MATERIALIZED (SELECT id FROM entries WHERE ${where})
@@ -826,7 +733,7 @@ async function khPurge(q,u,y,k,{cut=null,request=null}={}){
  const latest="SELECT ent FROM khbin WHERE id=(SELECT MAX(id) FROM khbin) AND json_extract(ent,'$.token')=?1";
  const ids="SELECT json_extract(value,'$.id') FROM json_each(("+latest+"),'$.entries')";
  const statements=[save];
- for(const table of ['cutx','dues','dstage','entries']){
+ for(const table of ['cutx','dues','dstage','lentries','entries']){
   statements.push(q.prepare('DELETE FROM '+table+' WHERE '+(table==='lentries'?'own=0 AND ':'')+
     (table==='entries'?'id':'eid')+' IN ('+ids+')').bind(token));
  }
@@ -835,7 +742,7 @@ async function khPurge(q,u,y,k,{cut=null,request=null}={}){
  if(request)statements.push(q.prepare(`DELETE FROM khdel WHERE id=?2 AND EXISTS(${latest})`).bind(token,request));
  statements.push(q.prepare(`UPDATE users SET rev=rev+1 WHERE ph IN (?2,?3) AND EXISTS(${latest}) RETURNING id,rev`).bind(token,x,y));
  try{
-  const result=await financialBatch(q,u.id,'archive',statements);
+  const result=await q.batch(statements);
   return result[0].results.length?result.at(-1).results:er('Khata or approval changed. Refresh and check both records.',409);
  }catch(e){return er('Could not safely archive the khata. Deletion cancelled. Refresh before retrying.',409)}
 }
@@ -922,8 +829,8 @@ async function pairPurge(q,u,ph,party,last){
    NOT EXISTS(SELECT 1 FROM cuts WHERE uid=o.id AND ph=?1 AND cut>=?6)))
  RETURNING k`).bind(u.ph,ph,key,u.id,party,last,u.rev,u.lv);
  const run=sql=>q.prepare(sql+' AND '+guard).bind(u.ph,ph,key);
- const batch=await financialBatch(q,u.id,'party',[claim,
-  ...['dues','dstage','cutx'].map(t=>run('DELETE FROM '+t+' WHERE '+(t==='lentries'?'own=0 AND ':'')+'eid IN ('+pair+')')),
+ const batch=await q.batch([claim,
+  ...['dues','dstage','cutx','lentries'].map(t=>run('DELETE FROM '+t+' WHERE '+(t==='lentries'?'own=0 AND ':'')+'eid IN ('+pair+')')),
   ...['entries','khren','khdel','oldreq'].map(t=>run('DELETE FROM '+t+' WHERE '+KPR)),
   run('DELETE FROM cuts WHERE ((ph=?1 AND uid IN (SELECT id FROM users WHERE ph=?2)) OR (ph=?2 AND uid IN (SELECT id FROM users WHERE ph=?1)))'),
   q.prepare('DELETE FROM parties WHERE uid=? AND id=? AND EXISTS(SELECT 1 FROM meta WHERE k=?)').bind(u.id,party,key),
@@ -1666,8 +1573,8 @@ if(p==='/ledger/expense'){
    return er('Update the app to confirm this classification.',409);
  }
  // Compare and set in one statement so competing devices cannot count both legs.
- const [classification]=await financialBatch(q,u.id,'classify',[q.prepare(`UPDATE lentries SET expense=?1 WHERE uid=?2 AND id=?3
-   AND expense IS ?4 AND dir=?5 AND pend=0 AND (?11 IS NULL OR ?11=(SELECT lv FROM users WHERE id=?2))
+ const changed=await q.prepare(`UPDATE lentries SET expense=?1 WHERE uid=?2 AND id=?3
+   AND expense IS ?4 AND dir=?5 AND pend=0
    AND (expense IS NOT NULL OR
     (?6=1 AND EXISTS(SELECT 1 FROM laccts a WHERE a.uid=lentries.uid AND a.id=lentries.acc AND a.kind='c'))
     OR (?7=1 AND dir='o' AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer'
@@ -1680,8 +1587,7 @@ if(p==='/ledger/expense'){
     SELECT 1 FROM lentries peer WHERE peer.uid=lentries.uid AND peer.transfer_id=lentries.transfer_id
     AND peer.id<>lentries.id AND peer.expense IS NOT NULL))
    RETURNING id`).bind(expense||null,u.id,b.id,b.previous||null,dir,b.confirmed===true?1:0,
-    reviewed?1:0,reviewed?.note??null,reviewed?.cat??null,reviewed?.acc??null,b.expectedLv??null)]);
- const changed=classification.results[0];
+    reviewed?1:0,reviewed?.note??null,reviewed?.cat??null,reviewed?.acc??null).first();
  if(!changed)return er('Entry changed or ineligible. Refresh and try again.',409);
  await bump(env,'id=?',u.id);return J({ok:1});
 }
@@ -1819,7 +1725,15 @@ if(p==='/ledger/assign'){
   const changed=await q.prepare('UPDATE lentries SET acc=?,pend=0 WHERE uid=? AND pend=1 AND id IN (SELECT value FROM json_each(?)) RETURNING id').bind(acc,u.id,JSON.stringify(ids)).all();
   await bump(env,'id=?',u.id);
   return J({ok:1,updated:changed.results.length,requested:ids.length})}
- if(p==='/ledger/del')return removeMaster(env,q,u,b);
+ if(p==='/ledger/del'){
+  const expected=b.expectedLv??null;
+  if(expected!==null&&(!Number.isSafeInteger(expected)||expected<0))return er('Refresh the Ledger.',409);
+  const r=b.transfer_id
+   ?await q.prepare('DELETE FROM lentries WHERE uid=?1 AND transfer_id=?2 AND transfer_id=(SELECT transfer_id FROM lentries WHERE id=?3 AND uid=?1) AND (?4 IS NULL OR ?4=(SELECT lv FROM users WHERE id=?1))').bind(u.id,b.transfer_id,+b.id,expected).run()
+   :await q.prepare(`DELETE FROM lentries WHERE id=? AND uid=? AND transfer_id IS NULL AND COALESCE(cat,'')<>'Transfer' AND (? IS NULL OR ?=(SELECT lv FROM users WHERE id=?))`).bind(+b.id,u.id,expected,expected,u.id).run();
+  if(!r.meta.changes)return er('Entry changed. Refresh and try again.');
+  await bump(env,'id=?',u.id);return J({ok:1})}
+
 if(p==='/khata/delete'){if(!await throttle(q,'rq:'+u.id,30,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone),k=String(b.khata||'').trim().slice(0,30);
  if(ph.length!==10||ph===u.ph||!k)return er('Choose a khata.');
  const ex=(await q.prepare('SELECT DISTINCT '+KNM+' n FROM entries WHERE '+KPR).bind(u.ph,ph).all()).results.map(r=>r.n);
@@ -1990,7 +1904,7 @@ if(p==='/sync'){dueBg(env,q,u);   // due / bill / ledger reminders are checked a
  const linksSame=typeof b.linkHash==='string'&&b.linkHash===await th(JSON.stringify(L));
  const notesSame=typeof b.notesHash==='string'&&b.notesHash===await th(JSON.stringify(N));
  const reads=owner?RS[0].results:[];
- return J({ledgerMaster:1,accountReceipts:1,ledgerQuery:1,pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
+ return J({accountReceipts:1,ledgerQuery:1,pendingOwner:b.pendingRecovery===1?owner||await readOwner(u):undefined,controls:1,cursor:RS[14].results[0]?.cursor,patch:partial?{base:b.cursor,changes:RS[15].results,count:RS[16].results[0].n}:undefined,owner,readIds:owner?reads.map(r=>r.eid):undefined,
   readSeq:owner?(reads.at(-1)?.seq??(dl&&hasCursor?b.readSeq:0)):undefined,scopedPay:true,expenses:true,income:true,receipts:true,rev:u.rev,lv:u.lv,cs:DOK?RS[12].results[0].m:undefined,vv:u.vv,delta:dl?1:undefined,gone:dl?RS[13].results.map(r=>r.eid):undefined,notes:notesSame?undefined:N,notesSame:notesSame||undefined,ledger:sk?undefined:{set:(lg||AC.length)?1:0,open:lg?lg.ob:0,od:lg&&lg.od||'',rows:reuse?undefined:LR,reuseRows:reuse||undefined,accts:AC,pages},me:{name:u.name,phone:u.ph,upi:u.upi||'',tfa:u.tfon?1:0,gem:u.gem||'',go:u.gonly?1:0},links:linksSame?undefined:L,linksSame:linksSame||undefined,...consentPart,entries:E.map(e=>{const me=e.a===u.ph;return{id:e.id,at:e.requestAt||undefined,link:m[me?e.b:e.a],st:e.st,dir:me?e.dir:e.dir==='g'?'r':'g',amt:e.amt,note:e.note,d:e.d,kh:e.kh||'',due:e.due||'',mine:me,del:e.del?(e.del===u.ph?'me':'them'):null,er:(()=>{try{const r=e.ereq&&JSON.parse(e.ereq);return r?{amt:r.amt,d:r.d,note:r.note||'',due:r.due||'',me:r.by===u.ph}:null}catch(x){return null}})()}})})}
 
 if(p==='/party'){if(!await throttle(q,'pt:'+u.id,100,36e5))return er('Too many requests. Try again in a while.',429);const ph=ph10(b.phone);if(ph.length!==10||ph===u.ph)return er('Enter a valid 10-digit mobile.');
@@ -2131,12 +2045,11 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
    return finishMove(env,q,e,m,intent.v,e.del);
   }
  }
- if(b.act==='delete'&&b.expectedRev!=null&&b.expectedRev!==u.rev)return er('Review this entry again.',409);
  if(b.act==='delete'&&e.st==='a'&&e.ereq)return er('An edit request is pending on this entry. Settle it first.');
  if(b.act==='delete'){
   if((e.st==='p'||e.st==='x')&&mine)pre.push(q.prepare('DELETE FROM entries WHERE id=? AND st=?').bind(id,e.st));
   else if(e.st==='a'&&!e.del&&PG)pre.push(q.prepare("DELETE FROM entries WHERE id=? AND st='a' AND del IS NULL AND ereq IS NULL").bind(id));   // other side not joined (or already deleted the party): no approval needed
-  else if(e.st==='a'){if(!e.del){pre.push(q.prepare("UPDATE entries SET del=? WHERE id=? AND del IS NULL AND ereq IS NULL AND st='a'").bind(u.ph,id));ix={t:'x',id,f:u.ph,del:1}}else if(e.del!==u.ph){if(b.ok!==1)return er('The other person already asked to delete this entry. Check it, then agree or keep.',409);pre.push(q.prepare("DELETE FROM entries WHERE id=? AND st='a' AND del=? AND NOT EXISTS(SELECT 1 FROM meta WHERE k='move:'||entries.id)").bind(id,e.del))}}}   // the entry goes only when the other side taps "Agree and delete" (ok:1); a plain "Ask to delete" never deletes it
+  else if(e.st==='a'){if(!e.del){pre.push(q.prepare('UPDATE entries SET del=? WHERE id=?').bind(u.ph,id));ix={t:'x',id,f:u.ph,del:1}}else if(e.del!==u.ph){if(b.ok!==1)return er('The other person already asked to delete this entry. Check it, then agree or keep.',409);pre.push(q.prepare("DELETE FROM entries WHERE id=? AND st='a' AND del=? AND NOT EXISTS(SELECT 1 FROM meta WHERE k='move:'||entries.id)").bind(id,e.del))}}}   // the entry goes only when the other side taps "Agree and delete" (ok:1); a plain "Ask to delete" never deletes it
  else if(b.act==='keep'&&e.st==='a'&&e.del){pre.push(q.prepare('UPDATE entries SET del=NULL WHERE id=? AND del=?').bind(id,e.del),
    q.prepare("DELETE FROM meta WHERE k=? AND changes()=1").bind('move:'+id));ix={t:'x',id,f:u.ph,del:0}}
  else if(b.act==='eacc'&&e.st==='a'&&e.ereq){let r=null;try{r=JSON.parse(e.ereq)}catch(x2){}
@@ -2149,20 +2062,13 @@ if(p==='/entry/act'){const R0=await q.batch([q.prepare(EQ).bind(+b.id,u.ph,u.id)
   await x('UPDATE entries SET ereq=NULL WHERE id=?',id);   // requester cancels, or the other side rejects: nothing changes
   if(r&&r.by!==u.ph)await bg((async()=>{const o=await q.prepare('SELECT id FROM users WHERE ph=?').bind(r.by).first();if(o&&o.id===e._oid)await pushSend(env,'uid=?',[o.id],{detail:(u.name||'Your party')+' declined your change to '+fmt(r.amt)+'.'})})())}
  else return er('That action is not allowed.');
- if(b.act==='delete'&&!pre.length)return er('Entry changed. Refresh before deleting.',409);
- const w=pre;
- if(b.act==='delete'&&pre.length){
-  // Check the reviewed version inside the same transaction as the destructive write.
-  w.unshift(q.prepare(`INSERT INTO deletion_actor(actor,kind)
-   SELECT ?1,'stale' WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=?1 AND rev=?2)`).bind(u.id,u.rev));
- }
+ const w=pre.concat(b.act==='delete'&&!ix?['dues','dstage','lentries'].map(table=>
+  q.prepare('DELETE FROM '+table+' WHERE eid=?1 AND '+(table==='lentries'?'own=0 AND ':'')+'NOT EXISTS(SELECT 1 FROM entries WHERE id=?1)').bind(id)):[]);   // all writes of this action: ONE database trip   // entry is gone: its linked Ledger row goes too
  if(ix?.del)w.push(q.prepare("SELECT v FROM meta WHERE k='pe:'||?").bind(id));
- w.push(revQ(q,e.a,e.b));let W;
- try{W=await financialBatch(q,u.id,b.ok===1&&b.act==='delete'?'approval':'khata',w)}
- catch(error){if(String(error).includes('deletion_actor.actor'))return er('Entry changed. Refresh before deleting.',409);if(String(error).includes('stale ledger request'))return er('The Ledger changed. Keep this entry and ask for a new request.',409);throw error}
- if(b.act==='delete'&&(!W[1]?.meta?.changes))return er('Entry changed. Refresh before deleting.',409);
+ w.push(revQ(q,e.a,e.b));const W=await q.batch(w);
+ if(b.act==='delete'&&!ix&&(!pre.length||!W[0].meta.changes))return er('Entry changed. Refresh before deleting.',409);
  if(ix?.del)ix.at=Number(W.at(-2).results[0]?.v)||undefined;
- const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger link is detached)
+ const rr=W[W.length-1].results,ry=ix&&env.INLINE_OFF!=='1'?rr.find(y=>y.id!==u.id):null;await pingRows(env,rr,ry?{id:ry.id,e:ix}:null);   // delete request / "keep" shows at once; a finished delete still goes through /sync (the Ledger row goes with it)
  const said=(b.act==='keep'||(b.act==='delete'&&!PG))&&e.st==='a'&&e.del&&e.del!==u.ph;
  if(said&&e._oid)await bg(pushSend(env,'uid=?',[e._oid],{detail:(u.name||'Your party')+(b.act==='keep'?' kept the entry of ':' agreed to delete the entry of ')+fmt(e.amt)+'.'}));
  await lg(q,'user','entry_'+b.act,u.ph,mine?e.b:e.a);return J({ok:1})}

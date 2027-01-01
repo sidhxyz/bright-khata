@@ -25,7 +25,7 @@ async function confirmThree(label,path){
  for(let i=1;i<=2;i++){
   await action.click();
   if(label==='Delete')await shot('tap-'+i);
-  assert((await action.innerText()).startsWith(label));assert.equal(await p.getAttribute('.cfo','data-step'),String(i));
+  assert.equal(await action.innerText(),label+' ('+i+'/3)');
   assert.deepEqual(await action.boundingBox(),box);
   assert.equal(await p.evaluate(()=>calls.length),0);
   assert.equal(await p.evaluate(()=>LG().rows[0].expense),'Food');
@@ -41,9 +41,9 @@ await p.evaluate(()=>lSheet('o',LG().rows[0]));
 const open=()=>p.click('[data-k=ldl]');
 await open();
 await action.evaluate(b=>{for(let i=0;i<8;i++)b.click()});
-assert.equal(await p.getAttribute('.cfo','data-step'),'1');
+assert.equal(await action.innerText(),'Delete (1/3)');
 await p.keyboard.press('Escape');await open();
-assert.equal(await action.innerText(),'Delete Permanently');
+assert.equal(await action.innerText(),'Delete');
 await action.click();await p.evaluate(()=>D.lv++);await wait();
 assert(await action.isDisabled());await cancel.click();
 await p.evaluate(()=>lSheet('o',LG().rows[0]));await open();
