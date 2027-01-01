@@ -50,13 +50,13 @@ db.exec('DROP TRIGGER fail_purge;');
 await accept();
 const bin=(await admin('binlist')).rows;
 assert.equal(bin.length,1);assert.equal(bin[0].n,2);
-assert.deepEqual(image().lentries.map(e=>e.id),[1,2,3,4]);assert.deepEqual(image().entries.map(e=>e.id),[3]);
+assert.deepEqual(image().lentries.map(e=>e.id),[3,4]);assert.deepEqual(image().entries.map(e=>e.id),[3]);
 const deleted=image();
-db.exec("CREATE TRIGGER fail_restore BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'conflict'); END;");
+db.exec("CREATE TRIGGER fail_restore BEFORE INSERT ON lentries BEGIN SELECT RAISE(ABORT,'conflict'); END;");
 await restore(1,false);assert.deepEqual(image(),deleted);assert.equal((await admin('binlist')).rows.length,1);
 db.exec('DROP TRIGGER fail_restore;');
-assert.deepEqual(deleted.lentries,before.lentries.map(e=>Object.assign(Object.create(null),e,{eid:e.eid===3?3:null})));
-const restored={...before,lentries:deleted.lentries};
+db.exec('UPDATE laccts SET uid=2 WHERE id=1;');await restore(1,false);
+db.exec('UPDATE laccts SET uid=1 WHERE id=1;');assert.deepEqual(image(),deleted);
 db.exec("INSERT INTO entries(id,a,b,amt,dir,d,st) VALUES(2,'9000000002','9000000003',111,'g','2024-06-01','a')");
 const conflict=image();await restore(1,false);assert.deepEqual(image(),conflict);db.exec('DELETE FROM entries WHERE id=2');
 // Interleave a real admin restore between an owner's version check and
@@ -76,9 +76,9 @@ try{
 }finally{env.DB.batch=originalBatch}
 assert.equal(all("SELECT op FROM receipts WHERE op='owner-open-in-flight'").length,0);
 assert.equal(repeated.filter(r=>r.replayed).length,1);
-assert.deepEqual(image(),restored);
+assert.deepEqual(image(),before);
 assert.equal((await restore(1)).replayed,1);
-assert.deepEqual(image(),restored);assert.equal((await admin('binlist')).rows.length,0);
+assert.deepEqual(image(),before);assert.equal((await admin('binlist')).rows.length,0);
 const archive=(ent,at=now)=>db.prepare("INSERT INTO khbin(a,b,k,at,n,ent) VALUES(?,?,'Personal',?,1,?)").run(a,b,at,ent).lastInsertRowid;
 const legacy=JSON.stringify([{...before.entries[0],id:42}]);
 const old=archive(legacy,now-16*86400000);
@@ -99,7 +99,7 @@ const v2=JSON.parse(all('SELECT ent FROM khbin WHERE id=1')[0].ent);
 assert.equal(v2.v,3);
 v2.v=2;
 v2.entries=[{...v2.entries[0],id:1001}];
-v2.lentries=[{...before.lentries[0],id:1001,eid:1001}];
+v2.lentries=[{...v2.lentries[0],id:1001,eid:1001}];
 delete v2.lentries[0].expense;
 v2.dues=[];v2.cutx=[];v2.dstage=[];
 await restore(archive(JSON.stringify(v2)));
