@@ -185,7 +185,7 @@ try{
  await post('ledger/add',{note:'Posting',amt:100,dir:'i'},false);
  assert.equal(rows().length,count);
  db.exec('DELETE FROM lentries');
- db.exec("DROP INDEX transfer_leg; ALTER TABLE lentries DROP COLUMN transfer_id; UPDATE meta SET v='28' WHERE k='mig'; INSERT INTO lentries(uid,amt,dir,d,cat) VALUES(1,200,'i','2026-01-01','Transfer')");
+ db.exec("DROP TRIGGER audit_removed_lentries; DROP TRIGGER audit_classification; DROP TRIGGER detach_master; DELETE FROM meta WHERE k='master1'; DROP INDEX transfer_leg; ALTER TABLE lentries DROP COLUMN transfer_id; UPDATE meta SET v='28' WHERE k='mig'; INSERT INTO lentries(uid,amt,dir,d,cat) VALUES(1,200,'i','2026-01-01','Transfer')");
  await (await load(2)).scheduled({},env,{});
  assert.equal(rows()[0].transfer_id,null);
  assert.equal(rows()[0].amt,200);
