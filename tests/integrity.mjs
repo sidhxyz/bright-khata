@@ -85,13 +85,13 @@ assert.equal(one('SELECT count(*) FROM notes WHERE uid=2 AND seen=1'),0);
 console.log('Bell retention, concurrent arrivals, read isolation and dismissal revisions passed');
 // Both sides elect removal. Fail after earlier statements have already run.
 await call('party/delete',{id:2},2);
-db.exec("CREATE TRIGGER fixture_failure BEFORE DELETE ON lentries BEGIN SELECT RAISE(ABORT,'fixture'); END");
+db.exec("CREATE TRIGGER fixture_failure BEFORE UPDATE OF eid ON lentries BEGIN SELECT RAISE(ABORT,'fixture'); END");
 const snapshot=()=>['entries','lentries','parties','cuts','dstage'].map(t=>rows('SELECT * FROM '+t));
 const before=snapshot(),log=console.error;
 try{console.error=()=>{};await call('party/delete',{id:1},1,500)}finally{console.error=log}
 assert.deepEqual(snapshot(),before);
 db.exec('DROP TRIGGER fixture_failure');
 assert.equal((await call('party/delete',{id:1})).purged,1);
-assert.deepEqual(snapshot(),[[],[],[],[],[]]);
+assert.deepEqual(snapshot(),[[],before[1].map(e=>({...e,eid:null})),[],[],[]]);
 console.log('Atomic purge rollback and retry passed');
 db.close();
