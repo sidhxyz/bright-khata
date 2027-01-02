@@ -37,7 +37,8 @@ const init=async q=>{
 export function fallback(source){
  // Exact copy-only Worker at 29670d2309dec4350283caeb8db1e748031b27d4.
  const copyOnly='37fc2e0caa00bf5e79e60fa2ed3e8e06c6d23b6725a026b9c305385c36f26026';
- if(![digest,copyOnly].includes(createHash('sha256').update(source).digest('hex')))
+ const auditPrivacy='cc60ea92b7d18dcd51d10abd2fe478b4294e3d1f9a2515d4c306a9e5affd6458';
+ if(![digest,copyOnly,auditPrivacy].includes(createHash('sha256').update(source).digest('hex')))
   throw Error('Expected a pinned copy-only worker.js or the exact worker.js from '+revision);
  const first=source.indexOf('let ready=0,LVOK=false;');
  const last=source.indexOf('const admSign=',first);

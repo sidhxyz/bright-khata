@@ -27,6 +27,7 @@ jobs:
           # phase-one imports expenses.mjs once.
           node tests/phase-one.mjs
           node tests/recovery.mjs
+          node tests/audit.mjs
           node tests/repair.mjs
           node tests/integrity.mjs
           node tests/background.mjs
