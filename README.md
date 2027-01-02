@@ -47,7 +47,7 @@ node tests/performance.cjs
 ```
 
 Set `CHROMIUM` to use a system executable. Set `JSPDF_FILE` to a local copy of
-the pinned jsPDF 2.5.1 UMD file to include PDF download tests. The browser fixtures
+the pinned jsPDF 4.2.1 UMD file to include PDF download tests. The browser fixtures
 intercept requests. Opening the HTML directly uses the configured Worker URL.
 
 ## Performance comparisons

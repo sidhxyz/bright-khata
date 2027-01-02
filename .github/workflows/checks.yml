@@ -41,8 +41,8 @@ jobs:
       - name: Verify pinned PDF fixture for offline browser tests
         run: |
           pdf="$RUNNER_TEMP/jspdf.umd.min.js"
-          url='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'
-          integrity='sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA=='
+          url='https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js'
+          integrity='sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg=='
           grep -Fq "const PDF_SRI='$integrity'" index.html
           grep -Fq "s.src='$url'" index.html
           curl --fail --silent --show-error --max-time 30 --retry 2 "$url" -o "$pdf"
