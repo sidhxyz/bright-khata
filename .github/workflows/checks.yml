@@ -67,10 +67,20 @@ jobs:
           node tests/performance.cjs
           node tests/pending.cjs
           node tests/positions.cjs
-          node tests/renderer-recovery.cjs
           node tests/review.cjs
           node tests/resilience.cjs
           node tests/reporting.cjs
           node tests/ledger-query.cjs
           node tests/owner-ui.cjs
           node tests/statement-memory.cjs
+      - name: Verify renderer crash recovery without host crash reporting
+        run: |
+          # The fixture deliberately crashes a renderer. Piped core handlers can
+          # delay Chromium's crash event beyond its fixed 10-second deadline.
+          ulimit -c 0
+          pattern=$(sysctl -n kernel.core_pattern)
+          if [[ "$pattern" == '|'* ]]; then
+            trap 'sudo sysctl -q -w "kernel.core_pattern=$pattern"' EXIT
+            sudo sysctl -q -w kernel.core_pattern=core
+          fi
+          node tests/renderer-recovery.cjs
