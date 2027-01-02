@@ -3014,7 +3014,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.90';
+const BUILD='1.1.1.92';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}
