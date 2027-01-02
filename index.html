@@ -1580,8 +1580,8 @@ function fDd(f){const cur=DF.find(x=>x[0]===f.k)||DF[0];return '<div class="dd" 
 function filterSheet(){V.sh={t:'f',f:Object.assign({},V.f)};const f=V.sh.f;sheet(hd('Filter by date')+'<div class="dfg">'+DF.filter(x=>x[0]!=='due').map(x=>'<button type="button" class="chipb'+(x[0]===f.k?' on':'')+'" data-k="fq" data-v="'+x[0]+'" aria-pressed="'+(x[0]===f.k)+'">'+x[1]+'</button>').join('')+'</div><div id="cu"'+(f.k==='cus'?'':' hidden')+'><label for="fd1">From</label><input id="fd1" type="date" value="'+esc(f.a)+'"><label for="fd2">To</label><input id="fd2" type="date" value="'+esc(f.b)+'"><div class="err" id="se" role="alert"></div><button class="pri w" data-k="fo">Apply custom range</button></div>')}
 /* ===== PDF statement ===== */
 const pf=p=>(p<0?'-':'')+'Rs. '+amountFormat.format(Math.abs(p)/100);
-const PDF_SRI='sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA==';
-const loadPdf=()=>window.jspdf?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';if(PDF_SRI){s.integrity=PDF_SRI;s.crossOrigin='anonymous'}s.onload=ok;s.onerror=()=>no(new Error('Could not load the PDF tool. Check your internet and try again.'));document.head.appendChild(s)});
+const PDF_SRI='sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg==';
+const loadPdf=()=>window.jspdf?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js';if(PDF_SRI){s.integrity=PDF_SRI;s.crossOrigin='anonymous'}s.onload=ok;s.onerror=()=>no(new Error('Could not load the PDF tool. Check your internet and try again.'));document.head.appendChild(s)});
 // Both statement types share typography, Unicode rasterization and page dimensions.
 function statementTools(){
  const doc=new window.jspdf.jsPDF({unit:'mm',format:'a4'}),W=210,H=297,M=14,PX=0.3528/4,
@@ -3014,7 +3014,7 @@ render();ws();sync();flushReads();if(A&&A.tmp)setTimeout(newPwSheet,500);
 addEventListener('load',()=>setTimeout(()=>chkForce(1),2500));
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(updWatch).catch(()=>{}));
 /* Release maintainers increment BUILD with the HTML and regenerate _headers. */
-const BUILD='1.1.1.89';
+const BUILD='1.1.1.92';
 let RL=0,UPT=0,CK=0;const HAD=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
 let FU=null,UPN='',FUK=0,forceCheck=0,postponed='';
 function laterUpdate(){if(FU&&FU.force)return;postponed=UPN;document.getElementById('fup')?.remove()}

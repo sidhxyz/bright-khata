@@ -29,7 +29,7 @@ def csp(f,google):
     cn=["'self'",API,API.replace('https','wss')]
     fr=None
     if google:
-        sc+=['https://accounts.google.com/gsi/client','https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js']
+        sc+=['https://accounts.google.com/gsi/client','https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js']
         st+=['https://accounts.google.com']; cn+=['https://accounts.google.com']; fr='https://accounts.google.com'
     p=["default-src 'none'","script-src "+' '.join(sc),"style-src "+' '.join(st),
        "img-src 'self' data: blob: https://*.googleusercontent.com","font-src 'self' data:","connect-src "+' '.join(cn)]
