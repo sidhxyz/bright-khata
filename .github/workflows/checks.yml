@@ -10,12 +10,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
-          node-version: '24'
+          node-version: '24.22.3'
+          package-manager-cache: false
       - name: Check generated headers and service workers
         run: |
           python3 make_csp.py --check
@@ -23,18 +24,37 @@ jobs:
           for file in sw.js push-sw.js admin-sw.js; do node --check "$file"; done
       - name: Test financial and session behavior in SQLite
         run: |
+          # phase-one imports expenses.mjs once.
           node tests/phase-one.mjs
           node tests/recovery.mjs
           node tests/repair.mjs
           node tests/integrity.mjs
           node tests/background.mjs
           node tests/bell-push.mjs
+          node tests/guarded-account.mjs
+          node tests/owner-controls.mjs
+          node tests/ledger-query.mjs
+          node tests/financial-phase1.mjs
+          node tests/rollup.mjs
+          node tests/schema31-fallback.mjs
+          node tests/ledger-pages.mjs
+      - name: Verify pinned PDF fixture for offline browser tests
+        run: |
+          pdf="$RUNNER_TEMP/jspdf.umd.min.js"
+          url='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'
+          integrity='sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA=='
+          grep -Fq "const PDF_SRI='$integrity'" index.html
+          grep -Fq "s.src='$url'" index.html
+          curl --fail --silent --show-error --max-time 30 --retry 2 "$url" -o "$pdf"
+          test "sha512-$(openssl dgst -sha512 -binary "$pdf" | openssl base64 -A)" = "$integrity"
+          echo "JSPDF_FILE=$pdf" >> "$GITHUB_ENV"
       - name: Install browser test dependencies
         run: |
-          npm install --no-save --package-lock=false playwright@1.56.1
-          npx playwright install --with-deps chromium
+          npm install --ignore-scripts --no-audit --no-fund --no-save --package-lock=false playwright@1.56.1
+          ./node_modules/.bin/playwright install --with-deps --only-shell chromium
       - name: Run offline browser fixtures
         run: |
+          test -s "$JSPDF_FILE"
           node tests/shell.cjs
           node tests/bell-browser.cjs
           node tests/bell-offline.cjs
@@ -45,3 +65,22 @@ jobs:
           node tests/privacy.cjs
           node tests/accessibility.cjs
           node tests/performance.cjs
+          node tests/pending.cjs
+          node tests/positions.cjs
+          node tests/review.cjs
+          node tests/resilience.cjs
+          node tests/reporting.cjs
+          node tests/ledger-query.cjs
+          node tests/owner-ui.cjs
+          node tests/statement-memory.cjs
+      - name: Verify renderer crash recovery without host crash reporting
+        run: |
+          # The fixture deliberately crashes a renderer. Piped core handlers can
+          # delay Chromium's crash event beyond its fixed 10-second deadline.
+          ulimit -c 0
+          pattern=$(sysctl -n kernel.core_pattern)
+          if [[ "$pattern" == '|'* ]]; then
+            trap 'sudo sysctl -q -w "kernel.core_pattern=$pattern"' EXIT
+            sudo sysctl -q -w kernel.core_pattern=core
+          fi
+          node tests/renderer-recovery.cjs
